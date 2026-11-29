@@ -45,6 +45,7 @@ import {
   serializeProductPricing,
 } from "@/server/services/products/serializers";
 import { getEffectiveProductPrice } from "@/server/services/effectiveProductPrice";
+import { countActiveStoreCards } from "@/server/services/storeCardCounts";
 
 type PrismaDbClient = PrismaClient | Prisma.TransactionClient;
 
@@ -1379,7 +1380,10 @@ export const getProductsListContext = async ({
     preferredStoreId: input?.storeId,
     storeIds: stores.map((store) => store.id),
   });
-  const categories = await listProductCategoriesFromDb(prisma, organizationId);
+  const [categories, cardCounts] = await Promise.all([
+    listProductCategoriesFromDb(prisma, organizationId),
+    countActiveStoreCards(prisma, organizationId, selectedStoreId ? [selectedStoreId] : []),
+  ]);
   if (logger) {
     logProfileSection({
       logger,
@@ -1401,6 +1405,7 @@ export const getProductsListContext = async ({
     })),
     categories,
     selectedStoreId,
+    activeStoreCardCount: selectedStoreId ? (cardCounts.get(selectedStoreId) ?? 0) : null,
   };
 };
 
@@ -1423,6 +1428,7 @@ export const getProductsBootstrap = async ({
           stores: [],
           categories: [] as string[],
           selectedStoreId: input.storeId === "all" ? null : (input.storeId ?? null),
+          activeStoreCardCount: null,
         }
       : await getProductsListContext({ prisma, organizationId, user, input, logger });
   const list = await listProducts({

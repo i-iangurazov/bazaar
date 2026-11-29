@@ -7,6 +7,7 @@ import { lockAssortment, publishAssortmentChange } from "./assortmentPolicy";
 import { withIdempotency } from "./idempotency";
 import { writeAuditLog } from "./audit";
 import { toJson } from "./json";
+import { countActiveStoreCards } from "./storeCardCounts";
 
 type Tx = Prisma.TransactionClient;
 const unique = (ids: string[]) => [...new Set(ids)].sort();
@@ -297,10 +298,11 @@ export async function getCatalogSettings(
   return prisma.$transaction(
     async (tx) => {
       const g = await graph(tx, organizationId);
+      const cardCounts = await countActiveStoreCards(tx, organizationId, g.stores.map((s) => s.id));
       const stores = g.stores.map((s) => ({
         ...s,
         baseCount: g.sources.get(`store:${s.id}`)!.productIds.length,
-        availableCount: g.assignments.filter((a) => a.storeId === s.id && a.isActive).length,
+        availableCount: cardCounts.get(s.id) ?? 0,
         hasBaseline: g.sources.has(`baseline:${s.id}`),
       }));
       const store = g.stores.find((s) => s.id === storeId) ?? (!storeId ? g.stores[0] : null);
@@ -339,7 +341,7 @@ export async function getCatalogSettings(
           )
           .map((s) => ({ id: s.id, name: s.name })),
         settings,
-        total: g.assignments.filter((a) => a.storeId === store.id && a.isActive).length,
+        total: cardCounts.get(store.id) ?? 0,
         ownCount: g.sources.get(`store:${store.id}`)!.productIds.length,
       };
     },

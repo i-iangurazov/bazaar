@@ -428,7 +428,7 @@ const inventoryProductSelect = (storeId: string, organizationId: string) =>
     },
   }) as const;
 
-const inventoryListSnapshotSelect = {
+const inventoryListSnapshotSelect = (storeId: string, organizationId: string) => ({
   id: true,
   storeId: true,
   productId: true,
@@ -449,6 +449,12 @@ const inventoryListSnapshotSelect = {
       baseUnitId: true,
       photoUrl: true,
       baseUnit: true,
+      _count: {
+        select: {
+          storeProducts: { where: { storeId, organizationId, isActive: true } },
+          variants: { where: { isActive: true } },
+        },
+      },
       packs: {
         select: {
           id: true,
@@ -480,7 +486,7 @@ const inventoryListSnapshotSelect = {
       name: true,
     },
   },
-} satisfies Prisma.InventorySnapshotSelect;
+}) satisfies Prisma.InventorySnapshotSelect;
 
 export const inventoryRouter = router({
   transferAssortmentOptions: adminOrOrgOwnerProcedure
@@ -569,10 +575,11 @@ export const inventoryRouter = router({
     });
 
     const where = buildInventorySnapshotWhere(input);
+    const snapshotSelect = inventoryListSnapshotSelect(input.storeId, ctx.user.organizationId);
     const primaryReadsStartedAt = Date.now();
     let total = 0;
     let snapshots: Array<
-      Prisma.InventorySnapshotGetPayload<{ select: typeof inventoryListSnapshotSelect }>
+      Prisma.InventorySnapshotGetPayload<{ select: typeof snapshotSelect }>
     > = [];
     if (useFullSort) {
       const advancedCountSql = buildInventorySnapshotSql(input, ctx.user.organizationId);
@@ -603,7 +610,7 @@ export const inventoryRouter = router({
       if (snapshotIds.length) {
         const unorderedSnapshots = await ctx.prisma.inventorySnapshot.findMany({
           where: { id: { in: snapshotIds } },
-          select: inventoryListSnapshotSelect,
+          select: snapshotSelect,
         });
         const snapshotMap = new Map(unorderedSnapshots.map((snapshot) => [snapshot.id, snapshot]));
         snapshots = snapshotIds
@@ -612,7 +619,7 @@ export const inventoryRouter = router({
             (
               snapshot,
             ): snapshot is Prisma.InventorySnapshotGetPayload<{
-              select: typeof inventoryListSnapshotSelect;
+              select: typeof snapshotSelect;
             }> => Boolean(snapshot),
           );
       }
@@ -637,7 +644,7 @@ export const inventoryRouter = router({
       if (snapshotIds.length) {
         const unorderedSnapshots = await ctx.prisma.inventorySnapshot.findMany({
           where: { id: { in: snapshotIds } },
-          select: inventoryListSnapshotSelect,
+          select: snapshotSelect,
         });
         const snapshotMap = new Map(unorderedSnapshots.map((snapshot) => [snapshot.id, snapshot]));
         snapshots = snapshotIds
@@ -646,7 +653,7 @@ export const inventoryRouter = router({
             (
               snapshot,
             ): snapshot is Prisma.InventorySnapshotGetPayload<{
-              select: typeof inventoryListSnapshotSelect;
+              select: typeof snapshotSelect;
             }> => Boolean(snapshot),
           );
       }
@@ -655,7 +662,7 @@ export const inventoryRouter = router({
         ctx.prisma.inventorySnapshot.count({ where }),
         ctx.prisma.inventorySnapshot.findMany({
           where,
-          select: inventoryListSnapshotSelect,
+          select: snapshotSelect,
           orderBy: getInventorySnapshotOrderBy(sortKey, sortDirection),
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -712,13 +719,16 @@ export const inventoryRouter = router({
     const policyMap = new Map(policies.map((policy) => [policy.productId, policy]));
     const forecastMap = new Map(forecasts.map((forecast) => [forecast.productId, forecast]));
 
-    const enrichedItems = snapshots.map((snapshot) => {
+    const items = snapshots.map((snapshot) => {
       const policy = policyMap.get(snapshot.productId) ?? null;
       const minStock = policy?.minStock ?? 0;
+      const { _count, ...product } = snapshot.product;
       return {
-        snapshot,
-        product: snapshot.product,
+        snapshot: { ...snapshot, product },
+        product,
         variant: snapshot.variant,
+        inAssortment: _count.storeProducts > 0,
+        isBaseVariantRow: snapshot.variantId === null && _count.variants > 0,
         minStock,
         lowStock: minStock > 0 && snapshot.onHand <= minStock,
         reorder: canPlan
@@ -726,10 +736,50 @@ export const inventoryRouter = router({
           : null,
       };
     });
-    const items = enrichedItems;
 
     return { storeId: input.storeId, items, total, page, pageSize };
   }),
+
+  cardsWithoutStockRows: protectedProcedure
+    .input(
+      z.object({
+        storeId: z.string().min(1),
+        search: z.string().optional(),
+        page: z.number().int().min(1).default(1),
+        pageSize: z.number().int().min(10).max(200).default(25),
+        includeItems: z.boolean().default(false),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const { storeId, page, pageSize, includeItems, search } = input;
+      await assertUserCanAccessStore(ctx.prisma, ctx.user, storeId);
+      const organizationId = ctx.user.organizationId;
+      const where: Prisma.ProductWhereInput = {
+        organizationId,
+        isDeleted: false,
+        storeProducts: { some: { organizationId, storeId, isActive: true } },
+        inventorySnapshots: { none: { storeId } },
+        ...buildInventoryProductSearchWhere(normalizeInventorySearchTokens(search)),
+      };
+      const count = ctx.prisma.product.count({ where });
+      if (!includeItems) {
+        return { storeId, total: await count, items: [], page, pageSize };
+      }
+      const [total, items] = await ctx.prisma.$transaction(
+        [
+          count,
+          ctx.prisma.product.findMany({
+            where,
+            select: { id: true, name: true, sku: true },
+            orderBy: [{ name: "asc" }, { sku: "asc" }, { id: "asc" }],
+            skip: (page - 1) * pageSize,
+            take: pageSize,
+          }),
+        ],
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      );
+      return { storeId, total, items, page, pageSize };
+    }),
 
   listIds: protectedProcedure.input(inventoryListIdsInputSchema).query(async ({ ctx, input }) => {
     await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);

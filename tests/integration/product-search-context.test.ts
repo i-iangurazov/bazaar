@@ -60,6 +60,7 @@ describeDb("product search context and result isolation", () => {
     const context = await caller.products.listContext({ storeId: f.store.id });
     expect(context).toEqual({
       selectedStoreId: legacy.selectedStoreId,
+      activeStoreCardCount: 1,
       stores: legacy.stores,
       categories: legacy.categories,
     });

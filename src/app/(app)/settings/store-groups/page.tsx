@@ -281,10 +281,12 @@ export default function StoreGroupsPage() {
         <Button
           variant="link"
           size="sm"
-          className="order-3 justify-start px-0 md:order-none"
+          className="order-3 h-auto min-h-8 justify-start whitespace-normal px-0 text-left md:order-none"
           onClick={() => openDetail(source)}
           aria-label={t("viewCatalog", { name: source.name })}
+          aria-description={`${t("sourceCardCountLabel")}: ${source.total.toLocaleString(locale)}`}
         >
+          <span className="md:hidden">{t("sourceCardCountLabel")}:</span>
           {source.total.toLocaleString(locale)}
         </Button>
         {c ? (
@@ -326,10 +328,18 @@ export default function StoreGroupsPage() {
             >
               {t("store")}
             </label>
-            <div className="lg:hidden"><Select value={store.id} disabled={saveMutation.isLoading} onValueChange={selectStore}>
-              <SelectTrigger id="assortment-store-mobile"><SelectValue /></SelectTrigger>
-              <SelectContent>{data!.stores.map(s => <SelectItem key={s.id} value={s.id}>{s.name} · {s.availableCount}</SelectItem>)}</SelectContent>
-            </Select></div>
+            <div className="lg:hidden">
+              <Select value={store.id} disabled={saveMutation.isLoading} onValueChange={selectStore}>
+                <SelectTrigger id="assortment-store-mobile"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {data!.stores.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.name} · {s.availableCount.toLocaleString(locale)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="hidden lg:block">
               {data!.stores.length > 12 ? (
                 <Input
@@ -361,9 +371,10 @@ export default function StoreGroupsPage() {
                       </span>
                       <span
                         className="shrink-0 text-xs tabular-nums text-muted-foreground"
-                        aria-label={
-                          t("storeCount", { count: s.availableCount })
-                        }
+                        aria-label={common.markup("storeCardCountLabel", {
+                          count: s.availableCount,
+                          amount: (text) => text,
+                        })}
                       >
                         {s.availableCount.toLocaleString(locale)}
                       </span>
@@ -392,32 +403,30 @@ export default function StoreGroupsPage() {
               </div>
               <div className="mb-5 space-y-2 rounded-md bg-muted/50 p-3 text-sm">
                 <p>{t("modelHint")}</p>
-                <p>{t("ownVsAvailable", { own: data!.ownCount, available: data!.total })}</p>
+                <p>{t("ownCardCount", { count: data!.ownCount })}</p>
                 <p>{t("receivers", { stores: data?.receivingStores?.map(s => s.name).join(", ") || t("noReceivers") })}</p>
                 {requestedProductId ? <p className="text-primary">{t("requestedProductHint")}</p> : null}
               </div>
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <strong className="text-2xl tabular-nums" data-testid="assortment-total">
-                    {data!.total.toLocaleString(locale)}
-                  </strong>
-                  <span className="ml-2 text-sm text-muted-foreground">
-                    {t("distinctProducts")}
-                  </span>
-                  <Link
-                    className="ml-3 text-sm text-primary underline"
-                    href={`/products?storeId=${encodeURIComponent(store.id)}`}
-                  >
-                    {t("viewProducts")}
-                  </Link>
-                </div>
+              <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <strong className="text-lg tabular-nums">
+                  {common.rich("storeCardCountLabel", {
+                    count: data!.total,
+                    amount: (text) => <span data-testid="assortment-total">{text}</span>,
+                  })}
+                </strong>
+                <Link
+                  className="text-sm text-primary underline"
+                  href={`/products?storeId=${encodeURIComponent(store.id)}`}
+                >
+                  {t("viewProducts")}
+                </Link>
               </div>
               <div
                 className="hidden grid-cols-[minmax(0,1fr)_110px_130px] gap-3 pb-2 text-xs font-medium text-muted-foreground md:grid"
                 aria-hidden="true"
               >
                 <span>{t("store")}</span>
-                <span>{t("products")}</span>
+                <span>{t("sourceCardCountLabel")}</span>
                 <span>{t("access")}</span>
               </div>
               {own && data!.ownCount > 0 ? sourceRow(own) : null}

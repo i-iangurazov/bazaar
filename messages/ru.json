@@ -66,6 +66,8 @@
     "backToLogin": "Перейти ко входу"
   },
   "catalogSources": {
+    "sourceCardCountLabel": "Карточек у источника",
+    "ownCardCount": "Собственный источник: {count, number}",
     "storeCount": "Доступно товаров: {count}",
     "archivedSelection": "Архивные выбранные карточки сохраняются: {count}. Они появятся после восстановления карточки, если источник включён.",
     "title": "Ассортимент магазинов",
@@ -154,6 +156,7 @@
     "requestedProductHint": "Источники с нужным товаром отмечены ниже. Изменения вступят в силу только после проверки и сохранения."
   },
   "common": {
+    "storeCardCountLabel": "Карточек в магазине: <amount>{count, number}</amount>",
     "language": "Язык",
     "locales": {
       "ru": "RU",
@@ -3710,6 +3713,14 @@
     "chartsAction": "Аналитика"
   },
   "inventory": {
+    "stockRowsTab": "Складские строки",
+    "cardsWithoutStockRows": "Карточки без складской записи",
+    "cardsWithoutStockRowsCount": "Карточек без складской записи: {count, number}",
+    "cardsWithoutStockRowsHint": "У этих карточек ещё нет складской записи в выбранном магазине. Учтённый остаток — 0.",
+    "noCardsWithoutStockRows": "Карточки без складской записи не найдены",
+    "stockRowCount": "Складских строк: {count, number}",
+    "outsideAssortmentBadge": "Вне ассортимента",
+    "baseVariantLabel": "Без варианта",
     "transferPendingLocked": "Результат отправки неизвестен. Изменение документа заблокировано до проверки. Можно повторить ту же отправку или проверить результат.",
     "transferCheckAttempt": "Проверить результат",
     "transferAttemptNotPosted": "Перемещение не проведено. Прежняя попытка закрыта; документ можно изменить.",
@@ -4347,6 +4358,8 @@
     }
   },
   "products": {
+    "filteredCardCount": "Карточек по фильтрам: {count, number}",
+    "catalogCardCount": "Карточек в каталоге: {count, number}",
     "duplicateAssortmentHint": "Товар уже может быть в другом магазине. Подключите его через «Ассортимент магазинов», чтобы не создавать дубль.",
     "configureStoreAssortment": "Настроить ассортимент магазина",
     "shownInStoreSuccess": "Товары возвращены в магазин.",

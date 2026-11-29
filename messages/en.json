@@ -66,6 +66,8 @@
     "backToLogin": "Go to sign in"
   },
   "catalogSources": {
+    "sourceCardCountLabel": "Source product cards",
+    "ownCardCount": "Own source: {count, number}",
     "storeCount": "Available products: {count}",
     "archivedSelection": "Archived selections retained: {count}. They become available after the product is restored, if the source is enabled.",
     "title": "Store assortment",
@@ -154,6 +156,7 @@
     "requestedProductHint": "Sources containing the requested product are marked below. Changes require review and an explicit save."
   },
   "common": {
+    "storeCardCountLabel": "Store product cards: <amount>{count, number}</amount>",
     "language": "Language",
     "locales": {
       "ru": "RU",
@@ -3720,6 +3723,14 @@
     "chartsAction": "Analytics"
   },
   "inventory": {
+    "stockRowsTab": "Stock rows",
+    "cardsWithoutStockRows": "Cards without stock records",
+    "cardsWithoutStockRowsCount": "Cards without stock records: {count, number}",
+    "cardsWithoutStockRowsHint": "These product cards have no stock record in the selected store. Their recorded stock is zero.",
+    "noCardsWithoutStockRows": "No product cards without stock records found",
+    "stockRowCount": "Stock rows: {count, number}",
+    "outsideAssortmentBadge": "Outside assortment",
+    "baseVariantLabel": "No variant",
     "transferPendingLocked": "The submission result is unknown. Editing is locked until it is checked. Retry the same submission or check its result.",
     "transferCheckAttempt": "Check result",
     "transferAttemptNotPosted": "The transfer was not posted. The previous attempt is closed; you can edit the document.",
@@ -4357,6 +4368,8 @@
     }
   },
   "products": {
+    "filteredCardCount": "Matching product cards: {count, number}",
+    "catalogCardCount": "Catalog product cards: {count, number}",
     "duplicateAssortmentHint": "This product may already exist in another store. Connect it through “Store assortment” to avoid creating a duplicate.",
     "configureStoreAssortment": "Configure store assortment",
     "shownInStoreSuccess": "Products returned to the store.",

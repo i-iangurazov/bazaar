@@ -923,8 +923,22 @@ const ProductsPage = () => {
   ]);
   const productsTotal = listMatchesStore ? (productsBootstrapQuery.data?.list.total ?? 0) : 0;
   const hasProductFilters = Boolean(
-    search || category || readiness !== "all" || productType !== "all" || showArchived,
+    search.trim() || category || readiness !== "all" || productType !== "all" ||
+      (canManageProducts && showArchived),
   );
+  const activeStoreCardCount = productsContextQuery.data?.activeStoreCardCount;
+  const storeCardCountLabel =
+    activeStoreCardCount == null
+      ? undefined
+      : tCommon.markup("storeCardCountLabel", {
+          count: activeStoreCardCount,
+          amount: (text) => text,
+        });
+  const resultCountLabel = hasProductFilters
+    ? [storeCardCountLabel, t("filteredCardCount", { count: productsTotal })]
+        .filter(Boolean)
+        .join(" · ")
+    : storeCardCountLabel ?? t("catalogCardCount", { count: productsTotal });
   const assignExistingProductsQuery = trpc.products.list.useQuery(
     {
       search: assignExistingSearch.trim() || undefined,
@@ -945,6 +959,8 @@ const ProductsPage = () => {
         productsBootstrapQuery.refetch(),
         productsBootstrapUtils.invalidate(),
         productsListUtils.invalidate(),
+        trpcUtils.products.listContext.invalidate(),
+        trpcUtils.stores.catalogSettings.invalidate(),
       ]);
       toast({
         variant: "success",
@@ -1028,6 +1044,8 @@ const ProductsPage = () => {
         await Promise.all([
           productsBootstrapUtils.invalidate(),
           productsListUtils.invalidate(),
+          trpcUtils.products.listContext.invalidate(),
+          trpcUtils.stores.catalogSettings.invalidate(),
           trpcUtils.products.byIds.invalidate(),
           trpcUtils.inventory.searchProducts.invalidate(),
         ]);
@@ -1067,6 +1085,8 @@ const ProductsPage = () => {
       void Promise.all([
         productsBootstrapUtils.invalidate(productsBootstrapInput),
         productsListUtils.invalidate(),
+        trpcUtils.products.listContext.invalidate(),
+        trpcUtils.stores.catalogSettings.invalidate(),
         trpcUtils.inventory.searchProducts.invalidate(),
       ]);
     },
@@ -1091,6 +1111,8 @@ const ProductsPage = () => {
       void Promise.all([
         productsBootstrapUtils.invalidate(productsBootstrapInput),
         productsListUtils.invalidate(),
+        trpcUtils.products.listContext.invalidate(),
+        trpcUtils.stores.catalogSettings.invalidate(),
         trpcUtils.inventory.searchProducts.invalidate(),
       ]);
     },
@@ -3281,6 +3303,8 @@ const ProductsPage = () => {
       await Promise.all([
         productsBootstrapUtils.invalidate(productsBootstrapInput),
         productsListUtils.invalidate(),
+        trpcUtils.products.listContext.invalidate(),
+        trpcUtils.stores.catalogSettings.invalidate(),
         trpcUtils.products.byIds.invalidate(),
         trpcUtils.inventory.searchProducts.invalidate(),
       ]);
@@ -3812,7 +3836,8 @@ const ProductsPage = () => {
         flags={billing.data.featureFlags} featurePlans={billing.data.featurePlans}
         currentPlan={billing.data.plan} canManage={isAdmin} isTrial={Boolean(billing.data.trialOffer)} /> : null}
       <ListToolbar
-        total={productsTotal}
+        total={listMatchesStore && !productsError ? productsTotal : undefined}
+        resultCountLabel={resultCountLabel}
         loading={
           !productsTableStateReady ||
           productsContextQuery.isFetching ||
@@ -6256,6 +6281,7 @@ const ProductsPage = () => {
           onDeleted={() => {
             setSelectedIds(new Set());
             void productsBootstrapQuery.refetch();
+            void trpcUtils.stores.catalogSettings.invalidate();
           }}
         />
       ) : null}

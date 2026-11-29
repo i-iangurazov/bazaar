@@ -66,6 +66,8 @@
     "backToLogin": "Кирүүгө өтүү"
   },
   "catalogSources": {
+    "sourceCardCountLabel": "Булактагы карточкалар",
+    "ownCardCount": "Өздүк булак: {count, number}",
     "storeCount": "Жеткиликтүү товарлар: {count}",
     "archivedSelection": "Тандалган архивдеги карточкалар сакталат: {count}. Булак кошулган болсо, карточка калыбына келгенде товар көрүнөт.",
     "title": "Дүкөндөрдүн ассортименти",
@@ -154,6 +156,7 @@
     "requestedProductHint": "Керектүү товары бар булактар төмөндө белгиленген. Өзгөртүүлөр текшерип сактагандан кийин гана күчүнө кирет."
   },
   "common": {
+    "storeCardCountLabel": "Дүкөндөгү карточкалар: <amount>{count, number}</amount>",
     "language": "Тил",
     "locales": {
       "ru": "RU",
@@ -3710,6 +3713,14 @@
     "chartsAction": "Аналитика"
   },
   "inventory": {
+    "stockRowsTab": "Кампа саптары",
+    "cardsWithoutStockRows": "Кампа жазуусу жок карточкалар",
+    "cardsWithoutStockRowsCount": "Кампа жазуусу жок карточкалар: {count, number}",
+    "cardsWithoutStockRowsHint": "Тандалган дүкөндө бул карточкалардын кампа жазуусу жок. Эсептеги калдык — 0.",
+    "noCardsWithoutStockRows": "Кампа жазуусу жок карточкалар табылган жок",
+    "stockRowCount": "Кампа саптары: {count, number}",
+    "outsideAssortmentBadge": "Ассортиментте жок",
+    "baseVariantLabel": "Вариантсыз",
     "transferPendingLocked": "Жөнөтүүнүн жыйынтыгы белгисиз. Текшерүүгө чейин документти өзгөртүү бөгөттөлдү. Ошол эле жөнөтүүнү кайталаңыз же жыйынтыгын текшериңиз.",
     "transferCheckAttempt": "Жыйынтыгын текшерүү",
     "transferAttemptNotPosted": "Көчүрүү өткөрүлгөн жок. Мурунку аракет жабылды; документти өзгөртүүгө болот.",
@@ -4346,6 +4357,8 @@
     }
   },
   "products": {
+    "filteredCardCount": "Чыпка боюнча карточкалар: {count, number}",
+    "catalogCardCount": "Каталогдогу карточкалар: {count, number}",
     "duplicateAssortmentHint": "Товар башка дүкөндө бар болушу мүмкүн. Көчүрмө түзбөстөн, аны «Дүкөндөрдүн ассортименти» аркылуу кошуңуз.",
     "configureStoreAssortment": "Дүкөндүн ассортиментин жөндөө",
     "shownInStoreSuccess": "Товарлар дүкөнгө кайтарылды.",

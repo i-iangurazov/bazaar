@@ -35,6 +35,7 @@ export function FilterSummary({
   filters = [],
   onReset,
   total,
+  resultCountLabel,
   loading = false,
   className,
   compactMobile = false,
@@ -43,6 +44,7 @@ export function FilterSummary({
   filters?: ActiveListFilter[];
   onReset?: () => void;
   total?: number;
+  resultCountLabel?: string;
   loading?: boolean;
   className?: string;
   compactMobile?: boolean;
@@ -105,9 +107,17 @@ export function FilterSummary({
       <span
         role="status"
         aria-live="polite"
-        className="shrink-0 tabular-nums text-muted-foreground"
+        className={cn(
+          "shrink-0 tabular-nums text-muted-foreground",
+          resultCountLabel && "min-w-0 max-w-full text-right",
+          resultCountLabel && compactMobile && "max-md:shrink",
+        )}
       >
-        {loading ? t("updating") : total === undefined ? null : t("resultCount", { count: total })}
+        {loading
+          ? t("updating")
+          : total === undefined
+            ? null
+            : (resultCountLabel ?? t("resultCount", { count: total }))}
       </span>
     </div>
   );
@@ -119,6 +129,7 @@ export function ListToolbar({
   filters,
   onReset,
   total,
+  resultCountLabel,
   loading,
   className,
   compactMobile,
@@ -129,6 +140,7 @@ export function ListToolbar({
   filters?: ActiveListFilter[];
   onReset?: () => void;
   total?: number;
+  resultCountLabel?: string;
   loading?: boolean;
   className?: string;
   compactMobile?: { search: ReactNode; scope?: string; extraCount: number };
@@ -223,6 +235,7 @@ export function ListToolbar({
         filters={filters}
         onReset={onReset}
         total={total}
+        resultCountLabel={resultCountLabel}
         loading={loading}
         className={cn("mt-3", compactMobile && "max-md:mt-2")}
         compactMobile={Boolean(compactMobile)}
