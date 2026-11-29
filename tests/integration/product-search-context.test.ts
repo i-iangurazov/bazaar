@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -149,6 +150,75 @@ describeDb("product search context and result isolation", () => {
     await expect(createTestCaller().products.listContext()).rejects.toMatchObject({
       code: "UNAUTHORIZED",
     });
+  });
+
+  it("uses each store's own stock for a connected catalog, including cards without a local snapshot", async () => {
+    const f = await seedBase({ plan: "ENTERPRISE" });
+    const caller = createTestCaller({ ...f.adminUser, organizationId: f.org.id });
+    const target = await prisma.store.create({
+      data: { organizationId: f.org.id, name: "Target shop", code: "TARGET" },
+    });
+    await prisma.storeProduct.update({
+      where: { storeId_productId: { storeId: f.store.id, productId: f.product.id } },
+      data: { isDirect: true, isHistorical: false },
+    });
+    const variant = await prisma.productVariant.create({
+      data: { productId: f.product.id, name: "Small", attributes: { size: "S" } },
+    });
+    await prisma.inventorySnapshot.createMany({
+      data: [
+        { storeId: f.store.id, productId: f.product.id, onHand: 9 },
+        {
+          storeId: f.store.id,
+          productId: f.product.id,
+          variantId: variant.id,
+          variantKey: variant.id,
+          onHand: 0,
+        },
+      ],
+    });
+    const { settings } = await caller.stores.catalogSettings({ storeId: target.id });
+    const change = {
+      ...settings!,
+      connections: [
+        { key: `store:${f.store.id}`, enabled: true, scope: "ALL" as const, productIds: [] },
+      ],
+    };
+    const preview = await caller.stores.previewCatalogSettings(change);
+    await caller.stores.saveCatalogSettings({
+      change,
+      token: preview.token,
+      idempotencyKey: randomUUID(),
+    });
+
+    const targetList = await caller.products.list({ storeId: target.id });
+    const targetSearch = await caller.products.bootstrap({
+      storeId: target.id,
+      includeContext: false,
+      search: f.product.sku,
+      sortKey: "onHandQty",
+    });
+    const sourceList = await caller.products.bootstrap({ storeId: f.store.id, sortKey: "image" });
+    const allStores = await caller.products.bootstrap({ storeId: "all", includeContext: false });
+
+    expect(targetList.items).toMatchObject([
+      { id: f.product.id, onHandQty: 0, inventorySnapshots: [] },
+    ]);
+    expect(targetSearch.selectedStoreId).toBe(target.id);
+    expect(targetSearch.list.items).toEqual(targetList.items);
+    expect(sourceList.list.items).toMatchObject([{ id: f.product.id, onHandQty: 9 }]);
+    expect(allStores.list.items).toMatchObject([{ id: f.product.id, onHandQty: 9 }]);
+
+    const targetOutOfStock = await caller.products.list({
+      storeId: target.id,
+      readiness: "outOfStock",
+    });
+    const sourceOutOfStock = await caller.products.list({
+      storeId: f.store.id,
+      readiness: "outOfStock",
+    });
+    expect(targetOutOfStock.items.map(({ id }) => id)).toEqual([f.product.id]);
+    expect(sourceOutOfStock.items).toEqual([]);
   });
 
   it("reloads metadata changes independently and retains the legacy default contract", async () => {

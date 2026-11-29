@@ -3723,12 +3723,10 @@
     "chartsAction": "Analytics"
   },
   "inventory": {
-    "stockRowsTab": "Stock rows",
-    "cardsWithoutStockRows": "Cards without stock records",
-    "cardsWithoutStockRowsCount": "Cards without stock records: {count, number}",
-    "cardsWithoutStockRowsHint": "These product cards have no stock record in the selected store. Their recorded stock is zero.",
     "noCardsWithoutStockRows": "No product cards without stock records found",
-    "stockRowCount": "Stock rows: {count, number}",
+    "stockRowCount": "Items: {count, number}",
+    "assortmentSourceFilter": "Assortment source",
+    "assortmentAllSources": "All sources",
     "outsideAssortmentBadge": "Outside assortment",
     "baseVariantLabel": "No variant",
     "transferPendingLocked": "The submission result is unknown. Editing is locked until it is checked. Retry the same submission or check its result.",
@@ -3932,7 +3930,6 @@
     "bulkOnHandTitle": "Bulk edit on-hand stock",
     "bulkOnHandSubtitle": "{store} · {count} selected items",
     "bulkOnHandHint": "This changes stock only for the selected items and records the adjustments in stock history.",
-    "bulkOnHandStoreResetHint": "To include hidden items, choose Reset store stock from the Actions menu.",
     "storeResetTitle": "Reset store stock",
     "storeResetStore": "Store {store}",
     "storeResetScope": "This sets all stock in this store to zero, including archived products, hidden items, and inactive variants.",

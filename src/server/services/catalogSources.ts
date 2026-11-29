@@ -352,6 +352,25 @@ export async function getCatalogSettings(
     },
   );
 }
+// Resolve the same enabled membership that is shown in the store's source settings.
+export async function resolveInventoryAssortmentProductIds(
+  organizationId: string,
+  storeId: string,
+  sourceKey: string,
+): Promise<string[]> {
+  return prisma.$transaction(async (tx) => {
+    const g = await graph(tx, organizationId);
+    const connections = g.settings(storeId).connections.filter(
+      (connection) => connection.key === sourceKey && connection.enabled,
+    );
+    const members = g.sources.get(sourceKey)?.productIds;
+    if (!members || !connections.length) return [];
+    if (connections.some((connection) => connection.scope === "ALL")) return members;
+    const selectedIds = new Set(connections.flatMap((connection) => connection.productIds));
+    return members.filter((id) => selectedIds.has(id));
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
+}
+
 export async function getCatalogProducts(input: {
   organizationId: string;
   storeId: string;

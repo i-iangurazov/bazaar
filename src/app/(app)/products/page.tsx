@@ -749,7 +749,8 @@ const ProductsPage = () => {
     keepPreviousData: true,
     trpc: { abortOnUnmount: true },
   });
-  const storeId = resolvedStoreId ?? (rawStoreId === "all" ? "" : rawStoreId);
+  const requestedStoreId = rawStoreId === "all" ? "" : rawStoreId;
+  const storeId = resolvedStoreId === undefined ? requestedStoreId : (resolvedStoreId ?? "");
   const listMatchesStore =
     productsContextQuery.isSuccess &&
     productsBootstrapQuery.data?.selectedStoreId === (storeId || null);
@@ -4459,7 +4460,7 @@ const ProductsPage = () => {
               </TooltipProvider>
             </div>
           ) : null}
-          <InlineEditTableProvider>
+          <InlineEditTableProvider key={`${productsTableStorageKey}:${storeId}`}>
             <ResponsiveDataList
               items={sortedProducts}
               getKey={(product) => product.id}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React, { type AnchorHTMLAttributes, type ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -208,7 +208,10 @@ vi.mock("@/lib/trpc", () => {
         removeDiscount: { useMutation: idle },
         discountVariants: { useQuery: () => query([]) },
       },
-      inventory: { setOnHand: { useMutation: idle } },
+      inventory: {
+        setOnHand: { useMutation: idle },
+        productStockIdentity: { useQuery: () => query([]) },
+      },
       productCategories: { create: { useMutation: idle }, remove: { useMutation: idle } },
     },
   };
@@ -225,11 +228,14 @@ function mount({
   locale = "en",
   view = "table",
 }: { locale?: Locale; view?: "table" | "grid" } = {}) {
-  history.replaceState(
-    null,
-    "",
-    `/products?storeId=${mock.sourceStoreId ?? "all"}&archived=true&view=${view}`,
-  );
+  const updateStoreLocation = () => {
+    history.replaceState(
+      null,
+      "",
+      `/products?storeId=${mock.sourceStoreId ?? "all"}&archived=true&view=${view}`,
+    );
+  };
+  updateStoreLocation();
   const page = () => (
     <NextIntlClientProvider locale={locale} messages={messages[locale]}>
       <TooltipProvider>
@@ -240,6 +246,15 @@ function mount({
   const result = render(page());
   return {
     ...result,
+    switchStore: (storeId: string, storeProducts: typeof products) => {
+      act(() => {
+        mock.sourceStoreId = storeId;
+        catalog.products = storeProducts;
+        updateStoreLocation();
+        window.dispatchEvent(new Event("popstate"));
+        result.rerender(page());
+      });
+    },
     refreshCatalog: () => {
       // A completed refetch returns new objects while retaining the product identities.
       catalog.products = products.map((item) => ({ ...item }));
@@ -337,6 +352,32 @@ afterEach(() => {
 });
 
 describe("product list store preparation", () => {
+  it.each([false, true])(
+    "starts a new stock editor on store changes, mobile=%s",
+    async (mobile) => {
+      mock.mobile = mobile;
+      const page = mount();
+      const stockCell = (storeId: string) =>
+        page.container.querySelector(`[data-inline-cell="products:${storeId}:alpha:onHand"]`);
+      const editorName = en.inlineEditing.editorAria.replace("{field}", en.inventory.onHand);
+
+      await waitFor(() => expect(stockCell("source-store")?.textContent).toBe("3"));
+      fireEvent.doubleClick(stockCell("source-store")!);
+      const editor = screen.getByRole<HTMLInputElement>("textbox", { name: editorName });
+      fireEvent.change(editor, { target: { value: "7" } });
+      expect(editor.value).toBe("7");
+
+      page.switchStore("target-store", [{ ...alpha, onHandQty: 0, inventorySnapshots: [] }]);
+      expect(stockCell("target-store")?.textContent).toBe("0");
+      expect(screen.queryByRole("textbox", { name: editorName })).toBeNull();
+
+      page.switchStore("source-store", products);
+      expect(stockCell("source-store")?.textContent).toBe("3");
+      expect(screen.queryByRole("textbox", { name: editorName })).toBeNull();
+      expectNoWrites();
+    },
+  );
+
   it.each([
     { view: "table" as const, mobile: false },
     { view: "grid" as const, mobile: false },

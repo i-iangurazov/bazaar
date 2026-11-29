@@ -1,4 +1,8 @@
 import { isValidQuantity, roundQuantity } from "@/lib/quantity";
+import {
+  inventoryAssortmentRowKey,
+  type InventoryAssortmentRow,
+} from "@/lib/inventoryAssortmentRowKey";
 import { inventoryProductAccessWhere } from "./storeAccess";
 import { createHash, randomUUID } from "node:crypto";
 import type { InventorySnapshot, Prisma } from "@prisma/client";
@@ -60,6 +64,7 @@ export type StockAdjustmentResult = {
 export type BulkSetOnHandInput = {
   storeId: string;
   snapshotIds: string[];
+  assortmentRows?: InventoryAssortmentRow[];
   targetOnHand: number;
   reason: string;
   actorId: string;
@@ -391,10 +396,58 @@ export const setStockOnHand = async (input: {
   return result;
 };
 
+async function assertUnpostedAssortmentRows(
+  tx: Prisma.TransactionClient,
+  input: BulkSetOnHandInput,
+  rowsByKey: ReadonlyMap<string, InventoryAssortmentRow>,
+) {
+  const productIds = [...new Set(Array.from(rowsByKey.values(), (row) => row.productId))];
+  const productFilter = { in: productIds };
+  const activeAssignment = {
+    storeId: input.storeId,
+    organizationId: input.organizationId,
+    isActive: true,
+  };
+  const [products, existingSnapshots] = await Promise.all([
+    tx.product.findMany({
+      where: {
+        id: productFilter,
+        organizationId: input.organizationId,
+        isDeleted: false,
+        storeProducts: { some: activeAssignment },
+      },
+      select: { id: true, variants: { where: { isActive: true }, select: { id: true } } },
+    }),
+    tx.inventorySnapshot.findMany({
+      where: { storeId: input.storeId, productId: productFilter },
+      select: { productId: true, variantId: true },
+    }),
+  ]);
+  const variantsByProduct = new Map(
+    products.map((product) => [product.id, new Set(product.variants.map((variant) => variant.id))]),
+  );
+  for (const { productId, variantId } of rowsByKey.values()) {
+    const variants = variantsByProduct.get(productId);
+    if (!variants || (variantId === null ? variants.size > 0 : !variants.has(variantId))) {
+      throw new AppError("inventorySelectionInvalid", "FORBIDDEN", 403);
+    }
+  }
+  if (existingSnapshots.some(({ productId, variantId }) =>
+    rowsByKey.has(inventoryAssortmentRowKey(productId, variantId)),
+  )) {
+    throw new AppError("inventoryStockConflict", "CONFLICT", 409);
+  }
+}
+
 export const bulkSetOnHand = async (input: BulkSetOnHandInput): Promise<BulkSetOnHandResult> => {
   const logger = getLogger(input.requestId);
   const snapshotIds = Array.from(new Set(input.snapshotIds.filter(Boolean))).sort();
-  if (!snapshotIds.length) {
+  const rowsByKey = new Map((input.assortmentRows ?? []).map(
+    (row) => [inventoryAssortmentRowKey(row.productId, row.variantId), row],
+  ));
+  const assortmentRows = Array.from(rowsByKey.keys()).sort().map((key) => rowsByKey.get(key)!);
+  const requestedCount = snapshotIds.length + assortmentRows.length;
+  if (!requestedCount) {
     throw new AppError("inventorySelectionRequired", "BAD_REQUEST", 400);
   }
 
@@ -410,10 +463,11 @@ export const bulkSetOnHand = async (input: BulkSetOnHandInput): Promise<BulkSetO
       },
       idempotencyKey: input.idempotencyKey,
       payload: {
-        version: "inventory.bulkSetOnHand.v1",
+        version: assortmentRows.length ? "inventory.bulkSetOnHand.v2" : "inventory.bulkSetOnHand.v1",
         value: toJson({
           storeId: input.storeId,
           snapshotIds,
+          ...(assortmentRows.length ? { assortmentRows } : {}),
           targetOnHand: input.targetOnHand,
           reason: input.reason,
         }),
@@ -424,26 +478,28 @@ export const bulkSetOnHand = async (input: BulkSetOnHandInput): Promise<BulkSetO
         classifyDatabaseOperationFailure(error, "inventoryBulkSetOnHandFailed"),
     },
     async (tx) => {
+      if (assortmentRows.length) await lockAssortmentForSale(tx, input.organizationId);
       await lockStoreStockReset(tx, input.storeId);
+      const store = await tx.store.findFirst({
+        where: { id: input.storeId, organizationId: input.organizationId },
+        select: { id: true },
+      });
+      if (!store) throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
+      if (assortmentRows.length) await assertUnpostedAssortmentRows(tx, input, rowsByKey);
       if (input.targetOnHand === 0) {
-        const { updatedCount } = await zeroSelectedStock(tx, { ...input, snapshotIds });
+        const { updatedCount } = snapshotIds.length
+          ? await zeroSelectedStock(tx, { ...input, snapshotIds })
+          : { updatedCount: 0 };
         return {
           response: {
-            requestedCount: snapshotIds.length,
+            requestedCount,
             updatedCount,
-            unchangedCount: snapshotIds.length - updatedCount,
+            unchangedCount: requestedCount - updatedCount,
             targetOnHand: input.targetOnHand,
           },
           responseStatus: 200,
           resource: { type: "Store", id: input.storeId },
         };
-      }
-      const store = await tx.store.findUnique({
-        where: { id: input.storeId },
-        select: { id: true, organizationId: true },
-      });
-      if (!store || store.organizationId !== input.organizationId) {
-        throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
       }
 
       const snapshots = await tx.inventorySnapshot.findMany({
@@ -461,10 +517,17 @@ export const bulkSetOnHand = async (input: BulkSetOnHandInput): Promise<BulkSetO
       }
 
       let updatedCount = 0;
-      for (const selected of snapshots) {
+      const selectedRows = [
+        ...snapshots.map(({ productId, variantId }) => ({ productId, variantId, expectedMissing: false })),
+        ...assortmentRows.map(({ productId, variantId }) => ({ productId, variantId, expectedMissing: true })),
+      ];
+      for (const selected of selectedRows) {
         const snapshot = await lockStockSnapshot(tx, {
           ...input, productId: selected.productId, variantId: selected.variantId,
         });
+        if (selected.expectedMissing && (snapshot.version !== 0 || snapshot.onHand !== 0)) {
+          throw new AppError("inventoryStockConflict", "CONFLICT", 409);
+        }
         const qtyDelta = roundQuantity(input.targetOnHand - snapshot.onHand);
         if (qtyDelta === 0) {
           continue;
@@ -504,9 +567,9 @@ export const bulkSetOnHand = async (input: BulkSetOnHandInput): Promise<BulkSetO
 
       return {
         response: {
-          requestedCount: snapshotIds.length,
+          requestedCount,
           updatedCount,
-          unchangedCount: snapshotIds.length - updatedCount,
+          unchangedCount: requestedCount - updatedCount,
           targetOnHand: input.targetOnHand,
         },
         responseStatus: 200,

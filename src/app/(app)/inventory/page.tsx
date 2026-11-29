@@ -29,7 +29,6 @@ import { ColumnVisibilityMenu } from "@/components/column-visibility-menu";
 import { HelpLink } from "@/components/help-link";
 import { SavedTableViews } from "@/components/saved-table-views";
 import { Badge } from "@/components/ui/badge";
-import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { HelpIcon } from "@/components/icons";
 import { IconButton } from "@/components/ui/icon-button";
@@ -137,7 +136,7 @@ import { SelectionToolbar } from "@/components/selection-toolbar";
 import { InlineEditableCell, InlineEditTableProvider } from "@/components/table/InlineEditableCell";
 import { StockIdentityNotice } from "@/components/inventory/product-stock-candidates";
 import { StoreStockResetDialog } from "@/components/inventory/store-stock-reset-dialog";
-import { CardsWithoutStockRows } from "@/components/inventory/cards-without-stock-rows";
+import { parseInventoryAssortmentRowKey } from "@/lib/inventoryAssortmentRowKey";
 import { isInlineEditingEnabled } from "@/lib/inlineEdit/featureFlag";
 import { inlineEditRegistry, type InlineMutationOperation } from "@/lib/inlineEdit/registry";
 
@@ -194,6 +193,7 @@ const defaultInventorySortDirectionByKey: Record<InventorySortKey, InventorySort
 const inventoryListFields = [
   ...commonListFields,
   { key: "stockFilter", param: "stockFilter" },
+  { key: "assortmentSourceKey", param: "assortmentSource" },
   { key: "showPlanning", param: "planning", preference: true },
 ];
 const inventoryTableStateSchema = z.object({
@@ -201,6 +201,7 @@ const inventoryTableStateSchema = z.object({
   search: z.string(),
   viewMode: inventoryViewModeSchema,
   stockFilter: inventoryStockFilterSchema.optional().default("all"),
+  assortmentSourceKey: z.string().optional().default(""),
   pageSize: z.number().int().min(1).max(200),
   page: z.number().int().min(1).optional().default(1),
   showPlanning: z.boolean(),
@@ -398,12 +399,11 @@ const InventoryPage = () => {
   type StoreRow = NonNullable<typeof storesQuery.data>[number] & { trackExpiryLots?: boolean };
   const stores: StoreRow[] = (storesQuery.data ?? []) as StoreRow[];
   const [expandedReorderId, setExpandedReorderId] = useState<string | null>(null);
-  const [showCardsWithoutRows, setShowCardsWithoutRows] = useState(false);
-  const cardsWithoutStockRowsTabRef = useRef<HTMLButtonElement>(null);
   const [expiryWindow, setExpiryWindow] = useState<30 | 60 | 90>(30);
   const [dialog, setDialog] = useState<{
     type: "adjust" | "transfer" | "minStock" | "bulkOnHand" | "movements" | "storeReset";
     storeId: string;
+    selectionScope?: string;
   } | null>(null);
   const [bulkOnHandProgress, setBulkOnHandProgress] = useState<{
     processed: number;
@@ -429,7 +429,11 @@ const InventoryPage = () => {
     }[]
   >([]);
   const [poDraftQtyInputByKey, setPoDraftQtyInputByKey] = useState<Record<string, string>>({});
-  const [selection, setSelection] = useState<{ scope: string; ids: Set<string> } | null>(null);
+  const [selection, setSelection] = useState<{
+    scope: string;
+    ids: Set<string>;
+    allResults: boolean;
+  } | null>(null);
   const [selectingAllResults, setSelectingAllResults] = useState(false);
   const [printSetupOpen, setPrintSetupOpen] = useState(false);
   const [inventoryQuickPrintLoading, setInventoryQuickPrintLoading] = useState(false);
@@ -449,6 +453,7 @@ const InventoryPage = () => {
       search: "",
       viewMode: "table",
       stockFilter: "all",
+      assortmentSourceKey: "",
       pageSize: 25,
       page: 1,
       showPlanning: false,
@@ -520,7 +525,6 @@ const InventoryPage = () => {
     parse: parseInventorySavedViews,
   });
   const storeId = inventoryTableState.storeId;
-  const showCardsWithoutStockRows = Boolean(storeId) && showCardsWithoutRows;
   const activeStoreIdRef = useRef(storeId);
   activeStoreIdRef.current = storeId;
   const storePickerOpenRef = useRef(false);
@@ -530,24 +534,37 @@ const InventoryPage = () => {
       (nextTarget instanceof Element && nextTarget.id === "inventory-store"),
     [],
   );
-  const activeDialog = dialog?.storeId === storeId ? dialog.type : null;
+  const search = inventoryTableState.search;
+  const viewMode = inventoryTableState.viewMode;
+  const stockFilter = inventoryTableState.stockFilter;
+  const canFilterAssortment = (isAdmin || Boolean(session?.user?.isOrgOwner)) && canTransfer;
+  const assortmentSourceKey = inventoryTableState.assortmentSourceKey;
+  const selectionScope = JSON.stringify([
+    inventoryTableStorageKey,
+    storeId,
+    search,
+    stockFilter,
+    assortmentSourceKey,
+  ]);
+  const selectionScopeRef = useRef(selectionScope);
+  selectionScopeRef.current = selectionScope;
+  const activeDialog =
+    dialog?.storeId === storeId &&
+    (dialog.type !== "bulkOnHand" || dialog.selectionScope === selectionScope)
+      ? dialog.type
+      : null;
   const setActiveDialog = useCallback(
     (type: NonNullable<typeof dialog>["type"] | null) =>
       setDialog(type ? { type, storeId } : null),
     [storeId],
   );
-  const search = inventoryTableState.search;
-  const viewMode = inventoryTableState.viewMode;
-  const stockFilter = inventoryTableState.stockFilter;
-  const selectionScope = JSON.stringify([inventoryTableStorageKey, search, storeId, stockFilter]);
-  const selectionScopeRef = useRef(selectionScope);
-  selectionScopeRef.current = selectionScope;
   const selectedIds = selection?.scope === selectionScope ? selection.ids : emptySelectedIds;
   const setSelectedIds = useCallback(
-    (next: SetStateAction<Set<string>>) => {
+    (next: SetStateAction<Set<string>>, allResults = false) => {
       if (selectionScopeRef.current !== selectionScope) return;
       setSelection((current) => ({
         scope: selectionScope,
+        allResults,
         ids: typeof next === "function"
           ? next(current?.scope === selectionScope ? current.ids : emptySelectedIds)
           : next,
@@ -573,6 +590,7 @@ const InventoryPage = () => {
       setInventoryTableState((current) => ({
         ...current,
         storeId: nextValue,
+        assortmentSourceKey: "",
         page: 1,
       }));
     },
@@ -596,6 +614,20 @@ const InventoryPage = () => {
       })),
     [setInventoryTableState],
   );
+  const setAssortmentSource = (key: string) =>
+    setInventoryTableState((current) => ({
+      ...current,
+      assortmentSourceKey: key,
+      page: 1,
+    }));
+  const resetInventoryFilters = () =>
+    setInventoryTableState((current) => ({
+      ...current,
+      search: "",
+      stockFilter: "all",
+      assortmentSourceKey: "",
+      page: 1,
+    }));
   const setViewMode = useCallback(
     (nextValue: "table" | "grid") =>
       setInventoryTableState((current) => ({
@@ -912,11 +944,33 @@ const InventoryPage = () => {
     },
   );
 
-  const inventoryListInput = useMemo(
+  const catalogSettingsQuery = trpc.stores.catalogSettings.useQuery(
+    { storeId: storeId || undefined },
+    { enabled: Boolean(storeId) && inventoryTableStateReady && canFilterAssortment },
+  );
+  const catalogSettings =
+    catalogSettingsQuery.data?.store?.id === storeId ? catalogSettingsQuery.data : undefined;
+  const enabledAssortmentSources = catalogSettings?.sources.filter((source) =>
+    catalogSettings?.settings?.connections.some(
+      (connection) => connection.enabled && connection.key === source.key,
+    ),
+  ) ?? [];
+  const selectedAssortmentSource = enabledAssortmentSources.find(
+    (source) => source.key === assortmentSourceKey,
+  );
+  const inventoryScope = useMemo(
     () => ({
-      storeId: storeId ?? "",
+      storeId,
       search: search || undefined,
       stockFilter,
+      includeAssortment: true,
+      assortmentSourceKey: assortmentSourceKey || undefined,
+    }),
+    [assortmentSourceKey, search, stockFilter, storeId],
+  );
+  const inventoryListInput = useMemo(
+    () => ({
+      ...inventoryScope,
       page: inventoryPage,
       pageSize: inventoryPageSize,
       sortKey: inventorySort.key,
@@ -927,23 +981,12 @@ const InventoryPage = () => {
       inventoryPageSize,
       inventorySort.direction,
       inventorySort.key,
-      search,
-      stockFilter,
-      storeId,
+      inventoryScope,
     ],
   );
   const inventoryQuery = trpc.inventory.list.useQuery(inventoryListInput, {
-    enabled: Boolean(storeId) && inventoryTableStateReady && !showCardsWithoutStockRows,
-    keepPreviousData: true,
+    enabled: Boolean(storeId) && inventoryTableStateReady,
   });
-  const cardsWithoutStockRowsCountQuery = trpc.inventory.cardsWithoutStockRows.useQuery(
-    { storeId, includeItems: false },
-    { enabled: Boolean(storeId) && inventoryTableStateReady },
-  );
-  const cardsWithoutStockRowsCount =
-    cardsWithoutStockRowsCountQuery.data?.storeId === storeId
-      ? cardsWithoutStockRowsCountQuery.data.total
-      : undefined;
   const adjustProductSearchQuery = trpc.inventory.searchProducts.useQuery(
     { storeId: storeId ?? "", search: adjustProductSearch || undefined, limit: 25 },
     {
@@ -1195,17 +1238,28 @@ const InventoryPage = () => {
     return Array.from(map.values());
   }, [enableSku, inventoryItems]);
 
-  const selectedSnapshotIds = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const { selectedSnapshotIds, selectedAssortmentRows } = useMemo(() => {
+    const selectedSnapshotIds: string[] = [];
+    const selectedAssortmentRows: NonNullable<ReturnType<typeof parseInventoryAssortmentRowKey>>[] = [];
+    for (const id of selectedIds) {
+      const row = parseInventoryAssortmentRowKey(id);
+      if (row) selectedAssortmentRows.push(row);
+      else selectedSnapshotIds.push(id);
+    }
+    return { selectedSnapshotIds, selectedAssortmentRows };
+  }, [selectedIds]);
   const selectedPrintItems = useMemo(
     () => inventoryItems.filter((item) => selectedIds.has(item.snapshot.id)),
     [inventoryItems, selectedIds],
   );
   const rollPreviewItem = selectedPrintItems[0] ?? null;
-  const selectedCount = selectedSnapshotIds.length;
+  const selectedCount = selectedIds.size;
   const allSelected =
     Boolean(inventoryItems.length) &&
     inventoryItems.every((item) => selectedIds.has(item.snapshot.id));
-  const allResultsSelected = inventoryTotal > 0 && selectedIds.size === inventoryTotal;
+  const allResultsSelected =
+    Boolean(selection?.scope === selectionScope && selection.allResults) ||
+    (inventoryTotal > 0 && selectedCount === inventoryTotal);
   const selectionPageKey = `${inventoryPage}:${inventoryPageSize}`;
   const previousSelectionPage = useRef(selectionPageKey);
   useEffect(() => {
@@ -1236,13 +1290,9 @@ const InventoryPage = () => {
     }
     setSelectingAllResults(true);
     try {
-      const ids = await trpcUtils.inventory.listIds.fetch({
-        storeId,
-        search: search || undefined,
-        stockFilter,
-      });
+      const ids = await trpcUtils.inventory.listIds.fetch(inventoryScope);
       if (selectionScopeRef.current !== requestScope) return;
-      setSelectedIds(new Set(ids));
+      setSelectedIds(new Set(ids), ids.length > 0);
     } catch (error) {
       toast({
         variant: "error",
@@ -1534,8 +1584,20 @@ const InventoryPage = () => {
     router.push("/settings/printing");
   }, [router]);
 
+  const getSelectedPrintProductIds = async () => {
+    const stockProductIds = selectedSnapshotIds.length
+      ? await trpcUtils.inventory.productIdsBySnapshotIds.fetch({
+          snapshotIds: selectedSnapshotIds,
+        })
+      : [];
+    return [...new Set([
+      ...stockProductIds,
+      ...selectedAssortmentRows.map((row) => row.productId),
+    ])];
+  };
+
   const handleInventoryQuickPrint = async () => {
-    if (!selectedSnapshotIds.length || inventoryQuickPrintLoading) {
+    if (!selectedCount || inventoryQuickPrintLoading) {
       return;
     }
 
@@ -1574,9 +1636,7 @@ const InventoryPage = () => {
 
     setInventoryQuickPrintLoading(true);
     try {
-      const snapshotProductIds = await trpcUtils.inventory.productIdsBySnapshotIds.fetch({
-        snapshotIds: selectedSnapshotIds,
-      });
+      const snapshotProductIds = await getSelectedPrintProductIds();
       if (!snapshotProductIds.length) {
         toast({ variant: "error", description: t("printNoPrintableProducts") });
         return;
@@ -1683,13 +1743,11 @@ const InventoryPage = () => {
     values: z.infer<typeof printSchema>,
     mode: "download" | "print",
   ) => {
-    if (!selectedSnapshotIds.length) {
+    if (!selectedCount) {
       return;
     }
     try {
-      const snapshotProductIds = await trpcUtils.inventory.productIdsBySnapshotIds.fetch({
-        snapshotIds: selectedSnapshotIds,
-      });
+      const snapshotProductIds = await getSelectedPrintProductIds();
       if (!snapshotProductIds.length) {
         return;
       }
@@ -1911,13 +1969,14 @@ const InventoryPage = () => {
             },
             {
               key: "transfer",
-              hidden: !canTransfer,
+              hidden: !canTransfer || item.isAssortmentPlaceholder,
               label: t("transferStock"),
               icon: TransferIcon,
               onSelect: () => router.push(buildTransferHref(item)),
             },
             {
               key: "writeOff",
+              hidden: item.isAssortmentPlaceholder,
               label: t("stockWriteOff"),
               icon: ArchiveIcon,
               onSelect: () => router.push(buildWriteOffHref(item)),
@@ -1934,24 +1993,14 @@ const InventoryPage = () => {
             },
           ]
         : []),
-      {
+      ...(!item.isAssortmentPlaceholder ? [{
         key: "movements",
         label: t("viewMovements"),
         icon: ViewIcon,
         onSelect: () => openMovements(item),
-      },
+      }] : []),
     ];
-    const visibleActions = actions.filter((action) => !("hidden" in action && action.hidden));
-    return visibleActions.length
-      ? visibleActions
-      : [
-          {
-            key: "view",
-            label: tCommon("view"),
-            icon: ViewIcon,
-            onSelect: () => openMovements(item),
-          },
-        ];
+    return actions.filter((action) => !("hidden" in action && action.hidden));
   };
 
   const adjustMutation = trpc.inventory.adjust.useMutation({
@@ -1973,15 +2022,22 @@ const InventoryPage = () => {
   const bulkOnHandBusy = bulkOnHandMutation.isLoading || Boolean(bulkOnHandProgress);
 
   const handleBulkOnHandSubmit = async (values: z.infer<typeof bulkOnHandSchema>) => {
-    if (!storeId || activeStoreIdRef.current !== storeId || !selectedSnapshotIds.length || bulkOnHandBusy) {
+    if (
+      !isAdmin ||
+      !storeId ||
+      activeStoreIdRef.current !== storeId ||
+      activeDialog !== "bulkOnHand" ||
+      selectionScopeRef.current !== selectionScope ||
+      !selectedCount ||
+      bulkOnHandBusy
+    ) {
       return;
     }
 
-    const snapshotIds = [...selectedSnapshotIds].sort();
-    const total = snapshotIds.length;
     const payload = {
       storeId,
-      snapshotIds,
+      snapshotIds: [...selectedSnapshotIds].sort(),
+      ...(selectedAssortmentRows.length ? { assortmentRows: selectedAssortmentRows } : {}),
       targetOnHand: values.targetOnHand,
       reason: values.reason.trim(),
     };
@@ -1989,28 +2045,43 @@ const InventoryPage = () => {
     const current = bulkOnHandOperationRef.current;
     const idempotencyKey = current?.signature === signature ? current.key : crypto.randomUUID();
     bulkOnHandOperationRef.current = { signature, key: idempotencyKey };
-    setBulkOnHandProgress({ processed: 0, total });
+    setBulkOnHandProgress({ processed: 0, total: selectedCount });
 
     try {
       const result = await bulkOnHandMutation.mutateAsync({ ...payload, idempotencyKey });
-      setBulkOnHandProgress({ processed: total, total });
+      setBulkOnHandProgress({ processed: selectedCount, total: selectedCount });
 
-      await inventoryQuery.refetch();
-      await trpcUtils.inventory.searchProducts.invalidate();
+      await Promise.all([
+        trpcUtils.inventory.list.invalidate(),
+        trpcUtils.inventory.searchProducts.invalidate(),
+        trpcUtils.products.bootstrap.invalidate(),
+      ]);
       bulkOnHandOperationRef.current = null;
-      bulkOnHandForm.setValue("targetOnHand", 0);
-      bulkOnHandForm.setValue("reason", "");
       toast({
         variant: "success",
-        description: t("bulkOnHandSuccess", { count: total, updated: result.updatedCount }),
+        description: t("bulkOnHandSuccess", {
+          count: result.requestedCount,
+          updated: result.updatedCount,
+        }),
       });
-      setSelectedIds(new Set());
-      setActiveDialog(null);
+      if (selectionScopeRef.current === selectionScope) {
+        bulkOnHandForm.reset();
+        setSelectedIds(new Set());
+        setDialog((current) => current?.type === "bulkOnHand" ? null : current);
+      }
     } catch (error) {
       toast({
         variant: "error",
         description: translateError(tErrors, error as Parameters<typeof translateError>[1]),
       });
+      if (error instanceof Error && /^(errors\.)?inventoryStockConflict$/.test(error.message)) {
+        bulkOnHandOperationRef.current = null;
+        if (selectionScopeRef.current === selectionScope) {
+          setSelectedIds(new Set());
+          setDialog((current) => current?.type === "bulkOnHand" ? null : current);
+        }
+        await trpcUtils.inventory.list.invalidate();
+      }
     } finally {
       setBulkOnHandProgress(null);
     }
@@ -2131,14 +2202,14 @@ const InventoryPage = () => {
   });
 
   const refreshInventoryRows = () => {
-    if (!showCardsWithoutStockRows) void inventoryQuery.refetch(liveQueryRefreshOptions);
+    if (storeId && inventoryQuery.isFetched) void inventoryQuery.refetch(liveQueryRefreshOptions);
   };
   const refreshInventoryOverview = () => {
     refreshInventoryRows();
-    if (storeId) void trpcUtils.inventory.cardsWithoutStockRows.invalidate({ storeId });
+    if (storeId && canFilterAssortment) void trpcUtils.stores.catalogSettings.invalidate({ storeId });
   };
   useSse({
-    "inventory.updated": refreshInventoryOverview,
+    "inventory.updated": refreshInventoryRows,
     "assortment.updated": refreshInventoryOverview,
     "lowStock.triggered": refreshInventoryRows,
   });
@@ -2342,6 +2413,19 @@ const InventoryPage = () => {
                         {t("createPoDrafts")}
                       </DropdownMenuItem>
                     ) : null}
+                    {isAdmin && selectedStore ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          className="text-danger"
+                          disabled={bulkOnHandBusy}
+                          onSelect={() => setActiveDialog("storeReset")}
+                        >
+                          <AdjustIcon className="h-4 w-4" aria-hidden />
+                          {t("storeResetTitle")}
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
                 {showPlanning ? <HelpLink articleId="reorder" /> : null}
@@ -2351,9 +2435,9 @@ const InventoryPage = () => {
         }
       />
       <ListToolbar
-        total={showCardsWithoutStockRows ? undefined : inventoryTotal}
+        total={inventoryData?.total}
         resultCountLabel={t("stockRowCount", { count: inventoryTotal })}
-        loading={!inventoryTableStateReady || (!showCardsWithoutStockRows && inventoryQuery.isFetching)}
+        loading={!inventoryTableStateReady || inventoryLoading || inventoryQuery.isFetching}
         filters={[
           ...(search
             ? [
@@ -2364,7 +2448,7 @@ const InventoryPage = () => {
                 },
               ]
             : []),
-          ...(!showCardsWithoutStockRows && stockFilter !== "all"
+          ...(stockFilter !== "all"
             ? [
                 {
                   key: "stock",
@@ -2375,18 +2459,18 @@ const InventoryPage = () => {
                 },
               ]
             : []),
+          ...(assortmentSourceKey
+            ? [{
+                key: "assortmentSource",
+                label: selectedAssortmentSource?.name ?? t("assortmentSourceFilter"),
+                onRemove: () => setAssortmentSource(""),
+              }]
+            : []),
         ]}
-        onReset={() =>
-          setInventoryTableState((current) => ({
-            ...current,
-            search: "",
-            stockFilter: showCardsWithoutStockRows ? current.stockFilter : "all",
-            page: 1,
-          }))
-        }
-        extraCount={Number(!showCardsWithoutStockRows && showPlanning)}
+        onReset={resetInventoryFilters}
+        extraCount={Number(showPlanning)}
         extra={
-          !showCardsWithoutStockRows && canPlan ? (
+          canPlan ? (
             <label className="flex min-h-10 items-center gap-2 text-sm">
               <Switch
                 checked={showPlanning}
@@ -2424,41 +2508,45 @@ const InventoryPage = () => {
             </SelectContent>
           </Select>
         </FilterField>
-        {!showCardsWithoutStockRows ? (
-          <FilterField id="inventory-stock" label={t("stockFilter")}>
+        {enabledAssortmentSources.length ? (
+          <FilterField id="inventory-assortment-source" label={t("assortmentSourceFilter")}>
             <Select
-              value={stockFilter}
-              onValueChange={(value) => setStockFilter(value as InventoryStockFilter)}
+              value={assortmentSourceKey || "all"}
+              onValueChange={(key) => setAssortmentSource(key === "all" ? "" : key)}
             >
-              <SelectTrigger id="inventory-stock">
+              <SelectTrigger id="inventory-assortment-source">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {mobileStockFilters.map((filter) => (
-                  <SelectItem key={filter.value} value={filter.value}>
-                    {filter.label}
+                <SelectItem value="all">{t("assortmentAllSources")}</SelectItem>
+                {enabledAssortmentSources.map((source) => (
+                  <SelectItem key={source.key} value={source.key}>
+                    {source.name}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </FilterField>
         ) : null}
-      </ListToolbar>
-      {isAdmin && selectedStore ? (
-        <div className="mb-4 flex justify-end">
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full text-danger sm:w-auto"
-            disabled={bulkOnHandBusy}
-            onClick={() => setActiveDialog("storeReset")}
+        <FilterField id="inventory-stock" label={t("stockFilter")}>
+          <Select
+            value={stockFilter}
+            onValueChange={(value) => setStockFilter(value as InventoryStockFilter)}
           >
-            <AdjustIcon className="h-4 w-4" aria-hidden />
-            {t("storeResetTitle")}
-          </Button>
-        </div>
-      ) : null}
-      {!showCardsWithoutStockRows && inventoryItems.length > 0 ? (
+            <SelectTrigger id="inventory-stock">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {mobileStockFilters.map((filter) => (
+                <SelectItem key={filter.value} value={filter.value}>
+                  {filter.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FilterField>
+      </ListToolbar>
+      {inventoryItems.length > 0 ? (
         <p data-inventory-page-summary className="mb-4 text-xs leading-5 text-muted-foreground">
           {tWorkspace("currentPageSummary", {
             negative: inventorySummary.negativeStockCount,
@@ -2472,7 +2560,7 @@ const InventoryPage = () => {
         features={["replenishment", "expiryLots", "assortments"]}
         flags={billing.data.featureFlags} featurePlans={billing.data.featurePlans}
         currentPlan={billing.data.plan} canManage={isAdmin} isTrial={Boolean(billing.data.trialOffer)} /> : null}
-      {!showCardsWithoutStockRows && trackExpiryLots && canExpiryLots ? (
+      {trackExpiryLots && canExpiryLots ? (
         <Card className="mb-6">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <CardTitle>{t("expiringSoonTitle")}</CardTitle>
@@ -2532,8 +2620,7 @@ const InventoryPage = () => {
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>{t("inventoryOverview")}</CardTitle>
-          {!showCardsWithoutStockRows ? (
-            <ListViewOptions>
+          <ListViewOptions>
               <div className="flex w-full flex-col gap-2 lg:w-auto lg:flex-row lg:flex-wrap lg:items-center lg:justify-end">
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <SavedTableViews
@@ -2585,60 +2672,23 @@ const InventoryPage = () => {
                   </Button>
                 </div>
               </div>
-            </ListViewOptions>
-          ) : null}
+          </ListViewOptions>
         </CardHeader>
-        <TabsList
-          aria-label={t("inventoryOverview")}
-          className="mx-4 grid grid-cols-2 gap-2 sm:mx-5 sm:flex sm:gap-5"
-        >
-          <TabsTrigger
-            id="inventory-stock-rows-tab"
-            aria-controls="inventory-stock-rows-panel"
-            active={!showCardsWithoutStockRows}
-            className="min-w-0 whitespace-normal"
-            onClick={() => setShowCardsWithoutRows(false)}
-          >
-            {t("stockRowsTab")}
-          </TabsTrigger>
-          <TabsTrigger
-            ref={cardsWithoutStockRowsTabRef}
-            id="inventory-cards-without-rows-tab"
-            aria-controls="inventory-cards-without-rows-panel"
-            active={showCardsWithoutStockRows}
-            className="min-w-0 whitespace-normal text-left"
-            disabled={!storeId}
-            onClick={() => setShowCardsWithoutRows(true)}
-          >
-            <span className="min-w-0">{t("cardsWithoutStockRows")}</span>
-            {cardsWithoutStockRowsCount !== undefined ? (
-              <Badge variant="muted" className="shrink-0 tabular-nums">
-                {formatNumber(cardsWithoutStockRowsCount, locale)}
-              </Badge>
-            ) : null}
-          </TabsTrigger>
-        </TabsList>
-        <CardContent
-          id="inventory-cards-without-rows-panel"
-          role="tabpanel"
-          aria-labelledby="inventory-cards-without-rows-tab"
-          hidden={!showCardsWithoutStockRows}
-        >
-          {showCardsWithoutStockRows ? (
-            <CardsWithoutStockRows
-              key={JSON.stringify([storeId, search])}
-              storeId={storeId}
-              search={search}
-              enableSku={enableSku}
-            />
+        <CardContent>
+          {inventoryItems.length ? (
+            <label className={cn(
+              "mb-2 inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm",
+              viewMode === "table" && "md:hidden",
+            )}>
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+                checked={allSelected}
+                onChange={toggleSelectAll}
+              />
+              {t("selectAll")}
+            </label>
           ) : null}
-        </CardContent>
-        <CardContent
-          id="inventory-stock-rows-panel"
-          role="tabpanel"
-          aria-labelledby="inventory-stock-rows-tab"
-          hidden={showCardsWithoutStockRows}
-        >
           {selectedCount ? (
             <div className="mb-3">
               <TooltipProvider>
@@ -2664,9 +2714,22 @@ const InventoryPage = () => {
                         : tCommon("selectAllResults", { count: inventoryTotal })}
                     </Button>
                   ) : null}
+                  {isAdmin ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="w-full sm:w-auto"
+                      disabled={bulkOnHandBusy}
+                      onClick={() => setDialog({ type: "bulkOnHand", storeId, selectionScope })}
+                    >
+                      <AdjustIcon className="h-4 w-4" aria-hidden />
+                      {t("bulkEditOnHand")}
+                    </Button>
+                  ) : null}
                   <Button
                     data-tour="inventory-print-tags"
                     type="button"
+                    variant={isAdmin ? "secondary" : "primary"}
                     size="sm"
                     className="w-full sm:w-auto"
                     onClick={() => void handleInventoryQuickPrint()}
@@ -2679,18 +2742,6 @@ const InventoryPage = () => {
                     )}
                     {inventoryQuickPrintLoading ? tCommon("loading") : t("printSelected")}
                   </Button>
-                  {canManageStock ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      className="w-full sm:w-auto"
-                      onClick={() => setActiveDialog("bulkOnHand")}
-                    >
-                      <AdjustIcon className="h-4 w-4" aria-hidden />
-                      {t("bulkEditOnHand")}
-                    </Button>
-                  ) : null}
                   <Button
                     type="button"
                     variant="secondary"
@@ -3102,6 +3153,7 @@ const InventoryPage = () => {
               const expiryKey = `${item.product.id}:${item.snapshot.variantId ?? "BASE"}`;
               const label = getInventoryRowLabel(item);
               const previewImageUrl = getInventoryPreviewUrl(item);
+              const actions = getInventoryActions(item);
               const status =
                 item.snapshot.onHand < 0
                   ? { label: t("negativeStockBadge"), variant: "danger" as const }
@@ -3114,6 +3166,15 @@ const InventoryPage = () => {
               return (
                 <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
                   <div className="flex items-start gap-3">
+                    <label className="-m-1 flex size-10 shrink-0 cursor-pointer items-center justify-center">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+                        checked={selectedIds.has(item.snapshot.id)}
+                        onChange={() => toggleSelect(item.snapshot.id)}
+                        aria-label={t("selectInventoryItem", { name: label })}
+                      />
+                    </label>
                     {previewImageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
@@ -3143,7 +3204,7 @@ const InventoryPage = () => {
                             </p>
                           ) : null}
                         </div>
-                        <DropdownMenu>
+                        {actions.length ? <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
                               type="button"
@@ -3156,43 +3217,17 @@ const InventoryPage = () => {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="min-w-[220px]">
-                            {canManageStock ? (
-                              <DropdownMenuItem onSelect={() => openActionDialog("adjust", item)}>
-                                <AdjustIcon className="h-4 w-4" aria-hidden />
-                                {t("stockAdjustment")}
-                              </DropdownMenuItem>
-                            ) : null}
-                            {canManageStock ? (
-                              canTransfer ? (
-                                <DropdownMenuItem
-                                  onSelect={() => router.push(buildTransferHref(item))}
-                                >
-                                  <TransferIcon className="h-4 w-4" aria-hidden />
-                                  {t("transferStock")}
+                            {actions.map((action, index) => (
+                              <Fragment key={action.key}>
+                                {action.key === "movements" && index > 0 ? <DropdownMenuSeparator /> : null}
+                                <DropdownMenuItem onSelect={action.onSelect}>
+                                  <action.icon className="h-4 w-4" aria-hidden />
+                                  {action.label}
                                 </DropdownMenuItem>
-                              ) : null
-                            ) : null}
-                            {canManageStock ? (
-                              <DropdownMenuItem
-                                onSelect={() => router.push(buildWriteOffHref(item))}
-                              >
-                                <ArchiveIcon className="h-4 w-4" aria-hidden />
-                                {t("stockWriteOff")}
-                              </DropdownMenuItem>
-                            ) : null}
-                            {canManage ? (
-                              <DropdownMenuItem onSelect={() => openActionDialog("minStock", item)}>
-                                <StatusSuccessIcon className="h-4 w-4" aria-hidden />
-                                {t("minStockTitle")}
-                              </DropdownMenuItem>
-                            ) : null}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem onSelect={() => openMovements(item)}>
-                              <ViewIcon className="h-4 w-4" aria-hidden />
-                              {t("viewMovements")}
-                            </DropdownMenuItem>
+                              </Fragment>
+                            ))}
                           </DropdownMenuContent>
-                        </DropdownMenu>
+                        </DropdownMenu> : null}
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         {item.inAssortment === false ? (
@@ -3259,40 +3294,22 @@ const InventoryPage = () => {
             <div className="flex min-h-44 flex-col items-center justify-center gap-2 p-5 text-center text-sm text-muted-foreground">
               <EmptyIcon className="h-6 w-6" aria-hidden />
               <p className="font-medium text-foreground">
-                {search || stockFilter !== "all"
+                {search || stockFilter !== "all" || assortmentSourceKey
                   ? tWorkspace("emptyFilteredTitle")
                   : t("noInventory")}
               </p>
-              {search || stockFilter !== "all" ? (
+              {search || stockFilter !== "all" || assortmentSourceKey ? (
                 <>
                   <p>{tWorkspace("emptyFilteredHint")}</p>
                   <Button
                     variant="secondary"
                     className="mt-2"
-                    onClick={() =>
-                      setInventoryTableState((current) => ({
-                        ...current,
-                        search: "",
-                        stockFilter: "all",
-                        page: 1,
-                      }))
-                    }
+                    onClick={resetInventoryFilters}
                   >
                     {tWorkspace("resetFilters")}
                   </Button>
                 </>
-              ) : (cardsWithoutStockRowsCount ?? 0) > 0 ? (
-                <Button
-                  type="button"
-                  className="mt-2"
-                  onClick={() => {
-                    setShowCardsWithoutRows(true);
-                    cardsWithoutStockRowsTabRef.current?.focus();
-                  }}
-                >
-                  {t("cardsWithoutStockRows")}
-                </Button>
-              ) : isAdmin && cardsWithoutStockRowsCount === 0 ? (
+              ) : isAdmin && storeId ? (
                 <Button className="mt-2" asChild>
                   <Link
                     href={`/products/new?storeId=${encodeURIComponent(storeId)}`}
@@ -3925,7 +3942,6 @@ const InventoryPage = () => {
             </FormGrid>
             <p className="text-sm leading-5 text-muted-foreground">
               {t("bulkOnHandHint")}
-              {isAdmin ? ` ${t("bulkOnHandStoreResetHint")}` : null}
             </p>
             {bulkOnHandProgress ? (
               <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
@@ -3948,7 +3964,7 @@ const InventoryPage = () => {
               <Button
                 type="submit"
                 className="w-full sm:w-auto"
-                disabled={bulkOnHandBusy || !storeId || selectedSnapshotIds.length === 0}
+                disabled={bulkOnHandBusy || !storeId || selectedCount === 0}
               >
                 {bulkOnHandBusy ? (
                   <Spinner className="h-4 w-4" />

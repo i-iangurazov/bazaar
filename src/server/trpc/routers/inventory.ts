@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import {
   adminOrOrgOwnerProcedure,
+  type AuthUser,
   adminProcedure,
   managerProcedure,
   managerReadProcedure,
@@ -64,6 +65,9 @@ import {
 import { findRankedProductIds } from "@/server/services/products/searchSql";
 import { normalizeProductSearchText } from "@/server/services/products/searchRelevance";
 import { WRITE_OFF_REASONS } from "@/lib/inventory/writeOff";
+import { inventoryAssortmentRowKey } from "@/lib/inventoryAssortmentRowKey";
+import { resolveInventoryAssortmentProductIds } from "@/server/services/catalogSources";
+import { getFeatureLockedErrorKey } from "@/server/billing/planCatalog";
 import { getTransferLineContext } from "@/server/services/transferLineContext";
 import { AppError } from "@/server/services/errors";
 import { getProductStockCandidates } from "@/server/services/productStockIdentity";
@@ -106,6 +110,8 @@ const inventoryListBaseInputSchema = z.object({
   storeId: z.string(),
   search: z.string().optional(),
   stockFilter: inventoryStockFilterSchema.optional().default("all"),
+  includeAssortment: z.boolean().optional(),
+  assortmentSourceKey: z.string().trim().min(1).max(200).optional(),
 });
 
 const inventoryListInputSchema = inventoryListBaseInputSchema.extend({
@@ -209,10 +215,64 @@ const buildInventorySnapshotWhere = (
   };
 };
 
+const resolveInventorySourceProductIds = async (
+  input: z.infer<typeof inventoryListIdsInputSchema>,
+  user: AuthUser,
+  canUseAssortments?: boolean,
+) => {
+  if (!input.assortmentSourceKey) return undefined;
+  if (user.role !== "ADMIN" && !user.isOrgOwner) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+  }
+  const enabled = canUseAssortments ??
+    (await getOrganizationPlan(user.organizationId)).entitlements.features.assortments;
+  if (!enabled) {
+    throw new TRPCError({ code: "FORBIDDEN", message: getFeatureLockedErrorKey("assortments") });
+  }
+  return resolveInventoryAssortmentProductIds(user.organizationId, input.storeId, input.assortmentSourceKey);
+};
+
+const buildInventoryRowsSource = (
+  input: z.infer<typeof inventoryListIdsInputSchema>,
+  organizationId: string,
+) => {
+  if (!input.includeAssortment || input.stockFilter === "negativeStock" || input.stockFilter === "notInAssortment") {
+    return Prisma.sql`"InventorySnapshot"`;
+  }
+
+  // A missing stock balance is a read-only zero for the selected store.
+  return Prisma.sql`
+    (
+      SELECT id, "storeId", "productId", "variantId", "variantKey", "onHand", "onOrder", "updatedAt"
+      FROM "InventorySnapshot"
+      WHERE "storeId" = ${input.storeId}
+      UNION ALL
+      SELECT NULL::text, assigned."storeId", assigned."productId", variant."id",
+        COALESCE(variant."id", 'BASE'), 0::double precision, 0::double precision, assigned."updatedAt"
+      FROM "StoreProduct" assigned
+      LEFT JOIN "ProductVariant" variant
+        ON variant."productId" = assigned."productId" AND variant."isActive"
+      LEFT JOIN LATERAL (
+        SELECT TRUE AS present
+        FROM "InventorySnapshot" existing
+        WHERE existing."storeId" = assigned."storeId"
+          AND existing."productId" = assigned."productId"
+          AND existing."variantKey" = COALESCE(variant."id", 'BASE')
+        LIMIT 1
+      ) stocked ON true
+      WHERE assigned."organizationId" = ${organizationId}
+        AND assigned."storeId" = ${input.storeId}
+        AND assigned."isActive"
+        AND stocked.present IS NULL
+    )
+  `;
+};
+
 const buildInventorySnapshotSql = (
   input: z.infer<typeof inventoryListIdsInputSchema>,
   organizationId: string,
   includeForecast = false,
+  sourceProductIds?: string[],
 ) => {
   const searchTokens = normalizeInventorySearchTokens(input.search);
   const searchSql = searchTokens.reduce<Prisma.Sql>((sql, token) => {
@@ -233,12 +293,32 @@ const buildInventorySnapshotSql = (
     `;
   }, Prisma.empty);
 
+  // Use unique-key lookups so a large newly attached assortment does not
+  // rescan the combined stock rows once per product with stale table statistics.
+  const productJoins = input.includeAssortment || sourceProductIds !== undefined
+    ? Prisma.sql`
+      JOIN LATERAL (
+        SELECT id, name, sku, "photoUrl", "organizationId", "isDeleted"
+        FROM "Product" WHERE id = s."productId" LIMIT 1
+      ) p ON true
+      LEFT JOIN LATERAL (
+        SELECT id, "organizationId", "isActive", "isHidden"
+        FROM "StoreProduct"
+        WHERE "storeId" = s."storeId" AND "productId" = s."productId"
+        LIMIT 1
+      ) sp ON true
+    `
+    : Prisma.sql`
+      JOIN "Product" p ON p."id" = s."productId"
+      LEFT JOIN "StoreProduct" sp
+        ON sp."storeId" = s."storeId"
+       AND sp."productId" = s."productId"
+    `;
+
   return Prisma.sql`
-    FROM "InventorySnapshot" s
-    JOIN "Product" p ON p."id" = s."productId"
-    LEFT JOIN "StoreProduct" sp
-      ON sp."storeId" = s."storeId"
-     AND sp."productId" = s."productId"
+    FROM ${buildInventoryRowsSource(input, organizationId)} s
+    JOIN "Store" store ON store."id" = s."storeId" AND store."organizationId" = ${organizationId}
+    ${productJoins}
     LEFT JOIN "ReorderPolicy" rp
       ON rp."storeId" = s."storeId"
      AND rp."productId" = s."productId"
@@ -259,7 +339,11 @@ const buildInventorySnapshotSql = (
     WHERE s."storeId" = ${input.storeId}
       AND p."organizationId" = ${organizationId}
       AND (sp."organizationId" = ${organizationId} OR sp.id IS NULL)
-      AND (sp."isActive" = true OR sp."isHidden" = true OR EXISTS (SELECT 1 FROM "Store" ws WHERE ws.id=s."storeId" AND ws."catalogSourcesConfigured"))
+      AND (sp."isActive" = true OR sp."isHidden" = true OR store."catalogSourcesConfigured")
+      ${sourceProductIds === undefined ? Prisma.empty : Prisma.sql`
+        AND p."id" = ANY(${sourceProductIds}::text[])
+        AND sp."isActive" = true
+      `}
       ${input.stockFilter === "notInAssortment" ? Prisma.sql`AND sp."isActive" IS DISTINCT FROM true` : Prisma.empty}
       AND p."isDeleted" = false
       ${input.stockFilter === "negativeStock" ? Prisma.sql`AND s."onHand" < 0` : Prisma.empty}
@@ -384,6 +468,27 @@ const getAdvancedInventoryOrderSql = (
   `;
 };
 
+const getAssortmentInventoryOrderSql = (
+  stockFilter: z.infer<typeof inventoryStockFilterSchema>,
+  sortKey: InventorySortKey,
+  sortDirection: InventorySortDirection,
+) => {
+  if (sortKey === "minStock" || sortKey === "lowStock" || sortKey === "suggestedOrder") {
+    return getAdvancedInventoryOrderSql(sortKey, sortDirection);
+  }
+
+  if (sortKey === "image" && stockFilter !== "lowStock") {
+    const direction = sortDirection === "desc" ? Prisma.sql`DESC` : Prisma.sql`ASC`;
+    return Prisma.sql`
+      ORDER BY (SELECT COUNT(*) FROM "ProductImage" pi WHERE pi."productId" = p."id") ${direction},
+        p."photoUrl" ${direction}, p."name" ${direction}, p."sku" ${direction},
+        s."variantKey" ${direction}, s."id" ${direction}
+    `;
+  }
+
+  return getLowStockOrderSql(sortKey, sortDirection);
+};
+
 const inventoryProductSelect = (storeId: string, organizationId: string) =>
   ({
     id: true,
@@ -488,6 +593,100 @@ const inventoryListSnapshotSelect = (storeId: string, organizationId: string) =>
   },
 }) satisfies Prisma.InventorySnapshotSelect;
 
+type InventoryListSnapshot = Prisma.InventorySnapshotGetPayload<{
+  select: ReturnType<typeof inventoryListSnapshotSelect>;
+}>;
+
+type InventoryRowIdentity = {
+  id: string | null;
+  productId: string;
+  variantId: string | null;
+};
+
+type AssortmentInventoryRow = InventoryRowIdentity & {
+  variantKey: string;
+  updatedAt: Date;
+  allowNegativeStock: boolean;
+};
+
+const getInventoryRowKey = (row: InventoryRowIdentity) =>
+  row.id ?? inventoryAssortmentRowKey(row.productId, row.variantId);
+
+const readAssortmentInventoryPage = async (
+  db: Prisma.TransactionClient,
+  input: z.infer<typeof inventoryListInputSchema>,
+  organizationId: string,
+  sourceProductIds: string[] | undefined,
+  page: number,
+  pageSize: number,
+) => {
+  const { storeId, sortKey, sortDirection, stockFilter } = input;
+  const scopedRows = buildInventorySnapshotSql(input, organizationId, false, sourceProductIds);
+  const sortedRows = sortKey === "suggestedOrder"
+    ? buildInventorySnapshotSql(input, organizationId, true, sourceProductIds)
+    : scopedRows;
+  const [countRows, rows] = await Promise.all([
+    db.$queryRaw<Array<{ count: number }>>(Prisma.sql`SELECT COUNT(*)::int AS count ${scopedRows}`),
+    db.$queryRaw<AssortmentInventoryRow[]>(Prisma.sql`
+      SELECT s."id", s."productId", s."variantId", s."variantKey", s."updatedAt", store."allowNegativeStock"
+      ${sortedRows}
+      ${getAssortmentInventoryOrderSql(stockFilter, sortKey, sortDirection)}, s."productId" ASC
+      LIMIT ${pageSize}
+      OFFSET ${(page - 1) * pageSize}
+    `),
+  ]);
+  const select = inventoryListSnapshotSelect(storeId, organizationId);
+  const actualIds = rows.flatMap((row) => row.id === null ? [] : [row.id]);
+  const placeholders = rows.filter((row) => row.id === null);
+  const productIds = [...new Set(placeholders.map((row) => row.productId))];
+  const variantIds = placeholders.flatMap((row) => row.variantId === null ? [] : [row.variantId]);
+  const [actual, products] = await Promise.all([
+    actualIds.length
+      ? db.inventorySnapshot.findMany({ where: { storeId, id: { in: actualIds } }, select })
+      : [],
+    productIds.length
+      ? db.product.findMany({
+        where: { organizationId, isDeleted: false, id: { in: productIds } },
+        select: {
+          ...select.product.select,
+          variants: { where: { id: { in: variantIds } }, select: select.variant.select },
+        },
+      })
+      : [],
+  ]);
+  const actualById = new Map(actual.map((snapshot) => [snapshot.id, snapshot]));
+  const productsById = new Map(products.map(({ variants, ...product }) => [
+    product.id, { product, variants: new Map(variants.map((variant) => [variant.id, variant])) },
+  ]));
+  const placeholderKeys = new Set<string>();
+  const snapshots = rows.flatMap((row): InventoryListSnapshot[] => {
+    if (row.id !== null) {
+      const snapshot = actualById.get(row.id);
+      return snapshot ? [snapshot] : [];
+    }
+    const product = productsById.get(row.productId);
+    if (!product) return [];
+    const id = getInventoryRowKey(row);
+    placeholderKeys.add(id);
+    return [{
+      id,
+      storeId,
+      productId: row.productId,
+      variantId: row.variantId,
+      variantKey: row.variantKey,
+      onHand: 0,
+      onOrder: 0,
+      version: 0,
+      allowNegativeStock: row.allowNegativeStock,
+      updatedAt: row.updatedAt,
+      product: product.product,
+      variant: row.variantId === null ? null : product.variants.get(row.variantId) ?? null,
+    }];
+  });
+
+  return { total: Number(countRows[0]?.count ?? 0), snapshots, placeholderKeys };
+};
+
 export const inventoryRouter = router({
   transferAssortmentOptions: adminOrOrgOwnerProcedure
     .input(
@@ -553,8 +752,8 @@ export const inventoryRouter = router({
     }),
 
   list: protectedProcedure.input(inventoryListInputSchema).query(async ({ ctx, input }) => {
-    const canPlan = (await getOrganizationPlan(ctx.user.organizationId)).entitlements.features
-      .replenishment;
+    const features = (await getOrganizationPlan(ctx.user.organizationId)).entitlements.features;
+    const canPlan = features.replenishment;
     if (input.sortKey === "suggestedOrder" && !canPlan)
       throw new TRPCError({ code: "FORBIDDEN", message: "featureLockedPlan" });
     const page = input.page ?? 1;
@@ -563,7 +762,10 @@ export const inventoryRouter = router({
     const sortDirection = input.sortDirection;
     const useFullSort = fullSortInventoryKeys.has(sortKey);
     const storeAccessStartedAt = Date.now();
-    await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);
+    await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId).catch((error) => {
+      throw toTRPCError(error);
+    });
+    const sourceProductIds = await resolveInventorySourceProductIds(input, ctx.user, features.assortments);
     logProfileSection({
       logger: ctx.logger,
       scope: "inventory.list",
@@ -578,10 +780,14 @@ export const inventoryRouter = router({
     const snapshotSelect = inventoryListSnapshotSelect(input.storeId, ctx.user.organizationId);
     const primaryReadsStartedAt = Date.now();
     let total = 0;
-    let snapshots: Array<
-      Prisma.InventorySnapshotGetPayload<{ select: typeof snapshotSelect }>
-    > = [];
-    if (useFullSort) {
+    let snapshots: InventoryListSnapshot[] = [];
+    let placeholderKeys: Set<string> | undefined;
+    if (input.includeAssortment || sourceProductIds !== undefined) {
+      ({ total, snapshots, placeholderKeys } = await ctx.prisma.$transaction(
+        (tx) => readAssortmentInventoryPage(tx, input, ctx.user.organizationId, sourceProductIds, page, pageSize),
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      ));
+    } else if (useFullSort) {
       const advancedCountSql = buildInventorySnapshotSql(input, ctx.user.organizationId);
       const advancedSortSql = buildInventorySnapshotSql(
         input,
@@ -729,6 +935,7 @@ export const inventoryRouter = router({
         variant: snapshot.variant,
         inAssortment: _count.storeProducts > 0,
         isBaseVariantRow: snapshot.variantId === null && _count.variants > 0,
+        isAssortmentPlaceholder: placeholderKeys?.has(snapshot.id) ?? false,
         minStock,
         lowStock: minStock > 0 && snapshot.onHand <= minStock,
         reorder: canPlan
@@ -782,7 +989,19 @@ export const inventoryRouter = router({
     }),
 
   listIds: protectedProcedure.input(inventoryListIdsInputSchema).query(async ({ ctx, input }) => {
-    await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);
+    await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId).catch((error) => {
+      throw toTRPCError(error);
+    });
+    const sourceProductIds = await resolveInventorySourceProductIds(input, ctx.user);
+
+    if (input.includeAssortment || sourceProductIds !== undefined) {
+      const rows = await ctx.prisma.$queryRaw<InventoryRowIdentity[]>(Prisma.sql`
+        SELECT s."id", s."productId", s."variantId"
+        ${buildInventorySnapshotSql(input, ctx.user.organizationId, false, sourceProductIds)}
+        ORDER BY p."name" ASC, s."variantKey" ASC, p."sku" ASC, s."id" ASC, s."productId" ASC
+      `);
+      return rows.map(getInventoryRowKey);
+    }
 
     if (input.stockFilter === "lowStock") {
       const rows = await ctx.prisma.$queryRaw<Array<{ id: string }>>(
@@ -1469,11 +1688,19 @@ export const inventoryRouter = router({
     .input(
       z.object({
         storeId: z.string(),
-        snapshotIds: z.array(z.string()).min(1).max(5_000, "inventoryBulkSelectionLimit"),
+        snapshotIds: z.array(z.string()).max(5_000, "inventoryBulkSelectionLimit"),
+        assortmentRows: z.array(z.object({
+          productId: z.string().min(1),
+          variantId: z.string().min(1).nullable(),
+        })).max(5_000, "inventoryBulkSelectionLimit").optional(),
         targetOnHand: z.number().multipleOf(0.001),
         reason: z.string().min(3),
         idempotencyKey: z.string().min(8),
-      }),
+      }).refine((input) => input.snapshotIds.length + (input.assortmentRows?.length ?? 0) > 0,
+        "inventorySelectionRequired",
+      ).refine((input) => input.snapshotIds.length + (input.assortmentRows?.length ?? 0) <= 5_000,
+        "inventoryBulkSelectionLimit",
+      ),
     )
     .mutation(async ({ ctx, input }) => {
       try {
@@ -1481,6 +1708,7 @@ export const inventoryRouter = router({
         return await bulkSetOnHand({
           storeId: input.storeId,
           snapshotIds: input.snapshotIds,
+          assortmentRows: input.assortmentRows,
           targetOnHand: input.targetOnHand,
           reason: input.reason,
           actorId: ctx.user.id,

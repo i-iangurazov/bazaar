@@ -534,10 +534,17 @@ export const buildProductSqlBase = ({
         WHERE stock."productId" = p.id ${snapshotStoreSql} AND stock."onHand" < 0
       )`);
     } else if (input.readiness === "outOfStock") {
-      conditions.push(Prisma.sql`EXISTS (
-        SELECT 1 FROM "InventorySnapshot" stock
-        WHERE stock."productId" = p.id ${snapshotStoreSql} AND stock."onHand" <= 0
-      )`);
+      conditions.push(
+        input.storeId
+          ? Prisma.sql`COALESCE((
+              SELECT SUM(stock."onHand") FROM "InventorySnapshot" stock
+              WHERE stock."productId" = p.id ${snapshotStoreSql}
+            ), 0) <= 0`
+          : Prisma.sql`EXISTS (
+              SELECT 1 FROM "InventorySnapshot" stock
+              WHERE stock."productId" = p.id ${snapshotStoreSql} AND stock."onHand" <= 0
+            )`,
+      );
     } else {
       conditions.push(Prisma.sql`EXISTS (
         SELECT 1

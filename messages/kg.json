@@ -3713,12 +3713,10 @@
     "chartsAction": "Аналитика"
   },
   "inventory": {
-    "stockRowsTab": "Кампа саптары",
-    "cardsWithoutStockRows": "Кампа жазуусу жок карточкалар",
-    "cardsWithoutStockRowsCount": "Кампа жазуусу жок карточкалар: {count, number}",
-    "cardsWithoutStockRowsHint": "Тандалган дүкөндө бул карточкалардын кампа жазуусу жок. Эсептеги калдык — 0.",
     "noCardsWithoutStockRows": "Кампа жазуусу жок карточкалар табылган жок",
-    "stockRowCount": "Кампа саптары: {count, number}",
+    "stockRowCount": "Позициялар: {count, number}",
+    "assortmentSourceFilter": "Ассортименттин булагы",
+    "assortmentAllSources": "Бардык булактар",
     "outsideAssortmentBadge": "Ассортиментте жок",
     "baseVariantLabel": "Вариантсыз",
     "transferPendingLocked": "Жөнөтүүнүн жыйынтыгы белгисиз. Текшерүүгө чейин документти өзгөртүү бөгөттөлдү. Ошол эле жөнөтүүнү кайталаңыз же жыйынтыгын текшериңиз.",
@@ -3922,7 +3920,6 @@
     "bulkOnHandTitle": "Бар санын массалык өзгөртүү",
     "bulkOnHandSubtitle": "{store} · {count} позиция тандалды",
     "bulkOnHandHint": "Тандалган позициялардын гана калдыгы өзгөрөт жана түзөтүүлөр журналга жазылат.",
-    "bulkOnHandStoreResetHint": "Жашырылган позицияларды да кошуу үчүн аракеттер менюсунан «Дүкөндөгү калдыктарды нөлдөө» дегенди тандаңыз.",
     "storeResetTitle": "Дүкөндөгү калдыктарды нөлдөө",
     "storeResetStore": "«{store}» дүкөнү",
     "storeResetScope": "Бул дүкөндөгү бардык калдыктар, анын ичинде архивделген жана жашырылган товарлардын, ошондой эле өчүрүлгөн варианттардын калдыктары нөлгө түшөт.",
