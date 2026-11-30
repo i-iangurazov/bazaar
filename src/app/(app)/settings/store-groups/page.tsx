@@ -38,6 +38,7 @@ export default function StoreGroupsPage() {
   const setSelected = (id: string) =>
     router.replace(`/settings/store-groups?storeId=${encodeURIComponent(id)}`, { scroll: false });
   const overview = trpc.stores.catalogSettings.useQuery({ storeId: selected, productId: requestedProductId });
+  const priceAccess = trpc.billing.features.useQuery();
   useSse({ "assortment.updated": () => overview.refetch() });
   const data = overview.data,
     store = data?.store;
@@ -141,6 +142,9 @@ export default function StoreGroupsPage() {
     };
     edit({
       ...current,
+      copyPricesFromSourceKey: !changed.enabled && key === current.copyPricesFromSourceKey
+        ? undefined
+        : current.copyPricesFromSourceKey,
       connections: found
         ? current.connections.map((c) => (c.key === key ? changed : c))
         : [...current.connections, changed],
@@ -240,6 +244,7 @@ export default function StoreGroupsPage() {
     approval.changeKey === draftKey &&
     !previewLoading &&
     !saveMutation.isLoading;
+  const priceCopy = approval?.preview.priceCopy;
   const sourceRows = (data?.sources ?? []).filter(
     (s) =>
       s.key !== own?.key &&
@@ -249,6 +254,13 @@ export default function StoreGroupsPage() {
   );
   const displayName = (source: Source) =>
     source.sourceName ?? `${t("sharedSource")} · ${source.name}`;
+  const priceSources = priceAccess.data?.access.hasAccess && priceAccess.data.featureFlags.storePrices
+    ? sourceRows.filter((source) =>
+        source.sourceStoreId &&
+        source.sourceStoreId !== store?.id &&
+        current?.connections.some((connection) => connection.key === source.key && connection.enabled),
+      )
+    : [];
   function sourceRow(source: Source, c?: Connection) {
     return (
       <div
@@ -441,6 +453,36 @@ export default function StoreGroupsPage() {
                   },
                 ),
               )}
+              {current && priceSources.length ? (
+                <div className="space-y-2 border-t border-border pt-4">
+                  <label htmlFor="assortment-price-source" className="block text-sm font-medium">
+                    {t("copyPriceSource")}
+                  </label>
+                  <Select
+                    value={current.copyPricesFromSourceKey ?? "none"}
+                    onValueChange={(key) => {
+                      if (key === "none" && !current.copyPricesFromSourceKey) return;
+                      edit({ ...current, copyPricesFromSourceKey: key === "none" ? undefined : key });
+                    }}
+                    disabled={saveMutation.isLoading}
+                  >
+                    <SelectTrigger id="assortment-price-source" aria-describedby="assortment-price-source-hint" className="w-full sm:max-w-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t("copyPriceNone")}</SelectItem>
+                      {priceSources.map((source) => (
+                        <SelectItem key={source.key} value={source.key}>
+                          {displayName(source)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p id="assortment-price-source-hint" className="text-xs text-muted-foreground">
+                    {t("copyPriceHint", { store: store.name })}
+                  </p>
+                </div>
+              ) : null}
               {!data!.ownCount && !sourceRows.length ? (
                 <p className="border-t py-6 text-sm text-muted-foreground">{t("empty")}</p>
               ) : null}
@@ -482,7 +524,29 @@ export default function StoreGroupsPage() {
                           hidden: approval.preview.hidden,
                         })}
                       </p>
-                      <p className="text-xs text-muted-foreground">{t("preserved")}</p>
+                      {priceCopy ? (
+                        <>
+                          <p className="text-sm">
+                            {t(
+                              priceCopy.retail || priceCopy.wholesale
+                                ? "copyPriceImpact"
+                                : "copyPriceEmpty",
+                              {
+                                sourceName: priceCopy.sourceName,
+                                retail: priceCopy.retail,
+                                wholesale: priceCopy.wholesale,
+                                store: store.name,
+                              },
+                            )}
+                          </p>
+                          <p className="text-xs text-muted-foreground">{t("copyPricePreserved")}</p>
+                          {!priceCopy.wholesaleEnabled ? (
+                            <p className="text-xs text-muted-foreground">{t("copyPriceWholesaleDisabled")}</p>
+                          ) : null}
+                        </>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">{t("preserved")}</p>
+                      )}
                       {approval.preview.stockPositions > 0 ? (
                         <p className="text-sm">
                           {t("stockImpact", { count: approval.preview.stockPositions })}{" "}

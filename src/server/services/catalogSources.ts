@@ -2,8 +2,13 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
+import { eventBus } from "@/server/events/eventBus";
+import { getLogger } from "@/server/logging";
 import { AppError } from "./errors";
 import { lockAssortment, publishAssortmentChange } from "./assortmentPolicy";
+import { planMissingAssortmentPrices, writeMissingAssortmentPrices } from "./assortmentPrices";
+import { assertTrialActive } from "./planLimits";
+import { assertUserCanAccessStore } from "./storeAccess";
 import { withIdempotency } from "./idempotency";
 import { writeAuditLog } from "./audit";
 import { toJson } from "./json";
@@ -27,6 +32,7 @@ export const catalogSettingsSchema = z
       )
       .max(100),
     confirmProductIds: z.array(z.string().min(1)).max(20_000).default([]),
+    copyPricesFromSourceKey: z.string().min(1).max(200).optional(),
   })
   .strict();
 export type CatalogSettings = z.infer<typeof catalogSettingsSchema>;
@@ -446,13 +452,80 @@ export async function getCatalogProducts(input: {
   );
 }
 
+async function planCatalogPriceCopy(
+  tx: Tx,
+  input: {
+    organizationId: string;
+    actorId: string;
+    change: CatalogSettings;
+    sources: ReadonlyMap<string, Source>;
+    desired: ReadonlySet<string>;
+  },
+) {
+  const { organizationId, actorId, change, sources, desired } = input;
+  const key = change.copyPricesFromSourceKey;
+  const connection = change.connections.find((candidate) => candidate.key === key && candidate.enabled);
+  const source = key ? sources.get(key) : undefined;
+  const fromStoreId = source?.sourceStoreId;
+  if (!connection || !source || !fromStoreId || fromStoreId === change.storeId) {
+    throw new AppError("assortmentPriceSourceUnavailable", "BAD_REQUEST", 400);
+  }
+  const actor = await tx.user.findFirst({
+    where: { id: actorId, organizationId, isActive: true, deletedAt: null },
+    select: { id: true, role: true, isOrgOwner: true },
+  });
+  if (!actor || (actor.role !== "ADMIN" && !actor.isOrgOwner)) {
+    throw new AppError("forbidden", "FORBIDDEN", 403);
+  }
+  for (const storeId of [change.storeId, fromStoreId]) {
+    await assertUserCanAccessStore(tx, { ...actor, organizationId }, storeId);
+  }
+  const organization = await assertTrialActive(organizationId, tx);
+  if (!organization.entitlements.features.storePrices) {
+    throw new AppError("featureLockedStorePrices", "FORBIDDEN", 403);
+  }
+
+  const selected = connection.scope === "SELECTED" ? new Set(connection.productIds) : null;
+  const productIds = source.productIds.filter((id) => desired.has(id) && (!selected || selected.has(id)));
+  const products = await tx.product.findMany({
+    where: {
+      organizationId,
+      id: { in: productIds },
+      isDeleted: false,
+      storeProducts: { some: { organizationId, storeId: fromStoreId, isActive: true, isHidden: false } },
+    },
+    select: {
+      id: true,
+      name: true,
+      sku: true,
+      basePriceKgs: true,
+      variants: { where: { isActive: true }, select: { id: true, name: true }, orderBy: { id: "asc" } },
+    },
+    orderBy: { id: "asc" },
+  });
+  const scope = { organizationId, fromStoreId, toStoreId: change.storeId, actorId };
+  const plan = await planMissingAssortmentPrices(tx, { ...scope, products });
+  const retail = plan.rows.filter((row) => row.reasons.retail === "copy").length;
+  const wholesale = plan.rows.filter((row) => row.reasons.wholesale === "copy").length;
+  return {
+    scope,
+    plan,
+    summary: {
+      sourceName: source.sourceName ?? source.name,
+      retail,
+      wholesale,
+      wholesaleEnabled: plan.retailWholesaleEnabled,
+    },
+  };
+}
+
 async function impact(
   tx: Tx,
-  organizationId: string,
-  raw: CatalogSettings,
+  input: { organizationId: string; actorId: string; change: CatalogSettings },
   existingGraph?: Awaited<ReturnType<typeof graph>>,
 ) {
-  const change = catalogSettingsSchema.parse(raw),
+  const { organizationId, actorId } = input;
+  const change = catalogSettingsSchema.parse(input.change),
     g = existingGraph ?? (await graph(tx, organizationId));
   const before = g.settings(change.storeId),
     store = g.stores.find((s) => s.id === change.storeId)!;
@@ -498,6 +571,15 @@ async function impact(
   for (const assignment of g.assignments)
     if (assignment.storeId === store.id && assignment.isHidden)
       desired.delete(assignment.productId);
+  const priceCopy = change.copyPricesFromSourceKey
+    ? await planCatalogPriceCopy(tx, {
+        organizationId,
+        actorId,
+        change,
+        sources: g.sources,
+        desired,
+      })
+    : null;
   const removed = [...current].filter((id) => !desired.has(id)),
     added = [...desired].filter((id) => !current.has(id));
   const [stock, documents, products] = await Promise.all([
@@ -606,6 +688,7 @@ async function impact(
         stock,
         documents,
         products,
+        ...(priceCopy ? { priceCopy: priceCopy.plan } : {}),
       }),
     )
     .digest("hex");
@@ -619,11 +702,13 @@ async function impact(
     removed,
     added,
     fingerprint,
+    priceCopy,
     summary: {
       current: current.size,
       result: desired.size,
       added: added.length,
       hidden: removed.length,
+      ...(priceCopy ? { priceCopy: priceCopy.summary } : {}),
       stockPositions: unique(stock.map((s) => s.productId)).length,
       documents,
       otherImpacts,
@@ -736,7 +821,7 @@ export async function previewSelectedCatalogProductsTx(
     if (connection.scope === "SELECTED")
       connection.productIds = unique([...connection.productIds, item.productId]);
   }
-  const r = await impact(tx, input.organizationId, change, g);
+  const r = await impact(tx, { ...input, change }, g);
   if (r.removed.length || r.added.some((id) => !selected.has(id)) || r.summary.otherImpacts.length)
     throw new AppError("assortmentUseSourceEditor", "CONFLICT", 409);
   return { change, ...catalogPreview(input.organizationId, input.actorId, r) };
@@ -754,10 +839,10 @@ export async function previewCatalogSettings(input: {
   actorId: string;
   change: CatalogSettings;
 }) {
-  const r = await prisma.$transaction((tx) => impact(tx, input.organizationId, input.change), {
-    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
-    timeout: 30_000,
-  });
+  const r = await prisma.$transaction(
+    (tx) => impact(tx, input),
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 },
+  );
   return catalogPreview(input.organizationId, input.actorId, r);
 }
 async function materialize(tx: Tx, organizationId: string, source: Source) {
@@ -789,19 +874,11 @@ export type ApplyCatalogSettingsInput = {
   token: string;
 };
 
-/** Caller owns the assortment lock, authorization and idempotency transaction. */
-export async function applyCatalogSettingsTx(tx: Tx, input: ApplyCatalogSettingsInput) {
-  const r = await impact(tx, input.organizationId, input.change);
-  const [expires, hash, signature] = input.token.split("."),
-    expected = sign(`${input.organizationId}:${input.actorId}:${expires}:${hash}`);
-  if (
-    !signature ||
-    signature.length !== expected.length ||
-    !timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ||
-    Number(expires) < Date.now() ||
-    hash !== r.fingerprint
-  )
-    throw new AppError("assortmentPreviewStale", "CONFLICT", 409);
+async function applyCatalogMembership(
+  tx: Tx,
+  input: ApplyCatalogSettingsInput,
+  r: Awaited<ReturnType<typeof impact>>,
+) {
   // Capture each old path before detaching, including disabled sources for later reconnection.
   if (r.store.productCatalogId)
     await materialize(
@@ -905,6 +982,26 @@ export async function applyCatalogSettingsTx(tx: Tx, input: ApplyCatalogSettings
   });
   if (unique(actual.map((p) => p.productId)).join(",") !== unique(r.visibleIds).join(","))
     throw new AppError("assortmentPreviewStale", "CONFLICT", 409);
+}
+
+/** Caller owns the assortment lock and idempotency transaction. */
+export async function applyCatalogSettingsTx(tx: Tx, input: ApplyCatalogSettingsInput) {
+  const r = await impact(tx, input);
+  const [expires, hash, signature] = input.token.split("."),
+    expected = sign(`${input.organizationId}:${input.actorId}:${expires}:${hash}`);
+  if (
+    !signature ||
+    signature.length !== expected.length ||
+    !timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ||
+    Number(expires) < Date.now() ||
+    hash !== r.fingerprint
+  )
+    throw new AppError("assortmentPreviewStale", "CONFLICT", 409);
+  const priceCopyOnly = r.priceCopy &&
+    !r.change.confirmProductIds.length &&
+    JSON.stringify(r.change.connections) === JSON.stringify(r.before.connections);
+  if (!priceCopyOnly) await applyCatalogMembership(tx, input, r);
+  if (r.priceCopy) await writeMissingAssortmentPrices(tx, r.priceCopy.scope, r.priceCopy.plan);
 
   await writeAuditLog(tx, {
     organizationId: input.organizationId,
@@ -963,6 +1060,20 @@ export async function saveCatalogSettings(input: {
     }
   }
   await publishAssortmentChange(input.organizationId);
+  if (committed.priceCopy && (committed.priceCopy.retail || committed.priceCopy.wholesale)) {
+    const storeId = input.change.storeId;
+    try {
+      const [{ invalidateBazaarCatalogCacheForStore }, { invalidateBazaarApiProductsCacheForStore }] =
+        await Promise.all([import("./bazaarCatalog"), import("./bazaarApi")]);
+      await Promise.all([
+        invalidateBazaarCatalogCacheForStore(input.organizationId, storeId),
+        invalidateBazaarApiProductsCacheForStore(input.organizationId, storeId),
+      ]);
+      eventBus.publish({ type: "pricing.updated", payload: { storeId } });
+    } catch {
+      getLogger().warn({ storeId }, "committed assortment price copy notification failed");
+    }
+  }
   return committed;
 }
 export async function catalogSettingsHistory(

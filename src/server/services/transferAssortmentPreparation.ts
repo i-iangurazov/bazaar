@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
   transferAssortmentPreparationSchema,
@@ -14,6 +14,7 @@ import {
   previewSelectedCatalogProductsTx,
 } from "./catalogSources";
 import { lockAssortment, publishAssortmentChange } from "./assortmentPolicy";
+import { planMissingAssortmentPrices, writeMissingAssortmentPrices } from "./assortmentPrices";
 import { eventBus } from "@/server/events/eventBus";
 import { getLogger } from "@/server/logging";
 import { withIdempotency } from "./idempotency";
@@ -25,8 +26,6 @@ type Principal = { organizationId: string; actorId: string };
 type Request = Principal & { change: TransferAssortmentPreparation };
 type Apply = Request & { token: string; idempotencyKey: string; requestId: string };
 type Receipt = { added: number; priceChanges: number; productIds: string[] } | { canceled: true };
-type Money = string | null;
-type Reason = "copy" | "existing" | "shared" | "sourceMissing" | "disabled";
 const key = (productId: string, variantKey: string) => `${productId}:${variantKey}`;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const stale = () => new AppError("transferPreparationStale", "CONFLICT", 409);
@@ -161,105 +160,18 @@ async function plan(tx: Tx, input: Request) {
     storeId: c.toStoreId,
     selections: c.selections,
   });
-  const [organization, standard, types, bindings] = await Promise.all([
-    tx.organization.findUniqueOrThrow({
-      where: { id: input.organizationId },
-      select: { retailWholesaleEnabled: true },
-    }),
-    c.prices === "NONE"
-      ? []
-      : tx.storePrice.findMany({
-          where: {
-            organizationId: input.organizationId,
-            storeId: { in: [c.fromStoreId, c.toStoreId] },
-            productId: { in: ids },
-          },
-          orderBy: [{ storeId: "asc" }, { productId: "asc" }, { variantKey: "asc" }],
-        }),
-    c.prices === "NONE"
-      ? []
-      : tx.storePriceTypes.findMany({
-          where: {
-            organizationId: input.organizationId,
-            storeId: { in: [c.fromStoreId, c.toStoreId] },
-            productId: { in: ids },
-          },
-          orderBy: [{ storeId: "asc" }, { productId: "asc" }, { variantKey: "asc" }],
-        }),
-    c.prices === "NONE"
-      ? []
-      : tx.priceBookStoreItem.findMany({
-          where: {
-            organizationId: input.organizationId,
-            storeId: c.toStoreId,
-            productId: { in: ids },
-          },
-          orderBy: [{ productId: "asc" }, { variantKey: "asc" }],
-        }),
-  ]);
-  const standards = new Map(
-    standard.map((r) => [`${r.storeId}:${key(r.productId, r.variantKey)}`, r]),
-  );
-  const extras = new Map(types.map((r) => [`${r.storeId}:${key(r.productId, r.variantKey)}`, r]));
-  const shared = new Map(bindings.map((r) => [key(r.productId, r.variantKey), r]));
-  const read = (storeId: string, productId: string, variantKey: string) => {
-    const s = standards.get(`${storeId}:${key(productId, variantKey)}`),
-      e = extras.get(`${storeId}:${key(productId, variantKey)}`);
-    return {
-      retail:
-        e?.retailPriceKgs?.toString() ??
-        s?.priceKgs.toString() ??
-        (storeId === c.fromStoreId && variantKey === "BASE"
-          ? products.find((p) => p.id === productId)?.basePriceKgs?.toString()
-          : null) ??
-        null,
-      wholesale: organization.retailWholesaleEnabled
-        ? (e?.wholesalePriceKgs?.toString() ?? null)
-        : null,
-    };
-  };
-  const rows =
-    c.prices === "NONE"
-      ? []
-      : products.flatMap((p) =>
-          ["BASE", ...p.variants.map((v) => v.id)].map((variantKey) => {
-            const source = read(c.fromStoreId, p.id, variantKey),
-              before = read(c.toStoreId, p.id, variantKey);
-            const binding = shared.get(key(p.id, variantKey));
-            // A shared base price also governs variants without their own explicit price.
-            const baseBinding = variantKey === "BASE" ? undefined : shared.get(key(p.id, "BASE"));
-            const choose = (kind: "retail" | "wholesale"): { value: Money; reason: Reason } => {
-              if (kind === "wholesale" && !organization.retailWholesaleEnabled)
-                return { value: before[kind], reason: "disabled" };
-              if (before[kind] !== null) return { value: before[kind], reason: "existing" };
-              if (
-                binding?.[kind === "retail" ? "retailShared" : "wholesaleShared"] ||
-                baseBinding?.[kind === "retail" ? "retailShared" : "wholesaleShared"]
-              )
-                return { value: before[kind], reason: "shared" };
-              return source[kind] === null
-                ? { value: before[kind], reason: "sourceMissing" }
-                : { value: source[kind], reason: "copy" };
-            };
-            const retail = choose("retail"),
-              wholesale = choose("wholesale");
-            return {
-              productId: p.id,
-              name: p.name,
-              sku: p.sku,
-              variantKey,
-              variantName: p.variants.find((v) => v.id === variantKey)?.name ?? null,
-              source,
-              before,
-              after: { retail: retail.value, wholesale: wholesale.value },
-              reasons: { retail: retail.reason, wholesale: wholesale.reason },
-            };
-          }),
-        );
+  const prices = await planMissingAssortmentPrices(tx, {
+    organizationId: input.organizationId,
+    fromStoreId: c.fromStoreId,
+    toStoreId: c.toStoreId,
+    products: c.prices === "MISSING" ? products : [],
+  });
+  const { standard, types, bindings, organization } = prices.state;
   return {
     catalog,
-    rows,
-    retailWholesaleEnabled: organization.retailWholesaleEnabled,
+    prices,
+    rows: prices.rows,
+    retailWholesaleEnabled: prices.retailWholesaleEnabled,
     state: hash({
       identity: identity(input),
       catalog: catalog.token.split(".")[1],
@@ -275,8 +187,7 @@ async function plan(tx: Tx, input: Request) {
         pricingAllowed: access.pricingAllowed,
       },
     }),
-    priceChanges: rows.filter((r) => r.reasons.retail === "copy" || r.reasons.wholesale === "copy")
-      .length,
+    priceChanges: prices.priceChanges,
   };
 }
 
@@ -295,45 +206,6 @@ export async function previewTransferAssortmentPreparation(input: Request) {
     },
     { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 30_000 },
   );
-}
-
-async function writePrices(tx: Tx, input: Request, p: Awaited<ReturnType<typeof plan>>) {
-  const rows = p.rows.filter((r) => r.reasons.retail === "copy" || r.reasons.wholesale === "copy");
-  // Bounded, parameterized batches reuse the same price tables and inheritance
-  // triggers as the regular editors. Never touch discounts, costs or stock.
-  for (let at = 0; at < rows.length; at += 200) {
-    const data = JSON.stringify(
-      rows.slice(at, at + 200).map((r) => ({
-        id: randomUUID(),
-        productId: r.productId,
-        variantKey: r.variantKey,
-        retail: r.reasons.retail === "copy" ? r.after.retail : null,
-        wholesale: r.reasons.wholesale === "copy" ? r.after.wholesale : null,
-      })),
-    );
-    await tx.$executeRaw`
-      INSERT INTO "StorePrice" (id,"organizationId","storeId","productId","variantId","variantKey","priceKgs","updatedAt","updatedById")
-      SELECT r.id, ${input.organizationId}, ${input.change.toStoreId}, r."productId", NULLIF(r."variantKey",'BASE'), r."variantKey", r.retail::numeric, CURRENT_TIMESTAMP, ${input.actorId}
-      FROM jsonb_to_recordset(${data}::jsonb) AS r(id text,"productId" text,"variantKey" text,retail text,wholesale text)
-      WHERE r.retail IS NOT NULL
-      ON CONFLICT ("organizationId","storeId","productId","variantKey") DO UPDATE SET
-      "priceKgs"=EXCLUDED."priceKgs","updatedAt"=EXCLUDED."updatedAt","updatedById"=EXCLUDED."updatedById"`;
-    if (p.retailWholesaleEnabled)
-      await tx.$executeRaw`
-      INSERT INTO "StorePriceTypes" (id,"organizationId","storeId","productId","variantId","variantKey","retailPriceKgs","wholesalePriceKgs","updatedAt","updatedById")
-      SELECT r.id, ${input.organizationId}, ${input.change.toStoreId}, r."productId", NULLIF(r."variantKey",'BASE'), r."variantKey", r.retail::numeric, r.wholesale::numeric, CURRENT_TIMESTAMP, ${input.actorId}
-      FROM jsonb_to_recordset(${data}::jsonb) AS r(id text,"productId" text,"variantKey" text,retail text,wholesale text)
-      ON CONFLICT ("organizationId","storeId","productId","variantKey") DO UPDATE SET
-      "retailPriceKgs"=COALESCE(EXCLUDED."retailPriceKgs","StorePriceTypes"."retailPriceKgs"),
-      "wholesalePriceKgs"=COALESCE(EXCLUDED."wholesalePriceKgs","StorePriceTypes"."wholesalePriceKgs"),
-      "updatedAt"=EXCLUDED."updatedAt","updatedById"=EXCLUDED."updatedById"`;
-    else
-      await tx.$executeRaw`
-      UPDATE "StorePriceTypes" t SET "retailPriceKgs"=r.retail::numeric,"updatedAt"=CURRENT_TIMESTAMP,"updatedById"=${input.actorId}
-      FROM jsonb_to_recordset(${data}::jsonb) AS r("productId" text,"variantKey" text,retail text)
-      WHERE t."organizationId"=${input.organizationId} AND t."storeId"=${input.change.toStoreId} AND t."productId"=r."productId"
-        AND t."variantKey"=r."variantKey" AND t."retailPriceKgs" IS NOT NULL AND r.retail IS NOT NULL`;
-  }
 }
 
 export async function applyTransferAssortmentPreparation(input: Apply) {
@@ -367,7 +239,12 @@ export async function applyTransferAssortmentPreparation(input: Apply) {
                 change: p.catalog.change,
                 token: p.catalog.token,
               });
-              await writePrices(tx, input, p);
+              await writeMissingAssortmentPrices(tx, {
+                organizationId: input.organizationId,
+                actorId: input.actorId,
+                fromStoreId: input.change.fromStoreId,
+                toStoreId: input.change.toStoreId,
+              }, p.prices);
               await writeAuditLog(tx, {
                 organizationId: input.organizationId,
                 actorId: input.actorId,

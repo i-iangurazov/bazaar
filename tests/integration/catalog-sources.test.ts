@@ -128,6 +128,135 @@ import type { CatalogSettings } from "@/server/services/catalogSources";
       await prisma.storeProduct.count({ where: { storeId: f.b.id, productId: f.a1.id } }),
     ).toBe(1);
   });
+
+  it("fills missing prices from a connected shop while keeping shared product fields and local inventory", async () => {
+    const f = await fixture();
+    const organizationId = f.org.id;
+    const sourceKey = `store:${f.a.id}`;
+    const photoUrl = "https://example.com/test-product.png";
+    await prisma.organization.update({ where: { id: organizationId }, data: { retailWholesaleEnabled: true } });
+    await prisma.product.update({ where: { id: f.a1.id }, data: { photoUrl } });
+    await prisma.productCost.create({
+      data: { organizationId, productId: f.a1.id, avgCostKgs: 52, costBasisQty: 9 },
+    });
+    await prisma.storePriceTypes.createMany({
+      data: [
+        { organizationId, storeId: f.a.id, productId: f.a1.id, retailPriceKgs: 135, wholesalePriceKgs: 91 },
+        { organizationId, storeId: f.a.id, productId: f.a2.id, retailPriceKgs: 170, wholesalePriceKgs: 110 },
+        { organizationId, storeId: f.c.id, productId: f.c1.id, retailPriceKgs: 290, wholesalePriceKgs: 260 },
+      ],
+    });
+    const inventoryKey = { storeId: f.a.id, productId: f.a1.id, variantKey: "BASE" };
+    await prisma.inventorySnapshot.upsert({
+      where: { storeId_productId_variantKey: inventoryKey },
+      create: { ...inventoryKey, onHand: 9, onOrder: 2 },
+      update: { onHand: 9, onOrder: 2 },
+    });
+    await prisma.stockMovement.create({
+      data: { storeId: f.a.id, productId: f.a1.id, type: "RECEIVE", qtyDelta: 9, unitCostKgs: 52 },
+    });
+    const variant = await prisma.productVariant.create({
+      data: { productId: f.a1.id, name: "Small", attributes: { size: "S" } },
+    });
+    await prisma.storePriceTypes.create({
+      data: {
+        organizationId, storeId: f.a.id, productId: f.a1.id, variantId: variant.id,
+        variantKey: variant.id, retailPriceKgs: 120, wholesalePriceKgs: 75,
+      },
+    });
+
+    await f.connect(f.b.id, sourceKey);
+    await f.connect(f.b.id, `store:${f.c.id}`);
+    await prisma.storePriceTypes.create({
+      data: { organizationId, storeId: f.b.id, productId: f.a2.id, retailPriceKgs: 0 },
+    });
+    const readProduct = async (storeId: string) =>
+      (await f.caller.products.list({ storeId, search: f.a1.sku })).items.find((item) => item.id === f.a1.id);
+    const sharedFields = { id: f.a1.id, name: f.a1.name, photoUrl, avgCostKgs: 52 };
+    expect(await readProduct(f.a.id)).toMatchObject({
+      ...sharedFields, effectivePriceKgs: 135, wholesalePriceKgs: 91, onHandQty: 9,
+    });
+    expect(await readProduct(f.b.id)).toMatchObject({
+      ...sharedFields, effectivePriceKgs: 100, wholesalePriceKgs: null, onHandQty: 0,
+    });
+
+    const snapshot = async () => ({
+      stock: await prisma.inventorySnapshot.findMany({ orderBy: { id: "asc" } }),
+      movements: await prisma.stockMovement.findMany({ orderBy: { id: "asc" } }),
+      cost: await prisma.productCost.findMany({ orderBy: { id: "asc" } }),
+      assignments: await prisma.storeProduct.findMany({ orderBy: { id: "asc" } }),
+      outsidePrices: await prisma.storePriceTypes.findMany({
+        where: { storeId: { not: f.b.id } }, orderBy: { id: "asc" },
+      }),
+    });
+    const before = await snapshot();
+    const change = { ...await f.settings(f.b.id), copyPricesFromSourceKey: sourceKey };
+    const preview = await f.caller.stores.previewCatalogSettings(change);
+    expect(preview.priceCopy).toMatchObject({ sourceName: f.a.name, retail: 2, wholesale: 3 });
+    expect(await readProduct(f.b.id)).toMatchObject({ effectivePriceKgs: 100, wholesalePriceKgs: null });
+    const request = { change, token: preview.token, idempotencyKey: randomUUID() };
+    const saved = await f.caller.stores.saveCatalogSettings(request);
+    expect(saved.priceCopy).toEqual(preview.priceCopy);
+    expect(await f.caller.stores.saveCatalogSettings(request)).toEqual(saved);
+
+    expect(await readProduct(f.b.id)).toMatchObject({
+      ...sharedFields, effectivePriceKgs: 135, wholesalePriceKgs: 91, onHandQty: 0,
+    });
+    const rows = await prisma.storePriceTypes.findMany({
+      where: { organizationId, storeId: f.b.id },
+      orderBy: [{ productId: "asc" }, { variantKey: "asc" }],
+    });
+    expect(rows.map((row) => [row.productId, row.variantKey, Number(row.retailPriceKgs), Number(row.wholesalePriceKgs)]))
+      .toEqual(expect.arrayContaining([
+        [f.a1.id, "BASE", 135, 91],
+        [f.a1.id, variant.id, 120, 75],
+        [f.a2.id, "BASE", 0, 110],
+      ]));
+    expect(rows.some((row) => row.productId === f.c1.id)).toBe(false);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("checks selected price scope, permissions and stale prices before connecting a source", async () => {
+    const f = await fixture();
+    const organizationId = f.org.id;
+    const sourceKey = `store:${f.a.id}`;
+    const change = {
+      ...await f.settings(f.b.id),
+      connections: [{ key: sourceKey, enabled: true, scope: "SELECTED" as const, productIds: [f.a1.id] }],
+      copyPricesFromSourceKey: sourceKey,
+    };
+    const cashier = createTestCaller({ ...f.cashierUser, organizationId });
+    await expect(cashier.stores.previewCatalogSettings(change)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(f.caller.stores.previewCatalogSettings({
+      ...change,
+      connections: [{ ...change.connections[0], enabled: false }],
+    })).rejects.toMatchObject({ message: "assortmentPriceSourceUnavailable" });
+    const reviewed = await f.caller.stores.previewCatalogSettings(change);
+    const where = { organizationId, storeId: f.a.id, productId: f.a1.id, variantKey: "BASE" };
+    await prisma.storePrice.upsert({
+      where: { organizationId_storeId_productId_variantKey: where },
+      create: { ...where, priceKgs: 155 },
+      update: { priceKgs: 155 },
+    });
+    await expect(f.caller.stores.saveCatalogSettings({
+      change, token: reviewed.token, idempotencyKey: randomUUID(),
+    })).rejects.toMatchObject({ message: "assortmentPreviewStale" });
+    expect(await f.visible(f.b.id)).not.toContain(f.a1.id);
+
+    await prisma.organization.update({ where: { id: organizationId }, data: { plan: "STARTER" } });
+    await expect(f.caller.stores.previewCatalogSettings(change))
+      .rejects.toMatchObject({ message: "featureLockedStorePrices" });
+    await prisma.organization.update({ where: { id: organizationId }, data: { plan: "ENTERPRISE" } });
+    expect((await f.save(change)).priceCopy).toMatchObject({ retail: 1, wholesale: 0 });
+    expect(await f.visible(f.b.id)).toEqual([f.a1.id, f.b1.id].sort());
+    const destinationPrices = await prisma.storePrice.findMany({
+      where: { organizationId, storeId: f.b.id, productId: { in: [f.a1.id, f.a2.id] } },
+    });
+    expect(destinationPrices.map((row) => [row.productId, row.priceKgs.toNumber()]))
+      .toEqual([[f.a1.id, 155]]);
+    expect(await prisma.inventorySnapshot.count({ where: { storeId: f.b.id, productId: f.a1.id } })).toBe(0);
+  });
+
   it("preserves inventory, movements, costs, prices and documents, but blocks a stale cart at completion", async () => {
     const f = await fixture();
     await f.connect(f.b.id, `store:${f.a.id}`);
