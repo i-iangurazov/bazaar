@@ -3,7 +3,6 @@ import {
   MarketplacePlanNotice,
   MarketplaceSubscriptionFailure,
 } from "@/components/billing/marketplace-plan-notice";
-/* eslint-disable @next/next/no-img-element */
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -11,6 +10,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
 import { MMarketEnvironment, MMarketExportJobStatus } from "@prisma/client";
 
+import { InventoryProductThumbnail } from "@/components/inventory/inventory-line-presentation";
 import { PageHeader } from "@/components/page-header";
 import { QueryErrorState } from "@/components/query-error-state";
 import {
@@ -42,8 +42,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { FormActions, FormGrid } from "@/components/form-layout";
-import { CopyIcon, IntegrationsIcon, SparklesIcon } from "@/components/icons";
+import { Field, FormActions, FormGrid } from "@/components/form-layout";
+import { DownloadIcon, ExternalLinkIcon, IntegrationsIcon, SparklesIcon } from "@/components/icons";
 import { useConfirmDialog } from "@/components/ui/use-confirm-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
@@ -53,6 +53,8 @@ import { defaultLocale, normalizeLocale } from "@/lib/locales";
 import { isAiDescriptionGenerationEnabled } from "@/lib/featureFlags";
 import { trpc } from "@/lib/trpc";
 import { translateError } from "@/lib/translateError";
+import { MMarketCatalogExportReview, formatMMarketCountdown } from "./catalog-export-review";
+import { MMarketSetupNavigator, mMarketSection, type MMarketSetupStep } from "./setup-navigator";
 
 const ISSUE_CODES = [
   "NO_PRODUCTS_SELECTED",
@@ -66,6 +68,10 @@ const ISSUE_CODES = [
   "NON_DIRECT_IMAGE_URL",
   "MISSING_STOCK_MAPPING",
   "MISSING_SPECS",
+  "CONFLICTING_BRANCH_PRICES",
+  "UNSUPPORTED_VARIANT_STOCK",
+  "DUPLICATE_BRANCH_MAPPING",
+  "NO_EXPORTABLE_STOCK",
 ] as const;
 const aiDescriptionGenerationFlagDisabled = !isAiDescriptionGenerationEnabled();
 
@@ -99,32 +105,10 @@ type MMarketBulkProgressState = {
   items: MMarketBulkProgressItem[];
 };
 
-const formatCountdown = (seconds: number) => {
-  const safeSeconds = Math.max(0, Math.trunc(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const remSeconds = safeSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(remSeconds).padStart(2, "0")}`;
-};
-
-const ProductImageThumb = ({ imageUrl, name }: { imageUrl?: string | null; name: string }) => {
-  const fallbackLabel = name.trim().charAt(0).toUpperCase() || "#";
-
-  if (imageUrl) {
-    return (
-      <img
-        src={imageUrl}
-        alt={name}
-        className="h-10 w-10 shrink-0 rounded-md border border-border object-cover"
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-dashed border-border bg-secondary/60 text-xs font-medium text-muted-foreground">
-      {fallbackLabel}
-    </div>
-  );
-};
+const productThumbnailClassName =
+  "flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-secondary/60";
+const sectionClassName =
+  "bazaar-admin-surface scroll-mt-[calc(9rem+var(--mobile-top-safe-area))] md:scroll-mt-24";
 
 const statusBadgeVariant = (status: MMarketExportJobStatus) => {
   if (status === MMarketExportJobStatus.DONE) {
@@ -187,8 +171,12 @@ const MMarketSettingsPage = () => {
   const [bulkElapsedSeconds, setBulkElapsedSeconds] = useState(0);
   const [descriptionGenerationJobId, setDescriptionGenerationJobId] = useState<string | null>(null);
   const [activeStoreId, setActiveStoreId] = useState("");
+  const [catalogReviewOpen, setCatalogReviewOpen] = useState(false);
 
   const settingsQuery = trpc.mMarket.settings.useQuery(undefined, { enabled: canView });
+  const canManageConnection = settingsQuery.data?.canManageConnection === true;
+  const hasToken = settingsQuery.data?.integration.hasToken ?? false;
+  const savedEnvironment = settingsQuery.data?.integration.environment;
   const descriptionGenerationAvailabilityQuery =
     trpc.products.descriptionGenerationAvailability.useQuery(undefined, {
       enabled: canView,
@@ -216,22 +204,18 @@ const MMarketSettingsPage = () => {
       retry: false,
     },
   );
-  const revealTokenQuery = trpc.mMarket.revealToken.useQuery(undefined, {
-    enabled: canEdit && Boolean(settingsQuery.data?.integration.hasToken),
+  const catalogReviewQuery = trpc.mMarket.catalogPreflight.useQuery(undefined, {
+    enabled: false,
     refetchOnWindowFocus: false,
     retry: false,
-    onError: (error) => {
-      toast({ variant: "error", description: translateError(tErrors, error) });
-    },
+    onSuccess: (review) => setCooldownRemainingSeconds(review.cooldown.remainingSeconds),
   });
-
   const saveConnectionMutation = trpc.mMarket.saveConnection.useMutation({
-    onSuccess: async (_result, variables) => {
+    onSuccess: async () => {
       setPreflightFresh(false);
-      if (variables.clearToken) {
-        setApiToken("");
-      }
-      await Promise.all([settingsQuery.refetch(), jobsQuery.refetch(), revealTokenQuery.refetch()]);
+      setApiToken("");
+      setShowApiToken(false);
+      await Promise.all([settingsQuery.refetch(), jobsQuery.refetch()]);
       toast({ variant: "success", description: t("connection.saved") });
     },
     onError: (error) => {
@@ -252,17 +236,16 @@ const MMarketSettingsPage = () => {
 
   const validateLocalMutation = trpc.mMarket.validateLocal.useMutation({
     onSuccess: (result) => {
-      const missingMappings = Math.max(0, result.totalStores - result.mappedStores);
-      const hasMissingMappings = missingMappings > 0;
+      const hasMissingMappings = result.totalStores > 0 && result.mappedStores === 0;
       const hasToken = result.hasToken;
       let description = t("connection.validateReady");
       if (!result.ready) {
         if (!hasToken && hasMissingMappings) {
-          description = t("connection.validateMissingTokenAndMappings", { count: missingMappings });
+          description = t("connection.validateMissingTokenAndMappings");
         } else if (!hasToken) {
           description = t("connection.validateMissingToken");
         } else if (hasMissingMappings) {
-          description = t("connection.validateMissingMappings", { count: missingMappings });
+          description = t("connection.validateMissingMappings");
         } else {
           description = t("connection.validateNotReady");
         }
@@ -279,25 +262,12 @@ const MMarketSettingsPage = () => {
 
   const exportMutation = trpc.mMarket.exportNow.useMutation({
     onSuccess: async (result) => {
+      setCatalogReviewOpen(false);
       if (result.job.status === "RATE_LIMITED") {
         setCooldownRemainingSeconds(result.remainingSeconds);
         toast({ variant: "info", description: t("export.rateLimited") });
       } else {
         toast({ variant: "success", description: t("export.started") });
-      }
-      await Promise.all([settingsQuery.refetch(), jobsQuery.refetch()]);
-    },
-    onError: (error) => {
-      toast({ variant: "error", description: translateError(tErrors, error) });
-    },
-  });
-  const exportReadyMutation = trpc.mMarket.exportReadyNow.useMutation({
-    onSuccess: async (result) => {
-      if (result.job.status === "RATE_LIMITED") {
-        setCooldownRemainingSeconds(result.remainingSeconds);
-        toast({ variant: "info", description: t("export.rateLimited") });
-      } else {
-        toast({ variant: "success", description: t("export.readyStarted") });
       }
       await Promise.all([settingsQuery.refetch(), jobsQuery.refetch()]);
     },
@@ -432,26 +402,10 @@ const MMarketSettingsPage = () => {
   });
 
   useEffect(() => {
-    const integration = settingsQuery.data?.integration;
-    if (!integration) {
-      return;
+    if (savedEnvironment) {
+      setEnvironment(savedEnvironment);
     }
-    setEnvironment(integration.environment);
-  }, [settingsQuery.data?.integration]);
-
-  useEffect(() => {
-    if (!canEdit) {
-      return;
-    }
-    if (!settingsQuery.data?.integration.hasToken) {
-      setApiToken("");
-      return;
-    }
-    const token = revealTokenQuery.data?.apiToken;
-    if (typeof token === "string") {
-      setApiToken(token);
-    }
-  }, [canEdit, revealTokenQuery.data?.apiToken, settingsQuery.data?.integration.hasToken]);
+  }, [savedEnvironment]);
 
   useEffect(() => {
     if (!settingsQuery.data?.stores) {
@@ -525,8 +479,10 @@ const MMarketSettingsPage = () => {
       return;
     }
     const result = await preflightQuery.refetch();
-    if (result.data) {
+    if (result.isSuccess) {
       setPreflightFresh(true);
+    } else {
+      setPreflightFresh(false);
     }
   };
 
@@ -849,42 +805,40 @@ const MMarketSettingsPage = () => {
   };
 
   const handleSaveConnection = () => {
-    if (!canEdit) {
+    const token = apiToken.trim();
+    if (!canManageConnection || !token || saveConnectionMutation.isLoading || hasActiveExportJob) {
       return;
     }
     saveConnectionMutation.mutate({
       environment,
-      apiToken: apiToken.trim().length ? apiToken.trim() : undefined,
+      apiToken: token,
     });
   };
 
-  const handleClearToken = () => {
-    if (!canEdit) {
+  const handleClearToken = async () => {
+    if (
+      !canManageConnection ||
+      !savedEnvironment ||
+      !hasToken ||
+      saveConnectionMutation.isLoading
+    ) {
       return;
     }
-    setShowApiToken(false);
-    saveConnectionMutation.mutate({
-      environment,
-      clearToken: true,
-    });
-  };
-
-  const handleCopyToken = async () => {
-    const normalized = apiToken.trim();
-    if (!normalized.length) {
-      toast({ variant: "info", description: t("connection.copyEmpty") });
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(normalized);
-      toast({ variant: "success", description: t("connection.copySuccess") });
-    } catch {
-      toast({ variant: "error", description: t("connection.copyFailed") });
+    if (
+      await confirm({
+        title: t("connection.clearToken"),
+        description: t("connection.confirmClear"),
+        confirmLabel: t("connection.clearToken"),
+        confirmVariant: "danger",
+      })
+    ) {
+      setEnvironment(savedEnvironment);
+      saveConnectionMutation.mutate({ environment: savedEnvironment, clearToken: true });
     }
   };
 
   const handleSaveMappings = () => {
-    if (!canEdit || !settingsQuery.data?.stores) {
+    if (!canEdit || !settingsQuery.data?.stores || saveMappingsMutation.isLoading || hasActiveExportJob) {
       return;
     }
     saveMappingsMutation.mutate({
@@ -1032,13 +986,15 @@ const MMarketSettingsPage = () => {
   const activeStore = (settingsQuery.data?.stores ?? []).find(
     (store) => store.storeId === activeStoreId,
   );
-  const activeBranchId = activeStoreId
-    ? (branchMappings[activeStoreId] ?? activeStore?.mmarketBranchId ?? "").trim()
-    : "";
+  const activeBranchId = activeStore?.mmarketBranchId.trim() ?? "";
   const activeStoreMapped = Boolean(activeStoreId && activeBranchId);
+  const hasSavedBranch = settingsQuery.data?.stores.some((store) => store.mmarketBranchId.trim()) ?? false;
+  const hasConnectionDraft = canManageConnection && Boolean(apiToken.trim() || environment !== savedEnvironment);
+  const hasMappingDraft = settingsQuery.data?.stores.some(
+    (store) => (branchMappings[store.storeId] ?? store.mmarketBranchId).trim() !== store.mmarketBranchId,
+  ) ?? false;
   const preflightData = preflightQuery.data;
   const preflightCanExport = preflightFresh && Boolean(preflightData?.canExport);
-  const readyProductsCount = preflightData?.summary.productsReady ?? 0;
   const missingCategoryCount = preflightData?.blockers.byCode.MISSING_CATEGORY ?? 0;
   const shortDescriptionTargetIds = useMemo(
     () =>
@@ -1067,10 +1023,6 @@ const MMarketSettingsPage = () => {
   );
   const shortDescriptionCount = shortDescriptionTargetIds.length;
   const actionableMissingSpecsCount = actionableMissingSpecsTargetIds.length;
-  const effectiveCooldownSeconds = Math.max(
-    cooldownRemainingSeconds,
-    preflightData?.cooldown.remainingSeconds ?? 0,
-  );
   const bulkProgressPercent = bulkProgress
     ? Math.round((bulkProgress.processedCount / Math.max(1, bulkProgress.totalCount)) * 100)
     : 0;
@@ -1156,6 +1108,13 @@ const MMarketSettingsPage = () => {
     : undefined;
   const productItems = productsQuery.data?.items ?? [];
   const productSummary = productsQuery.data?.summary;
+  const hasIncludedProducts =
+    productSummary?.storeId === activeStoreId && productSummary.includedProducts > 0;
+  let setupStep: MMarketSetupStep = "export";
+  if (!hasToken || hasConnectionDraft) setupStep = "connection";
+  else if (!activeStoreMapped || hasMappingDraft) setupStep = "branches";
+  else if (!hasIncludedProducts) setupStep = "products";
+  else if (!preflightCanExport) setupStep = "preflight";
   const allProductsSelectedOnPage =
     productItems.length > 0 && productItems.every((product) => selectedProductIds.has(product.id));
   const allProductResultsSelected =
@@ -1182,24 +1141,33 @@ const MMarketSettingsPage = () => {
     });
   }, [preflightData?.failedProducts, filterIssue, filterSku]);
 
-  const exportDisabledReason = !activeStoreMapped
-    ? t("storeScope.mappingRequired")
-    : !preflightFresh || !preflightData
-      ? t("export.disabledNeedPreflight")
-      : !preflightData.canExport
-        ? t("export.disabledFailed")
-        : effectiveCooldownSeconds > 0
-          ? t("export.disabledCooldown", { countdown: formatCountdown(effectiveCooldownSeconds) })
-          : "";
-  const exportReadyDisabledReason = !activeStoreMapped
-    ? t("storeScope.mappingRequired")
-    : !preflightFresh || !preflightData
-      ? t("export.disabledNeedPreflight")
-      : readyProductsCount === 0
-        ? t("export.disabledNoReadyProducts")
-        : effectiveCooldownSeconds > 0
-          ? t("export.disabledCooldown", { countdown: formatCountdown(effectiveCooldownSeconds) })
-          : "";
+  const exportDisabledReason = !canManageConnection
+    ? t("setup.administrator.export")
+    : !hasToken
+      ? t("connection.validateMissingToken")
+      : !hasSavedBranch
+        ? t("connection.validateMissingMappings")
+        : hasConnectionDraft || hasMappingDraft
+          ? t("export.saveSettingsFirst")
+          : hasActiveExportJob
+            ? t("export.inProgress")
+            : "";
+  const catalogReview = catalogReviewQuery.data;
+  const reviewError = catalogReviewQuery.error ?? exportMutation.error ?? undefined;
+  const canSendCatalog = Boolean(
+    catalogReviewOpen &&
+      catalogReview?.canExport &&
+      !catalogReview.cooldown.active &&
+      cooldownRemainingSeconds <= 0 &&
+      !catalogReviewQuery.isFetching &&
+      !exportMutation.isLoading &&
+      !reviewError &&
+      !exportDisabledReason,
+  );
+  const refreshCatalogReview = () => {
+    exportMutation.reset();
+    void catalogReviewQuery.refetch();
+  };
 
   if (!canView) {
     return (
@@ -1219,13 +1187,30 @@ const MMarketSettingsPage = () => {
       </div>
     );
   }
+  if (settingsQuery.isLoading) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title={t("title")} subtitle={t("subtitle")} />
+        <div role="status" className="bazaar-admin-empty min-h-[8rem]">
+          <Spinner className="h-4 w-4" />
+          {tCommon("loading")}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader title={t("title")} subtitle={t("subtitle")} />
       <MarketplacePlanNotice canManage={role === "ADMIN"} />
+      <MMarketSetupNavigator
+        step={setupStep}
+        canManageConnection={canManageConnection}
+        hasStores={Boolean(settingsQuery.data?.stores.length)}
+        hasToken={hasToken}
+      />
 
-      <Card className="bazaar-admin-surface overflow-hidden">
+      <Card id={mMarketSection("connection")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">
           <CardTitle className="flex items-center gap-2 text-lg">
             <IntegrationsIcon className="h-5 w-5 text-primary" aria-hidden />
@@ -1233,158 +1218,159 @@ const MMarketSettingsPage = () => {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <FormGrid className="min-w-0 [&>*]:min-w-0">
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">{t("connection.environment")}</p>
-              <Select
-                value={environment}
-                onValueChange={(value) => setEnvironment(value as MMarketEnvironment)}
-                disabled={!canEdit}
+          <div role="status" className="flex flex-wrap items-center gap-2">
+            <Badge variant={hasToken ? "success" : "muted"}>
+              {t(hasToken ? "connection.tokenSaved" : "connection.tokenMissing")}
+            </Badge>
+            {hasToken && savedEnvironment ? (
+              <Badge variant="muted">
+                {t(savedEnvironment === MMarketEnvironment.PROD ? "connection.envProd" : "connection.envDev")}
+              </Badge>
+            ) : null}
+          </div>
+          {canManageConnection ? (
+            <FormGrid>
+              <Field
+                label={t("connection.environment")}
+                htmlFor="m-market-environment"
+                helper={t("connection.modeHelp")}
               >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={MMarketEnvironment.DEV}>{t("connection.envDev")}</SelectItem>
-                  <SelectItem value={MMarketEnvironment.PROD}>{t("connection.envProd")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">{t("connection.token")}</p>
-              <div className="grid grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+                <Select
+                  value={environment}
+                  onValueChange={(value) => setEnvironment(value as MMarketEnvironment)}
+                  disabled={saveConnectionMutation.isLoading}
+                >
+                  <SelectTrigger id="m-market-environment">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={MMarketEnvironment.DEV}>{t("connection.envDev")}</SelectItem>
+                    <SelectItem value={MMarketEnvironment.PROD}>{t("connection.envProd")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label={t("connection.token")} htmlFor="m-market-token">
                 <PasswordInput
+                  id="m-market-token"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={4096}
                   visible={showApiToken}
                   onVisibleChange={setShowApiToken}
                   value={apiToken}
                   onChange={(event) => setApiToken(event.target.value)}
-                  placeholder={
-                    settingsQuery.data?.integration.hasToken
-                      ? t("connection.tokenMasked")
-                      : t("connection.tokenPlaceholder")
-                  }
-                  disabled={!canEdit}
-                  toggleDisabled={!canEdit || !apiToken.length}
+                  placeholder={t(hasToken ? "connection.replaceToken" : "connection.tokenPlaceholder")}
+                  disabled={saveConnectionMutation.isLoading}
+                  toggleDisabled={!apiToken.length || saveConnectionMutation.isLoading}
                   showLabel={t("connection.showToken")}
                   hideLabel={t("connection.hideToken")}
-                  wrapperClassName="col-span-2 min-w-0 sm:col-span-1"
                 />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={handleCopyToken}
-                  disabled={!canEdit || !apiToken.trim().length}
-                  aria-label={t("connection.copyToken")}
-                >
-                  <CopyIcon className="h-4 w-4" aria-hidden />
-                </Button>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={settingsQuery.data?.integration.hasToken ? "success" : "muted"}>
-                  {settingsQuery.data?.integration.hasToken
-                    ? t("connection.tokenSaved")
-                    : t("connection.tokenMissing")}
-                </Badge>
-              </div>
-              <p className="text-xs text-muted-foreground">{t("connection.tokenRevealHint")}</p>
-            </div>
-          </FormGrid>
+                {hasToken && environment !== savedEnvironment ? (
+                  <p className="text-xs text-muted-foreground">{t("connection.changeModeHint")}</p>
+                ) : null}
+              </Field>
+            </FormGrid>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("connection.administrator")}</p>
+          )}
 
-          <p className="bazaar-admin-notice min-w-0 break-words text-xs [overflow-wrap:anywhere]">
-            {t("connection.endpoint", {
-              endpoint: settingsQuery.data?.integration.environment
-                ? settingsQuery.data.endpoints[settingsQuery.data.integration.environment]
-                : (settingsQuery.data?.endpoints[MMarketEnvironment.DEV] ?? ""),
-            })}
-          </p>
-
-          {!canEdit ? <p className="text-xs text-muted-foreground">{t("readOnlyHint")}</p> : null}
-
-          <FormActions className="justify-start">
-            <Button
-              type="button"
-              onClick={handleSaveConnection}
-              disabled={!canEdit || saveConnectionMutation.isLoading}
-            >
-              {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
-            </Button>
+          <FormActions className="flex-col justify-start">
+            {canManageConnection ? (
+              <Button
+                type="button"
+                onClick={handleSaveConnection}
+                disabled={!apiToken.trim() || saveConnectionMutation.isLoading || hasActiveExportJob}
+              >
+                {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
               onClick={() => validateLocalMutation.mutate()}
               disabled={!canEdit || validateLocalMutation.isLoading}
+              aria-describedby="m-market-local-check-help"
             >
               {validateLocalMutation.isLoading ? tCommon("loading") : t("connection.validateLocal")}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleClearToken}
-              disabled={
-                !canEdit ||
-                !settingsQuery.data?.integration.hasToken ||
-                saveConnectionMutation.isLoading
-              }
-            >
-              {t("connection.clearToken")}
-            </Button>
+            {canManageConnection && hasToken ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleClearToken()}
+                disabled={saveConnectionMutation.isLoading}
+              >
+                {t("connection.clearToken")}
+              </Button>
+            ) : null}
           </FormActions>
+          <p id="m-market-local-check-help" className="text-xs text-muted-foreground">
+            {t("connection.localCheckHelp")}
+          </p>
+          {canManageConnection && hasActiveExportJob ? (
+            <p className="text-xs text-muted-foreground">{t("export.inProgress")}</p>
+          ) : null}
         </CardContent>
       </Card>
 
-      <Card className="bazaar-admin-surface">
+      <Card id={mMarketSection("branches")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">
           <CardTitle>{t("branches.title")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">{t("branches.subtitle")}</p>
-          <div className="bazaar-admin-table-shell">
-            <div className="bazaar-admin-table-scroll">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t("branches.columns.store")}</TableHead>
-                    <TableHead>{t("branches.columns.branch")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(settingsQuery.data?.stores ?? []).map((row) => (
-                    <TableRow key={row.storeId}>
-                      <TableCell className="font-medium">{row.storeName}</TableCell>
-                      <TableCell>
-                        <Input
-                          value={branchMappings[row.storeId] ?? ""}
-                          onChange={(event) =>
-                            setBranchMappings((prev) => ({
-                              ...prev,
-                              [row.storeId]: event.target.value,
-                            }))
-                          }
-                          placeholder={t("branches.branchPlaceholder")}
-                          disabled={!canEdit}
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
+          <a
+            href="https://youtu.be/hArnECOIOPI"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline"
+          >
+            {t("branches.branchGuide")}
+            <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          </a>
+          {settingsQuery.data?.stores.length ? (
+            <ul className="divide-y divide-border rounded-lg border border-border">
+              {settingsQuery.data.stores.map((row) => (
+                <li key={row.storeId} className="grid gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)] sm:items-center">
+                  <label htmlFor={`m-market-branch-${row.storeId}`} className="min-w-0 break-words text-sm font-medium">
+                    {row.storeName}
+                  </label>
+                  <Input
+                    id={`m-market-branch-${row.storeId}`}
+                    value={branchMappings[row.storeId] ?? ""}
+                    onChange={(event) =>
+                      setBranchMappings((prev) => ({
+                        ...prev,
+                        [row.storeId]: event.target.value,
+                      }))
+                    }
+                    placeholder={t("branches.branchPlaceholder")}
+                    disabled={!canEdit || saveMappingsMutation.isLoading}
+                    aria-label={t("branches.branchForStore", { store: row.storeName })}
+                    maxLength={200}
+                    spellCheck={false}
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="bazaar-admin-empty min-h-[6rem]">{t("setup.noStores")}</div>
+          )}
           <FormActions className="justify-start">
             <Button
               type="button"
               onClick={handleSaveMappings}
-              disabled={!canEdit || saveMappingsMutation.isLoading}
+              disabled={!canEdit || !hasMappingDraft || saveMappingsMutation.isLoading || hasActiveExportJob}
             >
               {saveMappingsMutation.isLoading ? tCommon("loading") : t("branches.save")}
             </Button>
           </FormActions>
+          {hasActiveExportJob ? <p className="text-xs text-muted-foreground">{t("export.inProgress")}</p> : null}
         </CardContent>
       </Card>
 
-      <Card className="bazaar-admin-surface">
+      <Card id={mMarketSection("products")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">
           <CardTitle>{t("productsSelection.title")}</CardTitle>
         </CardHeader>
@@ -1393,14 +1379,13 @@ const MMarketSettingsPage = () => {
           <p className="text-xs text-muted-foreground">{t("productsSelection.note")}</p>
 
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">{t("storeScope.bazaarStore")}</p>
+            <Field label={t("storeScope.bazaarStore")} htmlFor="m-market-store">
               <Select
                 value={activeStoreId}
                 onValueChange={setActiveStoreId}
                 disabled={!canEdit && !canView}
               >
-                <SelectTrigger>
+                <SelectTrigger id="m-market-store">
                   <SelectValue placeholder={tCommon("selectStore")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1411,7 +1396,7 @@ const MMarketSettingsPage = () => {
                   ))}
                 </SelectContent>
               </Select>
-            </div>
+            </Field>
             <div className="bazaar-admin-info-tile">
               <p className="text-xs text-muted-foreground">{t("storeScope.externalStore")}</p>
               <p className="mt-1 text-sm font-medium text-foreground">
@@ -1654,9 +1639,9 @@ const MMarketSettingsPage = () => {
                               ) : null}
                               <TableCell className="font-mono text-xs">{product.sku}</TableCell>
                               <TableCell>
-                                <ProductImageThumb
+                                <InventoryProductThumbnail
                                   imageUrl={product.imageUrl}
-                                  name={product.name}
+                                  className={productThumbnailClassName}
                                 />
                               </TableCell>
                               <TableCell className="font-medium">{product.name}</TableCell>
@@ -1721,7 +1706,7 @@ const MMarketSettingsPage = () => {
                 <div className="bazaar-admin-mobile-card p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-start gap-3">
-                      <ProductImageThumb imageUrl={product.imageUrl} name={product.name} />
+                      <InventoryProductThumbnail imageUrl={product.imageUrl} className={productThumbnailClassName} />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-foreground">
                           {product.name}
@@ -1793,7 +1778,7 @@ const MMarketSettingsPage = () => {
         </CardContent>
       </Card>
 
-      <Card className="bazaar-admin-surface">
+      <Card id={mMarketSection("preflight")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">
           <CardTitle>{t("preflight.title")}</CardTitle>
         </CardHeader>
@@ -1818,7 +1803,11 @@ const MMarketSettingsPage = () => {
             </div>
           ) : null}
 
-          {preflightData ? (
+          {preflightQuery.error ? (
+            <QueryErrorState error={preflightQuery.error} onRetry={() => void handleRunPreflight()} />
+          ) : null}
+
+          {preflightData && !preflightQuery.error ? (
             <div className="space-y-4">
               {preflightData.store ? (
                 <div className="bazaar-admin-notice text-sm">
@@ -2029,69 +2018,39 @@ const MMarketSettingsPage = () => {
         </CardContent>
       </Card>
 
-      <Card className="bazaar-admin-surface">
+      <Card id={mMarketSection("export")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">
           <CardTitle>{t("export.title")}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-sm text-muted-foreground">{t("export.ruleRate")}</p>
-          <p className="text-sm text-muted-foreground">{t("export.ruleFullSync")}</p>
-
-          {effectiveCooldownSeconds > 0 ? (
+          <p className="text-sm text-muted-foreground">{t("export.reviewSubtitle")}</p>
+          <p className="text-xs text-muted-foreground">{t("export.ruleRate")}</p>
+          {cooldownRemainingSeconds > 0 ? (
             <Badge variant="warning">
-              {t("export.cooldown", { countdown: formatCountdown(effectiveCooldownSeconds) })}
+              {t("export.cooldown", { countdown: formatMMarketCountdown(cooldownRemainingSeconds) })}
             </Badge>
           ) : null}
 
           <FormActions className="justify-start">
             <Button
               type="button"
-              onClick={() => exportMutation.mutate({ storeId: activeStoreId })}
-              disabled={
-                !canEdit ||
-                !activeStoreMapped ||
-                exportMutation.isLoading ||
-                exportReadyMutation.isLoading ||
-                !preflightCanExport ||
-                effectiveCooldownSeconds > 0
-              }
-              title={exportDisabledReason}
+              onClick={() => {
+                setCatalogReviewOpen(true);
+                refreshCatalogReview();
+              }}
+              disabled={Boolean(exportDisabledReason) || exportMutation.isLoading}
             >
-              {exportMutation.isLoading ? tCommon("loading") : t("export.run")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => exportReadyMutation.mutate({ storeId: activeStoreId })}
-              disabled={
-                !canEdit ||
-                !activeStoreMapped ||
-                exportMutation.isLoading ||
-                exportReadyMutation.isLoading ||
-                !preflightFresh ||
-                readyProductsCount === 0 ||
-                effectiveCooldownSeconds > 0
-              }
-              title={exportReadyDisabledReason}
-            >
-              {exportReadyMutation.isLoading
-                ? tCommon("loading")
-                : t("export.runReady", { count: readyProductsCount })}
+              {t("export.reviewTitle")}
             </Button>
           </FormActions>
 
-          {!preflightCanExport ? (
+          {exportDisabledReason ? (
             <p className="text-xs text-muted-foreground">{exportDisabledReason}</p>
-          ) : null}
-
-          {preflightFresh && !preflightCanExport && readyProductsCount > 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("export.readyAvailableHint", { count: readyProductsCount })}
-            </p>
           ) : null}
 
           <div>
             <p className="mb-2 text-sm font-medium text-foreground">{t("history.title")}</p>
+            <p className="mb-3 text-xs text-muted-foreground">{t("history.marketReview")}</p>
             {jobsQuery.isLoading ? (
               <div className="bazaar-admin-empty min-h-[8rem]">
                 <Spinner className="h-4 w-4" />
@@ -2100,68 +2059,53 @@ const MMarketSettingsPage = () => {
             ) : jobsQuery.error ? (
               <QueryErrorState error={jobsQuery.error} onRetry={() => void jobsQuery.refetch()} />
             ) : jobsQuery.data?.length ? (
-              <div className="bazaar-admin-table-shell">
-                <div className="bazaar-admin-table-scroll">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t("history.columns.createdAt")}</TableHead>
-                        <TableHead>{t("history.columns.status")}</TableHead>
-                        <TableHead>{t("history.columns.summary")}</TableHead>
-                        <TableHead>{t("history.columns.actions")}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {jobsQuery.data.map((job) => {
-                        const stats =
-                          job.payloadStatsJson &&
-                          typeof job.payloadStatsJson === "object" &&
-                          !Array.isArray(job.payloadStatsJson)
-                            ? (job.payloadStatsJson as Record<string, unknown>)
-                            : {};
-                        const productCount =
-                          typeof stats.productCount === "number" ? stats.productCount : 0;
-                        const storeName =
-                          typeof stats.storeName === "string" && stats.storeName.trim()
-                            ? stats.storeName
-                            : job.storeId || "-";
-                        const summaryText = t("history.summary", { products: productCount });
+              <ul className="divide-y divide-border rounded-lg border border-border">
+                {jobsQuery.data.map((job) => {
+                  const stats =
+                    job.payloadStatsJson &&
+                    typeof job.payloadStatsJson === "object" &&
+                    !Array.isArray(job.payloadStatsJson)
+                      ? (job.payloadStatsJson as Record<string, unknown>)
+                      : {};
+                  const productCount = typeof stats.productCount === "number" ? stats.productCount : 0;
+                  const storeName = typeof stats.storeName === "string" && stats.storeName.trim()
+                    ? stats.storeName
+                    : job.storeId || t("history.fullCatalog");
 
-                        return (
-                          <TableRow key={job.id}>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {formatDateTime(job.createdAt, locale)}
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant={statusBadgeVariant(job.status)}>
-                                {t(`history.status.${job.status}`)}
-                              </Badge>
-                              <MarketplaceSubscriptionFailure report={job.errorReportJson} />
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {`${summaryText} - ${storeName}`}
-                            </TableCell>
-                            <TableCell>
-                              {job.errorReportJson ? (
-                                <a
-                                  className="text-xs font-medium text-primary underline-offset-2 hover:underline"
-                                  href={`/api/m-market/jobs/${job.id}/error-report`}
-                                >
-                                  {t("history.downloadError")}
-                                </a>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">
-                                  {t("history.noError")}
-                                </span>
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
+                  return (
+                    <li key={job.id} className="space-y-2 p-3">
+                      <div className="flex min-w-0 items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <p className="break-words text-sm font-medium">{storeName}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {formatDateTime(job.createdAt, locale)} · {t("history.summary", { products: productCount })}
+                          </p>
+                        </div>
+                        {job.errorReportJson ? (
+                          <IconButton
+                            variant="outline"
+                            icon={DownloadIcon}
+                            label={t("history.downloadError")}
+                            href={`/api/m-market/jobs/${job.id}/error-report`}
+                          />
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={statusBadgeVariant(job.status)}>
+                          {t(`history.status.${job.status}`)}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground">
+                          {t(job.environment === MMarketEnvironment.PROD ? "connection.envProd" : "connection.envDev")}
+                        </span>
+                      </div>
+                      <MarketplaceSubscriptionFailure report={job.errorReportJson} />
+                      {job.status === MMarketExportJobStatus.TIMED_OUT ? (
+                        <p className="text-xs text-muted-foreground">{t("history.timedOutHint")}</p>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
             ) : (
               <div className="bazaar-admin-empty min-h-[8rem]">{t("history.empty")}</div>
             )}
@@ -2367,6 +2311,25 @@ const MMarketSettingsPage = () => {
         ) : null}
       </Modal>
 
+      <MMarketCatalogExportReview
+        open={catalogReviewOpen}
+        onOpenChange={(open) => {
+          if (!exportMutation.isLoading) setCatalogReviewOpen(open);
+        }}
+        review={catalogReview}
+        live={savedEnvironment === MMarketEnvironment.PROD}
+        error={reviewError}
+        loading={catalogReviewQuery.isFetching}
+        sending={exportMutation.isLoading}
+        canSend={canSendCatalog}
+        cooldownSeconds={cooldownRemainingSeconds}
+        onRecheck={refreshCatalogReview}
+        onSend={() => {
+          if (canSendCatalog && catalogReview) {
+            exportMutation.mutate({ reviewKey: catalogReview.reviewKey });
+          }
+        }}
+      />
       {confirmDialog}
     </div>
   );

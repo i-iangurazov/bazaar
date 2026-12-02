@@ -50,6 +50,13 @@ vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }
 vi.mock("@/lib/trpc", async () => {
   const { getPlanCatalogEntry } = await import("@/server/billing/planCatalog");
   const legacyPlan = getPlanCatalogEntry("ENTERPRISE", "2026-10");
+  const mMarketStores = state.stores.map((store) => ({
+    storeId: store.id,
+    storeName: store.name,
+    storeCode: store.code,
+    mmarketBranchId: "",
+  }));
+  const noMMarketStores: typeof mMarketStores = [];
   const paths = [
     "attributes.list",
     "billing.features",
@@ -106,6 +113,7 @@ vi.mock("@/lib/trpc", async () => {
     "mMarket.assignMissingCategory",
     "mMarket.bulkAutofillSpecs",
     "mMarket.bulkCreateBaseTemplates",
+    "mMarket.catalogPreflight",
     "mMarket.exportNow",
     "mMarket.exportReadyNow",
     "mMarket.jobs",
@@ -174,6 +182,13 @@ vi.mock("@/lib/trpc", async () => {
             usageLimits: legacyPlan.usageLimits,
           };
         if (path === "stores.list") data = state.emptyStores ? [] : state.stores;
+        if (path === "mMarket.settings")
+          data = {
+            canManageConnection: state.role === "ADMIN",
+            integration: { environment: "DEV", hasToken: false, configured: false },
+            stores: state.emptyStores ? noMMarketStores : mMarketStores,
+            cooldown: { active: false, remainingSeconds: 0, nextAllowedAt: null },
+          };
         if (["bazaarApi.listStores", "bazaarCatalog.listStores"].includes(path))
           data = state.emptyStores ? [] : state.catalogStores;
         if (
