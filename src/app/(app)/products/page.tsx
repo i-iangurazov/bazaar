@@ -35,6 +35,7 @@ import { ProductStorePreparationDialog } from "@/components/products/product-sto
 import { useQuickProductDuplicate } from "@/components/products/use-quick-product-duplicate";
 import { CatalogDiscountDialog } from "@/components/products/catalog-discount-dialog";
 import { BranchPriceDialog } from "@/components/products/branch-price-dialog";
+import { WarehousePriceLinksDialog } from "@/components/products/warehouse-price-links-dialog";
 import { SavedTableViews } from "@/components/saved-table-views";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,7 +45,6 @@ import { useSse } from "@/lib/useSse";
 import { DataTable } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
-import { IconButton } from "@/components/ui/icon-button";
 import { Modal, ModalFooter } from "@/components/ui/modal";
 import { Spinner } from "@/components/ui/spinner";
 import { SelectionToolbar } from "@/components/selection-toolbar";
@@ -405,6 +405,9 @@ const ProductsPage = () => {
     products: Array<{ id: string; name: string }>;
     getReturnFocus: () => HTMLElement | null;
   } | null>(null);
+  const [warehousePriceStoreId, setWarehousePriceStoreId] = useState<string | null>(null);
+  const productsActionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const warehousePriceFocusRef = useRef<HTMLElement | null>(null);
   const [catalogDiscountMode, setCatalogDiscountMode] = useState<"APPLY" | "REMOVE" | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const pendingBulkConfirmationRef = useRef<(() => void) | null>(null);
@@ -789,13 +792,35 @@ const ProductsPage = () => {
     () => stores.find((store) => store.id === storeId) ?? null,
     [storeId, stores],
   );
-  const canEditBranchPrices =
+  const canReadWarehousePrices =
     nativePlatform === "web" &&
     canManagePrices &&
     Boolean(billing.data?.access.hasAccess && features?.storePrices) &&
     Boolean(selectedStore) &&
-    stores.length > 1 &&
     listMatchesStore;
+  const canEditBranchPrices = canReadWarehousePrices && stores.length > 1;
+  const canConfigureWarehousePrices = canEditBranchPrices && isAdmin;
+  const warehousePrices = trpc.storePrices.warehousePriceLinks.useQuery(
+    { storeId },
+    { enabled: canReadWarehousePrices, staleTime: 60_000 },
+  );
+  const activeWarehousePrices = canReadWarehousePrices ? warehousePrices.data : undefined;
+  const warehouseSource = activeWarehousePrices?.incomingSource;
+  const warehouseTargetCount = activeWarehousePrices?.outgoingTargetCount ?? 0;
+  const warehousePriceStatus = activeWarehousePrices?.receivesPrices
+    ? warehouseSource ? t("warehousePrices.incoming", { store: warehouseSource.name }) : t("warehousePrices.incomingRestricted")
+    : warehouseTargetCount > 0
+      ? t("warehousePrices.outgoing", { count: warehouseTargetCount })
+      : null;
+  const warehousePriceEditHint = activeWarehousePrices?.receivesPrices
+    ? t("warehousePrices.individualEdit")
+    : warehouseTargetCount > 0
+      ? t("warehousePrices.sourceEdit")
+      : undefined;
+  const openWarehousePriceLinks = (trigger: HTMLElement | null) => {
+    warehousePriceFocusRef.current = trigger;
+    setWarehousePriceStoreId(storeId);
+  };
   const openBranchPrices = useCallback(
     (rows: Array<{ id: string; name: string }>, getReturnFocus: () => HTMLElement | null) => {
       if (canEditBranchPrices && rows.length) {
@@ -2123,6 +2148,7 @@ const ProductsPage = () => {
     <InlineEditableCell rowId={product.id} row={product} value={product.wholesalePriceKgs}
       definition={inlineEditRegistry.products.wholesalePrice} context={inlineProductsContext}
       role={role} locale={locale} columnLabel={t("wholesalePrice")} tTable={t} tCommon={tCommon}
+      editHint={warehousePriceEditHint}
       enabled={inlineEditingEnabled && !product.hiddenInStore} executeMutation={executeInlineProductMutation}
       className="justify-end font-semibold text-foreground" />
   ),
@@ -2134,6 +2160,7 @@ const ProductsPage = () => {
       tCommon,
       inlineEditingEnabled,
       executeInlineProductMutation,
+      warehousePriceEditHint,
     ],
   );
   const renderWholesalePrice = (product: ProductRow, className = "flex items-center justify-between gap-2") =>
@@ -2982,25 +3009,8 @@ const ProductsPage = () => {
           t("salePrice"),
           ({ row }) => {
             const product = row.original;
-            const branchPriceTriggerId = `products-branch-price-${product.id}`;
             return (
               <div className="flex min-w-[8rem] flex-wrap items-center justify-end gap-2">
-                {canEditBranchPrices && !product.isDeleted && !product.hiddenInStore ? (
-                  <IconButton
-                    id={branchPriceTriggerId}
-                    variant="ghost"
-                    label={t("branchPrices.title")}
-                    icon={StoresIcon}
-                    className="h-8 w-8 shrink-0 text-muted-foreground"
-                    disabled={inlineStorePriceMutation.isLoading}
-                    onClick={() =>
-                      openBranchPrices(
-                        [{ id: product.id, name: product.name }],
-                        () => document.getElementById(branchPriceTriggerId),
-                      )
-                    }
-                  />
-                ) : null}
                 <InlineEditableCell
                   rowId={product.id}
                   row={product}
@@ -3010,6 +3020,7 @@ const ProductsPage = () => {
                   role={role}
                   locale={locale}
                   columnLabel={t("salePrice")}
+                  editHint={warehousePriceEditHint}
                   tTable={t}
                   tCommon={tCommon}
                   enabled={inlineEditingEnabled && !product.hiddenInStore}
@@ -3166,7 +3177,6 @@ const ProductsPage = () => {
     return columns;
   }, [
     allSelected,
-    canEditBranchPrices,
     canSelectProducts,
     editableCostHint,
     executeInlineProductMutation,
@@ -3181,10 +3191,8 @@ const ProductsPage = () => {
     hasProductImage,
     inlineEditingEnabled,
     inlineProductsContext,
-    inlineStorePriceMutation.isLoading,
     wholesalePriceCell,
     locale,
-    openBranchPrices,
     resolveBarcodeSortValue,
     resolveSalePriceForSort,
     resolveStoreSortValue,
@@ -3199,6 +3207,7 @@ const ProductsPage = () => {
     toggleSelect,
     toggleSelectAll,
     visibleProductColumnSet,
+    warehousePriceEditHint,
   ]);
 
   const handleExportImages = () => {
@@ -3705,9 +3714,21 @@ const ProductsPage = () => {
                     {t("newProduct")}
                   </Button>
                 </Link>
+                {canConfigureWarehousePrices ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="hidden lg:inline-flex"
+                    onClick={(event) => openWarehousePriceLinks(event.currentTarget)}
+                  >
+                    <StoresIcon className="h-4 w-4" aria-hidden />
+                    {t("warehousePrices.title")}
+                  </Button>
+                ) : null}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
+                      ref={productsActionsTriggerRef}
                       type="button"
                       variant="secondary"
                       className="shrink-0 max-md:h-11 max-md:w-11 max-md:p-0"
@@ -3718,6 +3739,15 @@ const ProductsPage = () => {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[240px]">
+                    {canConfigureWarehousePrices ? (
+                      <DropdownMenuItem
+                        className="lg:hidden"
+                        onSelect={() => openWarehousePriceLinks(productsActionsTriggerRef.current)}
+                      >
+                        <StoresIcon className="h-4 w-4" aria-hidden />
+                        {t("warehousePrices.title")}
+                      </DropdownMenuItem>
+                    ) : null}
                     {canUseBundles ? (
                       <DropdownMenuItem asChild>
                         <Link href={newBundleHref} onClick={persistProductsReturnState}>
@@ -4113,6 +4143,12 @@ const ProductsPage = () => {
         </FilterField>
       </ListToolbar>
 
+      {canReadWarehousePrices && warehousePriceStatus ? (
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
+          <StoresIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 break-words">{warehousePriceStatus}</span>
+        </div>
+      ) : null}
       <Card className="overflow-hidden max-md:border-0 max-md:bg-transparent">
         <CardHeader className="flex flex-col gap-3 border-b border-border bg-card max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:pb-2 max-md:pt-0 md:flex-row md:items-center md:justify-between">
           <div className="hidden md:block">
@@ -4675,6 +4711,7 @@ const ProductsPage = () => {
                                   role={role}
                                   locale={locale}
                                   columnLabel={t("salePrice")}
+                                  editHint={warehousePriceEditHint}
                                   tTable={t}
                                   tCommon={tCommon}
                                   enabled={inlineEditingEnabled && !product.hiddenInStore}
@@ -4820,6 +4857,7 @@ const ProductsPage = () => {
                           role={role}
                           locale={locale}
                           columnLabel={t("salePrice")}
+                          editHint={warehousePriceEditHint}
                           tTable={t}
                           tCommon={tCommon}
                           enabled={canInlineEdit}
@@ -6299,6 +6337,23 @@ const ProductsPage = () => {
             void productsBootstrapUtils.invalidate(undefined, undefined, liveQueryRefreshOptions);
             void productsListUtils.invalidate(undefined, undefined, liveQueryRefreshOptions);
           }}
+        />
+      ) : null}
+      {canConfigureWarehousePrices && selectedStore && warehousePriceStoreId === selectedStore.id ? (
+        <WarehousePriceLinksDialog
+          key={selectedStore.id}
+          store={selectedStore}
+          stores={stores}
+          onClose={() => setWarehousePriceStoreId(null)}
+          onSelectSource={(sourceId) => {
+            setWarehousePriceStoreId(null);
+            setStoreId(sourceId);
+          }}
+          onSaved={() => {
+            setWarehousePriceStoreId(null);
+            toast({ variant: "success", description: t("warehousePrices.saved") });
+          }}
+          returnFocusRef={warehousePriceFocusRef}
         />
       ) : null}
       <CatalogDiscountDialog

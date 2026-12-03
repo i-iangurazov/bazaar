@@ -68,6 +68,12 @@ import { resolveProductCatalogStoresForStore } from "@/server/services/productCa
 import { lockAssortment, publishAssortmentChange } from "@/server/services/assortmentPolicy";
 import { publishProductChange } from "@/server/services/productChangeEvents";
 import { readProductPriceVersion } from "@/server/services/productPriceVersion";
+import {
+  finishWarehousePriceEdit,
+  prepareWarehousePriceEdit,
+  publishWarehousePriceUpdates,
+  type WarehousePriceEditField,
+} from "@/server/services/warehousePriceSync";
 import { getLogger } from "@/server/logging";
 import { lockStockSnapshot, lockStoreStockReset } from "@/server/services/inventoryLock";
 import { applyStockMovement } from "@/server/services/inventory";
@@ -2358,6 +2364,19 @@ export type UpdateProductInput = ProductPriceTypeValues & {
   bundleComponents?: CreateProductInput["bundleComponents"];
 };
 
+type ProductStorePriceEdit = ProductPriceTypeValues & {
+  storePriceKgs?: number | null;
+  variantId?: string;
+};
+
+const warehousePriceEditField = (price: ProductStorePriceEdit): WarehousePriceEditField | null => {
+  const retail = price.storePriceKgs != null || price.retailPriceKgs !== undefined;
+  const wholesale = price.wholesalePriceKgs !== undefined;
+  return retail || wholesale
+    ? { variantKey: price.variantId ?? "BASE", retail: retail || undefined, wholesale: wholesale || undefined }
+    : null;
+};
+
 export const updateProduct = async (input: UpdateProductInput) => {
   const resolvedMedia = await resolveIncomingProductImages({
     organizationId: input.organizationId,
@@ -2375,10 +2394,21 @@ export const updateProduct = async (input: UpdateProductInput) => {
       : input.purchasePriceKgs !== undefined && input.purchasePriceKgs !== null
         ? input.purchasePriceKgs
         : undefined;
+  const hasStorePriceEdits = Boolean(input.storeId && (
+    warehousePriceEditField(input) || input.variants?.some(warehousePriceEditField)
+  ));
+  const guarded = input.expectedUpdatedAt || input.expectedStorePriceVersion || hasStorePriceEdits;
 
   return prisma
     .$transaction(
       async (tx) => {
+        const warehouseEdit = input.storeId && hasStorePriceEdits
+          ? await prepareWarehousePriceEdit(tx, {
+              organizationId: input.organizationId,
+              storeId: input.storeId,
+              productId: input.productId,
+            })
+          : null;
         await assertBaamReviewedVersion(tx, "Product", input.productId);
         if (input.expectedUpdatedAt) {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id"=${input.productId} AND "organizationId"=${input.organizationId} FOR UPDATE`;
@@ -2540,8 +2570,8 @@ export const updateProduct = async (input: UpdateProductInput) => {
           await syncProductImages(tx, input.organizationId, input.productId, normalizedImages);
         }
 
-        const additionalPrices: Array<ProductPriceTypeValues & { variantId?: string }> = [
-          { retailPriceKgs, wholesalePriceKgs: input.wholesalePriceKgs },
+        const additionalPrices: ProductStorePriceEdit[] = [
+          { storePriceKgs: input.storePriceKgs, retailPriceKgs, wholesalePriceKgs: input.wholesalePriceKgs },
         ];
         if (input.variants) {
           const incomingIds = new Set(
@@ -2617,6 +2647,7 @@ export const updateProduct = async (input: UpdateProductInput) => {
           );
               additionalPrices.push({
                 variantId: variant.id,
+                storePriceKgs: variant.storePriceKgs,
                 retailPriceKgs: variant.retailPriceKgs,
                 wholesalePriceKgs: variant.wholesalePriceKgs,
               });
@@ -2643,6 +2674,7 @@ export const updateProduct = async (input: UpdateProductInput) => {
           );
               additionalPrices.push({
                 variantId: createdVariant.id,
+                storePriceKgs: variant.storePriceKgs,
                 retailPriceKgs: variant.retailPriceKgs,
                 wholesalePriceKgs: variant.wholesalePriceKgs,
               });
@@ -2669,6 +2701,15 @@ export const updateProduct = async (input: UpdateProductInput) => {
           productId: input.productId,
           prices: additionalPrices,
         });
+        const updatedStoreIds = warehouseEdit
+          ? await finishWarehousePriceEdit(tx, warehouseEdit, {
+              actorId: input.actorId,
+              requestId: input.requestId,
+              fields: additionalPrices
+                .map(warehousePriceEditField)
+                .filter((field): field is WarehousePriceEditField => field !== null),
+            })
+          : [];
 
         if (!nextIsBundle) {
           await tx.productBundleComponent.deleteMany({
@@ -2716,15 +2757,15 @@ export const updateProduct = async (input: UpdateProductInput) => {
       requestId: input.requestId,
     });
 
-        return product;
+        return { product, updatedStoreIds };
       },
-      input.expectedUpdatedAt || input.expectedStorePriceVersion
+      guarded
         ? { isolationLevel: "Serializable", maxWait: 10_000, timeout: 30_000 }
         : undefined,
     )
     .catch((error) => {
       if (
-        (input.expectedUpdatedAt || input.expectedStorePriceVersion) &&
+        guarded &&
         error instanceof Prisma.PrismaClientKnownRequestError &&
         (error.code === "P2034" ||
           (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))))
@@ -2732,8 +2773,11 @@ export const updateProduct = async (input: UpdateProductInput) => {
         throw new AppError("productChangedElsewhere", "CONFLICT", 409);
       throw error;
     })
-    .then(async (product) => {
-      await publishProductChange(input.organizationId, product.id);
+    .then(async ({ product, updatedStoreIds }) => {
+      await Promise.all([
+        publishProductChange(input.organizationId, product.id),
+        publishWarehousePriceUpdates(input.organizationId, updatedStoreIds),
+      ]);
       return product;
     });
 };

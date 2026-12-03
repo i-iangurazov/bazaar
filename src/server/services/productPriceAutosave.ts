@@ -17,6 +17,11 @@ import { withIdempotency } from "./idempotency";
 import { writeAuditLog } from "./audit";
 import { toJson } from "./json";
 import { publishProductChange } from "./productChangeEvents";
+import {
+  finishWarehousePriceEdit,
+  prepareWarehousePriceEdit,
+  publishWarehousePriceUpdates,
+} from "./warehousePriceSync";
 import { eventBus } from "@/server/events/eventBus";
 import { getLogger } from "@/server/logging";
 type Tx = Prisma.TransactionClient;
@@ -75,11 +80,18 @@ async function run(input: Input, reconcile: boolean) {
   const c = normalized(input.change);
   for (let attempt = 0; ; attempt++) {
     try {
-      const receipt = await prisma.$transaction(
+      const committed = await prisma.$transaction(
         async (tx) => {
+          const where = {
+            organizationId: input.organizationId,
+            storeId: c.storeId,
+            productId: c.productId,
+          };
           await authorize(tx, input);
+          const warehouseEdit = reconcile ? null : await prepareWarehousePriceEdit(tx, where);
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`price-autosave:${input.organizationId}:${c.storeId}:${c.productId}`},0))`;
-          return (
+          let updatedStoreIds: string[] = [];
+          const receipt = (
             await withIdempotency<Receipt>(
               tx,
               {
@@ -134,11 +146,6 @@ async function run(input: Input, reconcile: boolean) {
                   productId: c.productId,
                   retailPriceKgs: base?.retailPriceKgs,
                 });
-                const where = {
-                  organizationId: input.organizationId,
-                  storeId: c.storeId,
-                  productId: c.productId,
-                };
                 const [standards, extras, product] = await Promise.all([
                   tx.storePrice.findMany({ where }),
                   tx.storePriceTypes.findMany({ where }),
@@ -188,6 +195,17 @@ async function run(input: Input, reconcile: boolean) {
                   prices: patches.map((p) => ({ ...p, variantId: p.variantId ?? undefined })),
                   audit: false,
                 });
+                if (warehouseEdit && patches.length) {
+                  updatedStoreIds = await finishWarehousePriceEdit(tx, warehouseEdit, {
+                    actorId: input.actorId,
+                    requestId: input.requestId,
+                    fields: patches.map((price) => ({
+                      variantKey: price.variantId ?? "BASE",
+                      retail: price.retailPriceKgs !== undefined || undefined,
+                      wholesale: price.wholesalePriceKgs !== undefined || undefined,
+                    })),
+                  });
+                }
                 if (patches.length)
                   await writeAuditLog(tx, {
                     organizationId: input.organizationId,
@@ -224,14 +242,17 @@ async function run(input: Input, reconcile: boolean) {
               },
             )
           ).result;
+          return { receipt, updatedStoreIds };
         },
         { isolationLevel: "Serializable", maxWait: 10_000, timeout: 30_000 },
       );
-      return receipt;
+      await publishWarehousePriceUpdates(input.organizationId, committed.updatedStoreIds);
+      return committed.receipt;
     } catch (error) {
       if (
         !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-        !["P2034", "P2002"].includes(error.code) ||
+        (!["P2034", "P2002"].includes(error.code) &&
+          !(error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code)))) ||
         attempt >= 2
       )
         throw error;

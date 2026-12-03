@@ -523,6 +523,7 @@ model Organization {
   whatsappCreditLots       WhatsAppCreditLot[]
   whatsappInvoices         WhatsAppInvoice[]
   priceBooks              PriceBook[]
+  warehousePriceLinks     WarehousePriceLink[]
   id                      String                         @id @default(cuid())
   name                    String
   retailWholesaleEnabled  Boolean                        @default(false)
@@ -1068,6 +1069,8 @@ model Store {
   whatsappConnections       WhatsAppConnection[]
   priceBookBinding          PriceBookStore?
   priceBookItems            PriceBookStoreItem[]
+  incomingWarehousePriceLinks WarehousePriceLink[] @relation("warehousePriceTarget")
+  outgoingWarehousePriceLinks WarehousePriceLink[] @relation("warehousePriceSource")
   catalogSourcesConfigured  Boolean              @default(false)
   catalogSubscriptions      StoreCatalog[]
   sourceCatalogs            ProductCatalog[]     @relation("catalogSource")
@@ -2085,6 +2088,7 @@ model Product {
   photoFeatures      ProductPhotoFeature[]
   priceBookEntries   PriceBookEntry[]
   priceBookItems     PriceBookStoreItem[]
+  warehousePriceOverrides WarehousePriceOverride[]
   catalogMemberships ProductCatalogProduct[]
   assortmentGrants   AssortmentGrant[]
   id                 String                  @id @default(cuid())
@@ -4498,6 +4502,36 @@ model PriceBookChange {
   createdAt      DateTime  @default(now())
 
   @@index([organizationId, bookId, createdAt])
+}
+
+// Explicit one-way pricing relationships. Inventory and assortment have their own rules.
+model WarehousePriceLink {
+  id             String   @id @default(cuid())
+  organizationId String
+  sourceStoreId  String
+  targetStoreId  String   @unique
+  createdAt      DateTime @default(now())
+
+  organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  sourceStore   Store                    @relation("warehousePriceSource", fields: [sourceStoreId, organizationId], references: [id, organizationId], onDelete: Cascade, onUpdate: Restrict)
+  targetStore   Store                    @relation("warehousePriceTarget", fields: [targetStoreId, organizationId], references: [id, organizationId], onDelete: Cascade, onUpdate: Restrict)
+  overrides     WarehousePriceOverride[]
+
+  @@index([organizationId, sourceStoreId])
+}
+
+model WarehousePriceOverride {
+  linkId     String
+  productId  String
+  variantKey String  @default("BASE")
+  retail     Boolean @default(false)
+  wholesale  Boolean @default(false)
+
+  link    WarehousePriceLink @relation(fields: [linkId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  product Product            @relation(fields: [productId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([linkId, productId, variantKey])
+  @@index([productId])
 }
 
 // Starter initial import is one resumable file, not one HTTP chunk.

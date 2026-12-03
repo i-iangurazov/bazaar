@@ -5,9 +5,15 @@ import {
   autosaveProductPrices,
   reconcileProductPriceAutosave,
 } from "@/server/services/productPriceAutosave";
+import {
+  configureWarehousePriceLinks,
+  configureWarehousePriceLinksInputSchema,
+  getWarehousePriceLinks,
+  warehousePriceLinksInputSchema,
+} from "@/server/services/warehousePriceLinkConfig";
 import { z } from "zod";
 
-import { managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
+import { adminOrOrgOwnerProcedure, managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
 import { toTRPCError } from "@/server/trpc/errors";
 import { bulkUpdateStorePrices, upsertStorePrice } from "@/server/services/storePrices";
 import { assertFeatureEnabled } from "@/server/services/planLimits";
@@ -34,6 +40,29 @@ const storePricesProcedure = managerProcedure.use(async ({ ctx, next }) => {
 });
 
 export const storePricesRouter = router({
+  warehousePriceLinks: storePricesProcedure
+    .input(warehousePriceLinksInputSchema)
+    .query(async ({ ctx, input }) => {
+      try {
+        return await getWarehousePriceLinks(ctx.user, input.storeId);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+  configureWarehousePriceLinks: adminOrOrgOwnerProcedure
+    .use(rateLimit({ windowMs: 10_000, max: 10, prefix: "warehouse-price-links" }))
+    .input(configureWarehousePriceLinksInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await configureWarehousePriceLinks({
+          organizationId: ctx.user.organizationId,
+          actorId: ctx.user.id,
+          requestId: ctx.requestId,
+        }, input);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
   previewBranchPrices: storePricesProcedure
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "branch-price-preview" }))
     .input(branchPricePreviewInputSchema)

@@ -1,4 +1,4 @@
-import { OperationRequestPrincipalType, type Prisma } from "@prisma/client";
+import { OperationRequestPrincipalType, Prisma } from "@prisma/client";
 import {
   saveProductPriceTypes,
   syncExistingRetailPrice,
@@ -12,6 +12,11 @@ import { toJson } from "@/server/services/json";
 import { assignProductToStore, productStoreAssignmentWhere } from "@/server/services/storeAccess";
 import { classifyDatabaseOperationFailure } from "@/server/services/databaseOperationFailure";
 import { runOperationRequest } from "@/server/services/operationRequests";
+import {
+  finishWarehousePriceEdit,
+  prepareWarehousePriceEdit,
+  publishWarehousePriceUpdates,
+} from "@/server/services/warehousePriceSync";
 
 const resolveVariantKey = (variantId?: string | null) => variantId ?? "BASE";
 
@@ -25,8 +30,19 @@ export const upsertStorePrice = async (input: {
   actorId: string;
   organizationId: string;
   requestId: string;
-}) =>
-  prisma.$transaction(async (tx) => {
+}) => {
+  const retail = input.priceKgs !== undefined || input.retailPriceKgs !== undefined;
+  const wholesale = input.wholesalePriceKgs !== undefined;
+  const changesPrice = retail || wholesale;
+  const variantKey = resolveVariantKey(input.variantId);
+  const write = async (tx: Prisma.TransactionClient) => {
+    const warehouseEdit = changesPrice
+      ? await prepareWarehousePriceEdit(tx, {
+          organizationId: input.organizationId,
+          storeId: input.storeId,
+          productId: input.productId,
+        })
+      : null;
     const store = await tx.store.findUnique({ where: { id: input.storeId } });
     if (!store || store.organizationId !== input.organizationId) {
       throw new AppError("storeNotFound", "NOT_FOUND", 404);
@@ -49,7 +65,6 @@ export const upsertStorePrice = async (input: {
       actorId: input.actorId,
     });
 
-    const variantKey = resolveVariantKey(input.variantId);
     const before = await tx.storePrice.findUnique({
       where: {
         organizationId_storeId_productId_variantKey: {
@@ -129,8 +144,34 @@ export const upsertStorePrice = async (input: {
       requestId: input.requestId,
     });
 
-    return price;
-  });
+    const updatedStoreIds = warehouseEdit
+      ? await finishWarehousePriceEdit(tx, warehouseEdit, {
+          actorId: input.actorId,
+          requestId: input.requestId,
+          fields: [{ variantKey, retail: retail || undefined, wholesale: wholesale || undefined }],
+        })
+      : [];
+    return { price, updatedStoreIds };
+  };
+
+  for (let attempt = 0; ; attempt++) {
+    const committed = await prisma.$transaction(
+      write,
+      changesPrice ? { isolationLevel: "Serializable", maxWait: 10_000, timeout: 30_000 } : undefined,
+    ).catch((error) => {
+      const concurrent = changesPrice &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        (error.code === "P2034" ||
+          (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))));
+      if (!concurrent) throw error;
+      if (attempt >= 2) throw new AppError("productChangedElsewhere", "CONFLICT", 409);
+      return null;
+    });
+    if (!committed) continue;
+    await publishWarehousePriceUpdates(input.organizationId, committed.updatedStoreIds);
+    return committed.price;
+  }
+};
 
 export const bulkUpdateStorePrices = async (input: {
   storeId: string;
