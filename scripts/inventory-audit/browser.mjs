@@ -69,6 +69,9 @@ async function openProducts(context) {
 const row = (page) => page.locator("tr").filter({ hasText: "Test Product" });
 const editor = (page) => row(page).getByRole("textbox", { name: /Редактирование поля: В наличии/ });
 const cell = (page) => row(page).locator('[data-inline-cell$=":onHand"]');
+// Touch-capable layouts place a separate edit button inside the cell. Target the
+// displayed quantity so the double-click cannot land on the button as widths change.
+const doubleClickQuantity = (stockCell) => stockCell.locator(":scope > span").dblclick();
 async function stock(context) {
   const data = await api(context, "inventory.list", {
     storeId: fixture.storeId,
@@ -79,7 +82,7 @@ async function stock(context) {
   ).snapshot;
 }
 async function edit(page, quantity) {
-  await cell(page).dblclick();
+  await doubleClickQuantity(cell(page));
   await editor(page).waitFor();
   await editor(page).fill(String(quantity));
 }
@@ -107,7 +110,7 @@ try {
   );
   const first = await openProducts(admin);
   const second = await openProducts(manager);
-  await cell(first).dblclick();
+  await doubleClickQuantity(cell(first));
   assert.equal(await editor(first).inputValue(), "12");
   assert.deepEqual(
     await editor(first).evaluate((input) => [
@@ -121,7 +124,12 @@ try {
   await editor(first).press("Escape");
   await settled(first);
   assert.equal((await stock(admin)).onHand, 12);
-  await record("Touch-capable Chrome: double-click, focus, select-all, Escape without write");
+  await cell(first).getByRole("button", { name: "Редактировать поле: В наличии", exact: true }).click();
+  assert.equal(await editor(first).inputValue(), "12");
+  await editor(first).press("Escape");
+  await settled(first);
+  assert.equal((await stock(admin)).onHand, 12);
+  await record("Touch-capable Chrome: double-click quantity, edit button, focus and Escape without write");
 
   let writes = 0;
   let slow = true;
@@ -297,7 +305,7 @@ try {
     .filter({ hasText: "Variant Audit" })
     .locator('[data-inline-cell$=":onHand"]');
   await aggregate.waitFor();
-  await aggregate.dblclick();
+  await doubleClickQuantity(aggregate);
   assert.equal(
     await first.getByRole("textbox", { name: /Редактирование поля: В наличии/ }).count(),
     0,
@@ -323,7 +331,7 @@ try {
   const blueRow = inventory.locator("tr").filter({ hasText: "Variant Audit • Blue" });
   const blueCell = blueRow.locator('[data-inline-cell$=":onHand"]');
   await blueCell.waitFor({ timeout: 60_000 });
-  await blueCell.dblclick();
+  await doubleClickQuantity(blueCell);
   const blueEditor = blueRow.getByRole("textbox", { name: /Редактирование поля: В наличии/ });
   await blueEditor.fill("-4");
   await blueEditor.press("Enter");
@@ -347,7 +355,7 @@ try {
   await detail.goto(`${base}/products/${fixture.variantProductId}?storeId=${fixture.storeId}`);
   const detailVariantCell = detail.locator(`[data-inline-cell*="${fixture.variantId}"]`).first();
   await detailVariantCell.waitFor({ timeout: 60_000 });
-  await detailVariantCell.dblclick();
+  await doubleClickQuantity(detailVariantCell);
   const detailEditor = detail.getByRole("textbox", { name: /Редактирование поля: В наличии/ });
   await detailEditor.fill("6");
   await detailEditor.press("Enter");
@@ -388,7 +396,7 @@ try {
       assert.equal(await denied.locator('[data-inline-cell$=":onHand"]').count(), 0);
     } else {
       const denied = await openProducts(limited);
-      await cell(denied).dblclick();
+      await doubleClickQuantity(cell(denied));
       assert.equal(await editor(denied).count(), 0);
     }
     const current = await stock(admin);
