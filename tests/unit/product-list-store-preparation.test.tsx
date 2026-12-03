@@ -16,6 +16,8 @@ const mock = vi.hoisted(() => ({
   sourceStoreId: "source-store" as string | null,
   inlineSaving: false,
   storePriceSaving: false,
+  storePricesEnabled: false,
+  configurePriceLinks: vi.fn(),
   preview: vi.fn(),
   apply: vi.fn(),
   reconcile: vi.fn(),
@@ -151,12 +153,18 @@ vi.mock("@/lib/trpc", () => {
       byIds: cache,
     },
     inventory: { invalidate: mock.invalidate, list: cache, searchProducts: cache },
+    storePrices: { warehousePriceLinks: cache },
   };
   return {
     trpc: {
       useUtils: () => utils,
       billing: {
-        features: { useQuery: () => query({ featureFlags: {}, access: { hasAccess: true } }) },
+        features: {
+          useQuery: () => query({
+            featureFlags: { storePrices: mock.storePricesEnabled },
+            access: { hasAccess: true },
+          }),
+        },
       },
       stores: {
         list: { useQuery: () => query(stores) },
@@ -201,6 +209,22 @@ vi.mock("@/lib/trpc", () => {
         reconcileStorePreparation: { useMutation: () => ({ mutateAsync: mock.reconcile }) },
       },
       storePrices: {
+        warehousePriceLinks: {
+          useQuery: () => query({
+            incomingSource: null,
+            receivesPrices: false,
+            outgoingTargetCount: 0,
+            outgoingTargetIds: [],
+            unavailableTargetIds: [],
+          }),
+        },
+        configureWarehousePriceLinks: {
+          useMutation: () => ({
+            mutateAsync: mock.configurePriceLinks,
+            isLoading: false,
+            reset: vi.fn(),
+          }),
+        },
         upsert: { useMutation: () => ({ ...idle(), isLoading: mock.storePriceSaving }) },
         bulkUpdate: { useMutation: idle },
         previewDiscount: { useMutation: idle },
@@ -294,6 +318,7 @@ async function openPreparation(
 }
 
 function expectNoWrites() {
+  expect(mock.configurePriceLinks).not.toHaveBeenCalled();
   expect(mock.apply).not.toHaveBeenCalled();
   expect(mock.reconcile).not.toHaveBeenCalled();
   expect(mock.otherWrite).not.toHaveBeenCalled();
@@ -308,8 +333,10 @@ beforeEach(() => {
   mock.sourceStoreId = "source-store";
   mock.inlineSaving = false;
   mock.storePriceSaving = false;
+  mock.storePricesEnabled = false;
   catalog.products = products;
   mock.invalidate.mockResolvedValue(undefined);
+  mock.configurePriceLinks.mockResolvedValue(undefined);
   mock.preview.mockImplementation(async (change) => ({
     token: "review-token",
     productSku: products.find((item) => item.id === change.productId)?.sku,
@@ -352,6 +379,28 @@ afterEach(() => {
 });
 
 describe("product list store preparation", () => {
+  it("links prices only after an administrator saves a selected store", async () => {
+    mock.storePricesEnabled = true;
+    const user = userEvent.setup();
+    mount();
+    const labels = en.products.warehousePrices;
+    await user.click(screen.getByRole("button", { name: labels.title }));
+    const dialog = await screen.findByRole("dialog", { name: labels.title });
+    const save = within(dialog).getByRole<HTMLButtonElement>("button", { name: labels.save });
+    expect(save.disabled).toBe(true);
+    await user.click(within(dialog).getByRole("checkbox", { name: "Target shop" }));
+    expectNoWrites();
+
+    await user.click(save);
+    expect(mock.configurePriceLinks).toHaveBeenCalledOnce();
+    expect(mock.configurePriceLinks).toHaveBeenCalledWith({
+      sourceStoreId: "source-store",
+      targetStoreIds: ["target-store"],
+      expectedTargetIds: [],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: labels.title })).toBeNull());
+  });
+
   it.each([false, true])(
     "starts a new stock editor on store changes, mobile=%s",
     async (mobile) => {
