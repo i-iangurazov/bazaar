@@ -134,18 +134,36 @@ export async function writeMissingAssortmentPrices(
   input: PriceScope & { actorId: string },
   plan: Awaited<ReturnType<typeof planMissingAssortmentPrices>>,
 ) {
-  const rows = plan.rows.filter((r) => r.reasons.retail === "copy" || r.reasons.wholesale === "copy");
+  const rows = plan.rows
+    .filter((row) => row.reasons.retail === "copy" || row.reasons.wholesale === "copy")
+    .map((row) => ({
+      productId: row.productId,
+      variantKey: row.variantKey,
+      retail: row.reasons.retail === "copy" ? row.after.retail : null,
+      wholesale: row.reasons.wholesale === "copy" ? row.after.wholesale : null,
+    }));
+  await writeAssortmentPrices(tx, input, rows, plan.retailWholesaleEnabled);
+}
+
+export type AssortmentPriceWrite = {
+  productId: string;
+  variantKey: string;
+  retail: Money;
+  wholesale: Money;
+};
+
+// Scope and price eligibility are established by the operation planning the writes.
+export async function writeAssortmentPrices(
+  tx: Tx,
+  input: Pick<PriceScope, "organizationId" | "toStoreId"> & { actorId: string },
+  rows: AssortmentPriceWrite[],
+  retailWholesaleEnabled: boolean,
+) {
   // Bounded, parameterized batches reuse the same price tables and inheritance
   // triggers as the regular editors. Never touch discounts, costs or stock.
   for (let at = 0; at < rows.length; at += 200) {
     const data = JSON.stringify(
-      rows.slice(at, at + 200).map((r) => ({
-        id: randomUUID(),
-        productId: r.productId,
-        variantKey: r.variantKey,
-        retail: r.reasons.retail === "copy" ? r.after.retail : null,
-        wholesale: r.reasons.wholesale === "copy" ? r.after.wholesale : null,
-      })),
+      rows.slice(at, at + 200).map((row) => ({ id: randomUUID(), ...row })),
     );
     await tx.$executeRaw`
       INSERT INTO "StorePrice" (id,"organizationId","storeId","productId","variantId","variantKey","priceKgs","updatedAt","updatedById")
@@ -154,7 +172,7 @@ export async function writeMissingAssortmentPrices(
       WHERE r.retail IS NOT NULL
       ON CONFLICT ("organizationId","storeId","productId","variantKey") DO UPDATE SET
       "priceKgs"=EXCLUDED."priceKgs","updatedAt"=EXCLUDED."updatedAt","updatedById"=EXCLUDED."updatedById"`;
-    if (plan.retailWholesaleEnabled)
+    if (retailWholesaleEnabled)
       await tx.$executeRaw`
       INSERT INTO "StorePriceTypes" (id,"organizationId","storeId","productId","variantId","variantKey","retailPriceKgs","wholesalePriceKgs","updatedAt","updatedById")
       SELECT r.id, ${input.organizationId}, ${input.toStoreId}, r."productId", NULLIF(r."variantKey",'BASE'), r."variantKey", r.retail::numeric, r.wholesale::numeric, CURRENT_TIMESTAMP, ${input.actorId}

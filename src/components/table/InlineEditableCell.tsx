@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -126,6 +127,7 @@ type InlineEditableCellProps<TRow, TValue, TContext> = {
   role: SessionRole;
   locale: string;
   columnLabel: string;
+  editHint?: string;
   tTable: (key: string) => string;
   tCommon: (key: string) => string;
   enabled: boolean;
@@ -149,6 +151,7 @@ export const InlineEditableCell = <
   role,
   locale,
   columnLabel,
+  editHint,
   tTable,
   tCommon,
   enabled,
@@ -163,6 +166,7 @@ export const InlineEditableCell = <
   const tInline = useTranslations("inlineEditing");
   const tErrors = useTranslations("errors");
   const isTouch = useTouchDevice();
+  const editHintId = useId();
 
   const cellId = `${definition.tableKey}:${String(context.storeId ?? "")}:${rowId}:${definition.columnKey}`;
   const sessionRef = useRef<EditSession | undefined>(tableState?.sessions.get(cellId));
@@ -500,9 +504,15 @@ export const InlineEditableCell = <
             }}
             className="h-8 min-w-[120px]"
             aria-label={tInline("editorAria", { field: columnLabel })}
+            aria-describedby={editHint ? editHintId : undefined}
           />
           {isSaving ? <Spinner className="h-3.5 w-3.5" aria-label={tInline("savingAria")} /> : null}
         </div>
+        {editHint ? (
+          <p id={editHintId} className="max-w-64 text-xs font-normal text-muted-foreground">
+            {editHint}
+          </p>
+        ) : null}
         {definition.columnKey === "onHand" && stockIdentity ? <StockIdentityNotice {...stockIdentity}/> : null}
       </div>
     );

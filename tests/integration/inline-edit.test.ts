@@ -84,6 +84,45 @@ describeDb("inline edit mutations", () => {
     ).resolves.toMatchObject({ basePriceKgs: null });
   });
 
+  it("writes the shared cost only when the inline patch explicitly changes it", async () => {
+    const { org, store, product, adminUser } = await seedBase();
+    const caller = createTestCaller({
+      id: adminUser.id,
+      email: adminUser.email,
+      role: adminUser.role,
+      organizationId: org.id,
+    });
+    const outlet = await prisma.store.create({
+      data: { organizationId: org.id, name: "Outlet", code: "OUTLET" },
+    });
+    await prisma.storeProduct.create({
+      data: { organizationId: org.id, storeId: outlet.id, productId: product.id },
+    });
+    const cost = await prisma.productCost.create({
+      data: {
+        organizationId: org.id,
+        productId: product.id,
+        avgCostKgs: 13,
+        costBasisQty: 6,
+        updatedAt: new Date("2024-01-01T00:00:00Z"),
+      },
+    });
+
+    await caller.products.inlineUpdate({ productId: product.id, patch: { basePriceKgs: 99 } });
+    await expect(prisma.productCost.findUniqueOrThrow({ where: { id: cost.id } })).resolves.toEqual(
+      cost,
+    );
+
+    await caller.products.inlineUpdate({ productId: product.id, patch: { avgCostKgs: 42.5 } });
+    const updated = await prisma.productCost.findUniqueOrThrow({ where: { id: cost.id } });
+    expect(updated.avgCostKgs.toNumber()).toBe(42.5);
+    expect(updated.costBasisQty).toBe(6);
+    for (const storeId of [store.id, outlet.id]) {
+      const list = await caller.products.list({ storeId });
+      expect(list.items.find((item) => item.id === product.id)?.avgCostKgs).toBe(42.5);
+    }
+  });
+
   it("updates inventory minStock and enforces RBAC and validation", async () => {
     const { org, store, product, managerUser, staffUser } = await seedBase();
     const managerCaller = createTestCaller({

@@ -1,4 +1,6 @@
 import { productPriceAutosaveSchema } from "@/lib/productPriceAutosave";
+import { branchPriceApplyInputSchema, branchPricePreviewInputSchema } from "@/lib/branchPrices";
+import { applyBranchPrices, previewBranchPrices } from "@/server/services/branchPrices";
 import {
   autosaveProductPrices,
   reconcileProductPriceAutosave,
@@ -32,6 +34,26 @@ const storePricesProcedure = managerProcedure.use(async ({ ctx, next }) => {
 });
 
 export const storePricesRouter = router({
+  previewBranchPrices: storePricesProcedure
+    .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "branch-price-preview" }))
+    .input(branchPricePreviewInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await previewBranchPrices({ organizationId: ctx.user.organizationId, actorId: ctx.user.id }, input);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+  applyBranchPrices: storePricesProcedure
+    .use(rateLimit({ windowMs: 10_000, max: 10, prefix: "branch-price-apply" }))
+    .input(branchPriceApplyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await applyBranchPrices({ organizationId: ctx.user.organizationId, actorId: ctx.user.id, requestId: ctx.requestId }, input);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
   autosave: storePricesProcedure
     .use(rateLimit({ windowMs: 10_000, max: 60, prefix: "product-price-autosave" }))
     .input(productPriceAutosaveSchema)

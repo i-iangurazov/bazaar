@@ -34,6 +34,7 @@ import { ProductDeletionDialog } from "@/components/products/product-deletion-di
 import { ProductStorePreparationDialog } from "@/components/products/product-store-preparation-dialog";
 import { useQuickProductDuplicate } from "@/components/products/use-quick-product-duplicate";
 import { CatalogDiscountDialog } from "@/components/products/catalog-discount-dialog";
+import { BranchPriceDialog } from "@/components/products/branch-price-dialog";
 import { SavedTableViews } from "@/components/saved-table-views";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ import { useSse } from "@/lib/useSse";
 import { DataTable } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { IconButton } from "@/components/ui/icon-button";
 import { Modal, ModalFooter } from "@/components/ui/modal";
 import { Spinner } from "@/components/ui/spinner";
 import { SelectionToolbar } from "@/components/selection-toolbar";
@@ -93,6 +95,7 @@ import {
   PrintIcon,
   RestoreIcon,
   SparklesIcon,
+  StoresIcon,
   TableViewIcon,
   TagIcon,
   ViewIcon,
@@ -118,6 +121,7 @@ import {
   resolveLabelPrintFlowAction,
 } from "@/lib/labelPrintFlow";
 import { trpc } from "@/lib/trpc";
+import { useNativePlatform } from "@/lib/native/useNativePlatform";
 import { translateError } from "@/lib/translateError";
 import { updateSelectedProductArchiveState } from "@/lib/productBulkActions";
 import { normalizeCurrencyCode } from "@/lib/currency";
@@ -347,6 +351,7 @@ const migrateProductsTableState = (
 const ProductsPage = () => {
   const t = useTranslations("products");
   const isMobile = useIsMobile();
+  const nativePlatform = useNativePlatform();
   const tInventory = useTranslations("inventory");
   const tCommon = useTranslations("common");
   const tWorkspace = useTranslations("workspace");
@@ -395,6 +400,11 @@ const ProductsPage = () => {
   );
   const [bulkCategoryValue, setBulkCategoryValue] = useState("");
   const [bulkStorePriceOpen, setBulkStorePriceOpen] = useState(false);
+  const [branchPriceSelection, setBranchPriceSelection] = useState<{
+    sourceStoreId: string;
+    products: Array<{ id: string; name: string }>;
+    getReturnFocus: () => HTMLElement | null;
+  } | null>(null);
   const [catalogDiscountMode, setCatalogDiscountMode] = useState<"APPLY" | "REMOVE" | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const pendingBulkConfirmationRef = useRef<(() => void) | null>(null);
@@ -445,14 +455,16 @@ const ProductsPage = () => {
   );
   const storePreparationFocusProductIdRef = useRef<string | null>(null);
   const storePreparationReturnFocusRef = useRef<HTMLElement | null>(null);
+  const getVisibleProductMoreTrigger = useCallback((productId: string) => {
+    const triggers = productMoreTriggersRef.current.get(productId);
+    return [...(triggers?.values() ?? [])].find(
+      (node) => node.isConnected && node.getClientRects().length > 0,
+    ) ?? null;
+  }, []);
   const refreshStorePreparationReturnFocus = useCallback(() => {
     const productId = storePreparationFocusProductIdRef.current;
-    const triggers = productId ? productMoreTriggersRef.current.get(productId) : undefined;
-    storePreparationReturnFocusRef.current =
-      [...(triggers?.values() ?? [])].find(
-        (node) => node.isConnected && node.getClientRects().length > 0,
-      ) ?? null;
-  }, []);
+    storePreparationReturnFocusRef.current = productId ? getVisibleProductMoreTrigger(productId) : null;
+  }, [getVisibleProductMoreTrigger]);
   const getProductMoreTriggerRef = useCallback(
     (productId: string, surface: ProductActionSurface) => {
       let registeredNode: HTMLButtonElement | null = null;
@@ -777,6 +789,22 @@ const ProductsPage = () => {
     () => stores.find((store) => store.id === storeId) ?? null,
     [storeId, stores],
   );
+  const canEditBranchPrices =
+    nativePlatform === "web" &&
+    canManagePrices &&
+    Boolean(billing.data?.access.hasAccess && features?.storePrices) &&
+    Boolean(selectedStore) &&
+    stores.length > 1 &&
+    listMatchesStore;
+  const openBranchPrices = useCallback(
+    (rows: Array<{ id: string; name: string }>, getReturnFocus: () => HTMLElement | null) => {
+      if (canEditBranchPrices && rows.length) {
+        setBranchPriceSelection({ sourceStoreId: storeId, products: rows, getReturnFocus });
+      }
+    },
+    [canEditBranchPrices, storeId],
+  );
+  const editableCostHint = nativePlatform === "web" ? t("branchPrices.costScope") : undefined;
   const persistProductsReturnState = useCallback(() => {
     if (typeof window === "undefined" || !productsReturnStateStorageKey) {
       return;
@@ -2614,6 +2642,21 @@ const ProductsPage = () => {
                 setDuplicateTarget({ id: product.id, name: product.name });
               },
             },
+            ...(canEditBranchPrices
+              ? [
+                  {
+                    key: "branch-prices",
+                    label: t("branchPrices.title"),
+                    icon: StoresIcon,
+                    disabled: inlineStorePriceMutation.isLoading,
+                    onSelect: () =>
+                      openBranchPrices(
+                        [{ id: product.id, name: product.name }],
+                        () => getVisibleProductMoreTrigger(product.id),
+                      ),
+                  },
+                ]
+              : []),
             {
               key: "prepare-in-stores",
               label: t("prepareInStores"),
@@ -2678,10 +2721,13 @@ const ProductsPage = () => {
       storeVisibilityMutation.isLoading,
       buildProductListLaunchedHref,
       canManageProducts,
+      canEditBranchPrices,
       role,
       confirm,
       enableBarcode,
+      getVisibleProductMoreTrigger,
       openPrintForProducts,
+      openBranchPrices,
       persistProductsReturnState,
       duplicateProduct,
       duplicatingProduct,
@@ -2936,8 +2982,25 @@ const ProductsPage = () => {
           t("salePrice"),
           ({ row }) => {
             const product = row.original;
+            const branchPriceTriggerId = `products-branch-price-${product.id}`;
             return (
               <div className="flex min-w-[8rem] flex-wrap items-center justify-end gap-2">
+                {canEditBranchPrices && !product.isDeleted && !product.hiddenInStore ? (
+                  <IconButton
+                    id={branchPriceTriggerId}
+                    variant="ghost"
+                    label={t("branchPrices.title")}
+                    icon={StoresIcon}
+                    className="h-8 w-8 shrink-0 text-muted-foreground"
+                    disabled={inlineStorePriceMutation.isLoading}
+                    onClick={() =>
+                      openBranchPrices(
+                        [{ id: product.id, name: product.name }],
+                        () => document.getElementById(branchPriceTriggerId),
+                      )
+                    }
+                  />
+                ) : null}
                 <InlineEditableCell
                   rowId={product.id}
                   row={product}
@@ -2999,6 +3062,7 @@ const ProductsPage = () => {
                 role={role}
                 locale={locale}
                 columnLabel={t("avgCost")}
+                editHint={editableCostHint}
                 tTable={t}
                 tCommon={tCommon}
                 enabled={inlineEditingEnabled && !product.hiddenInStore}
@@ -3102,7 +3166,9 @@ const ProductsPage = () => {
     return columns;
   }, [
     allSelected,
+    canEditBranchPrices,
     canSelectProducts,
+    editableCostHint,
     executeInlineProductMutation,
     getBarcodeSummary,
     getProductCategories,
@@ -3115,8 +3181,10 @@ const ProductsPage = () => {
     hasProductImage,
     inlineEditingEnabled,
     inlineProductsContext,
+    inlineStorePriceMutation.isLoading,
     wholesalePriceCell,
     locale,
+    openBranchPrices,
     resolveBarcodeSortValue,
     resolveSalePriceForSort,
     resolveStoreSortValue,
@@ -4205,6 +4273,25 @@ const ProductsPage = () => {
                       {t("bulkSetCategory")}
                     </Button>
                   ) : null}
+                  {canEditBranchPrices && selectedProducts.every((product) => !product.isDeleted && !product.hiddenInStore) ? (
+                    <Button
+                      id="products-branch-price-selection"
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="w-full sm:w-auto"
+                      disabled={inlineStorePriceMutation.isLoading}
+                      onClick={() =>
+                        openBranchPrices(
+                          selectedList.map((id) => ({ id, name: productById.get(id)?.name ?? "" })),
+                          () => document.getElementById("products-branch-price-selection"),
+                        )
+                      }
+                    >
+                      <StoresIcon className="h-4 w-4" aria-hidden />
+                      {t("branchPrices.title")}
+                    </Button>
+                  ) : null}
                   {canManagePrices ? (
                     <>
                       {canBulkPrices ? (
@@ -4626,6 +4713,7 @@ const ProductsPage = () => {
                                   role={role}
                                   locale={locale}
                                   columnLabel={t("avgCost")}
+                                  editHint={editableCostHint}
                                   tTable={t}
                                   tCommon={tCommon}
                                   enabled={inlineEditingEnabled && !product.hiddenInStore}
@@ -4778,6 +4866,7 @@ const ProductsPage = () => {
                             role={role}
                             locale={locale}
                             columnLabel={t("avgCost")}
+                            editHint={editableCostHint}
                             tTable={t}
                             tCommon={tCommon}
                             enabled={canInlineEdit}
@@ -6193,6 +6282,24 @@ const ProductsPage = () => {
             </form>
           </Form>
         </Modal>
+      ) : null}
+      {canEditBranchPrices && selectedStore && branchPriceSelection?.sourceStoreId === selectedStore.id ? (
+        <BranchPriceDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setBranchPriceSelection(null);
+          }}
+          sourceStoreId={selectedStore.id}
+          sourceStoreName={selectedStore.name}
+          products={branchPriceSelection.products}
+          stores={stores}
+          wholesaleEnabled={wholesalePricesEnabled}
+          getReturnFocus={branchPriceSelection.getReturnFocus}
+          onApplied={() => {
+            void productsBootstrapUtils.invalidate(undefined, undefined, liveQueryRefreshOptions);
+            void productsListUtils.invalidate(undefined, undefined, liveQueryRefreshOptions);
+          }}
+        />
       ) : null}
       <CatalogDiscountDialog
         open={catalogDiscountMode !== null}

@@ -178,17 +178,6 @@ export const inlineUpdateProductMutation = async ({
       throw new TRPCError({ code: "NOT_FOUND", message: "productNotFound" });
     }
 
-    const existingCost = await prisma.productCost.findUnique({
-      where: {
-        organizationId_productId_variantKey: {
-          organizationId,
-          productId: existing.id,
-          variantKey: "BASE",
-        },
-      },
-      select: { avgCostKgs: true },
-    });
-
     return await updateProduct({
       productId: existing.id,
       organizationId,
@@ -203,10 +192,7 @@ export const inlineUpdateProductMutation = async ({
         patch.basePriceKgs !== undefined
           ? patch.basePriceKgs
           : decimalToNumber(existing.basePriceKgs),
-      avgCostKgs:
-        patch.avgCostKgs !== undefined
-          ? patch.avgCostKgs
-          : decimalToNumber(existingCost?.avgCostKgs),
+      avgCostKgs: patch.avgCostKgs,
       description: existing.description,
       photoUrl: existing.photoUrl,
       supplierId: existing.supplierId,
