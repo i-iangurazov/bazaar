@@ -50,6 +50,26 @@ const optionalEmailSchema = z.string().trim().email().max(254).optional().nullab
 const optionalTrackingTextSchema = z.string().trim().max(512).optional().nullable();
 const optionalUnitPriceSchema = z.number().finite().min(0).max(9_999_999_999.99).optional();
 const orderPriceModeSchema = z.enum(["RETAIL", "WHOLESALE"]);
+const orderPaymentPartSchema = z.object({
+  method: z.enum(["CASH", "CARD", "TRANSFER", "OTHER"]),
+  amountKgs: z.number().positive(),
+});
+const orderPaymentScopeSchema = z.object({
+  customerOrderId: z.string(),
+  shiftId: z.string(),
+  idempotencyKey: z.string().min(8),
+});
+const recordOrderPaymentInputSchema = z.union([
+  orderPaymentScopeSchema.extend({
+    ...orderPaymentPartSchema.shape,
+    payments: z.never().optional(),
+  }),
+  orderPaymentScopeSchema.extend({
+    payments: z.array(orderPaymentPartSchema).length(2),
+    method: z.never().optional(),
+    amountKgs: z.never().optional(),
+  }),
+]);
 const createOrderInputSchema = z.object({
   storeId: z.string().min(1),
   idempotencyKey: z.string().min(8),
@@ -244,9 +264,16 @@ export const salesOrdersRouter = router({
   paymentInfo: salesOrdersProtectedProcedure.input(z.object({ customerOrderId: z.string() })).query(async ({ ctx, input }) => {
     try { return await getOrderPaymentInfo(ctx.user, input.customerOrderId); } catch (error) { throw toTRPCError(error); }
   }),
-  recordPayment: cashierProcedure.input(z.object({ customerOrderId: z.string(), shiftId: z.string(), amountKgs: z.number().positive(), method: z.enum(["CASH", "CARD", "TRANSFER", "OTHER"]), idempotencyKey: z.string().min(8) })).mutation(async ({ctx,input}) => {
-    try { await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "customerOrders" }); return await recordOrderPayment({ ...input, user: ctx.user, requestId: ctx.requestId }); } catch (error) { throw toTRPCError(error); }
-  }),
+  recordPayment: cashierProcedure
+    .input(recordOrderPaymentInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "customerOrders" });
+        return await recordOrderPayment({ ...input, user: ctx.user, requestId: ctx.requestId });
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
   correctionQuote: salesOrdersManagerProcedure
     .input(
       z.object({
