@@ -1,6 +1,6 @@
 import sharp from "sharp";
 
-import { parseProductMediaPath, PRODUCT_MEDIA_HOST } from "@/lib/productMedia";
+import { parseProductMediaPath } from "@/lib/productMedia";
 import { readProductMediaObject } from "@/server/services/productImageStorage";
 
 export const runtime = "nodejs";
@@ -10,8 +10,7 @@ type RouteContext = { params: Promise<{ path: string[] }> };
 const mediaError = (status: number) =>
   new Response(null, { status, headers: { "Cache-Control": "no-store" } });
 
-export const GET = async (request: Request, { params }: RouteContext) => {
-  if (request.headers.get("host")?.toLowerCase() !== PRODUCT_MEDIA_HOST) return mediaError(404);
+export const GET = async (_request: Request, { params }: RouteContext) => {
   const target = parseProductMediaPath(`/${(await params).path.join("/")}`);
   if (!target) return mediaError(404);
 

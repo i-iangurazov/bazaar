@@ -48,9 +48,8 @@ describe("product media CDN", () => {
     expect(rewrite.headers.get("set-cookie")).toBeNull();
     expect((await middleware(request("/login"))).status).toBe(404);
     expect((await middleware(request(originalPath, "PUT"))).status).toBe(404);
-    expect(
-      (await GET(request(thumbPath, "GET", "www.bazaar.kg"), routeParams(thumbPath))).status,
-    ).toBe(404);
+    const privatePath = "/exports/org-a/private.jpg";
+    expect((await GET(request(privatePath), routeParams(privatePath))).status).toBe(404);
     expect(readObject).not.toHaveBeenCalled();
   });
 
