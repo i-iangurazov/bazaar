@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type * as ProductImageStorage from "@/server/services/productImageStorage";
+
 const { readObject } = vi.hoisted(() => ({ readObject: vi.fn() }));
 vi.mock("@/server/services/productImageStorage", () => ({
   readProductMediaObject: readObject,
@@ -112,9 +114,9 @@ it("presigns the browser file type and length without a checksum for an empty bo
   vi.stubEnv("R2_BUCKET_NAME", "test-images");
   vi.stubEnv("R2_ACCESS_KEY_ID", "test-access-key");
   vi.stubEnv("R2_SECRET_ACCESS_KEY", "test-secret-key");
-  const { createProductImageDirectUploadTarget } = await vi.importActual<
-    typeof import("@/server/services/productImageStorage")
-  >("@/server/services/productImageStorage");
+  const { createProductImageDirectUploadTarget } = await vi.importActual<typeof ProductImageStorage>(
+    "@/server/services/productImageStorage",
+  );
   const target = await createProductImageDirectUploadTarget({
     organizationId: "test-org",
     contentType: "image/jpeg",
