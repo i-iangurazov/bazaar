@@ -18,6 +18,7 @@ import {
   marketingLocaleHeader,
 } from "./lib/marketingSeo";
 import { marketingSolutionPath, parseMarketingSolutionPath } from "./lib/marketingSolutions";
+import { parseProductMediaPath, PRODUCT_MEDIA_HOST } from "./lib/productMedia";
 import { hasLegacySiteSessionCookie, publicSiteRedirect } from "./lib/publicSiteRedirect";
 import {
   acquisitionCookieName,
@@ -207,6 +208,15 @@ const routeRequest = async (request: NextRequest) => {
 };
 
 export const middleware = async (request: NextRequest) => {
+  if (request.headers.get("host")?.toLowerCase() === PRODUCT_MEDIA_HOST) {
+    const { pathname } = request.nextUrl;
+    if (!["GET", "HEAD"].includes(request.method) || !parseProductMediaPath(pathname)) {
+      return new NextResponse(null, { status: 404, headers: { "cache-control": "no-store" } });
+    }
+    const destination = request.nextUrl.clone();
+    destination.pathname = `/api/product-media${pathname}`;
+    return NextResponse.rewrite(destination);
+  }
   const destination = publicSiteRedirect(request);
   if (!destination) return routeRequest(request);
 
@@ -226,5 +236,8 @@ export const middleware = async (request: NextRequest) => {
 };
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|.*\\..*).*)"],
+  matcher: [
+    "/((?!api|_next/static|_next/image|favicon.ico|.*\\..*).*)",
+    { source: "/:path*", has: [{ type: "host", value: "media.bazaar.kg" }] },
+  ],
 };

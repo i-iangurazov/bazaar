@@ -694,51 +694,48 @@ const readProductsByAdvancedSqlSort = async ({
   });
   const directionSql = sortDirection === "desc" ? Prisma.sql`DESC` : Prisma.sql`ASC`;
   const nullsSql = sortDirection === "desc" ? Prisma.sql`NULLS LAST` : Prisma.sql`NULLS FIRST`;
+  const orderExpression = sortKey === "image" ? Prisma.sql`p."imageRank"` : sortExpression;
   const searchQuery = input?.search?.trim() ?? "";
-  const relevanceOrderSql = searchQuery
-    ? (() => {
-        const score = buildProductSearchScoreSql(searchQuery);
-        return Prisma.sql`
-          ${score.rankSql} ASC,
-          ${score.missingTokensSql} ASC,
-          ${score.indexSql} ASC,
-          ${score.nameLengthSql} ASC,
-        `;
-      })()
+  const rankColumn = Prisma.sql`p."searchRank"`;
+  const score = searchQuery ? buildProductSearchScoreSql(searchQuery, undefined, rankColumn) : null;
+  const relevanceOrderSql = score
+    ? Prisma.sql`${rankColumn} ASC, ${score.missingTokensSql} ASC, ${score.indexSql} ASC, ${score.nameLengthSql} ASC,`
     : Prisma.empty;
   const stableOrderSql =
     sortKey === "updatedAt" && !searchQuery
       ? Prisma.sql`
-        ${sortExpression} ${directionSql},
+        ${orderExpression} ${directionSql},
         p."createdAt" ${directionSql},
         LOWER(p."name") ASC,
         LOWER(p."sku") ASC,
         p.id ASC
       `
       : Prisma.sql`
-        ${sortExpression} ${directionSql} ${nullsSql},
+        ${orderExpression} ${directionSql} ${nullsSql},
         LOWER(p."name") ${directionSql},
         LOWER(p."sku") ${directionSql},
         p.id ${directionSql}
       `;
 
-  const [countRows, idRows] = await Promise.all([
-    prisma.$queryRaw<Array<{ count: number | bigint }>>(
-      Prisma.sql`SELECT COUNT(*)::int AS count ${baseSql}`,
-    ),
-    prisma.$queryRaw<Array<{ id: string }>>(
-      Prisma.sql`
-        SELECT p.id
-        ${baseSql}
-        ORDER BY ${relevanceOrderSql} ${stableOrderSql}
-        LIMIT ${pageSize}
-        OFFSET ${(page - 1) * pageSize}
-      `,
-    ),
-  ]);
-  const productIds = idRows.map((row) => row.id);
+  // Share the filtered catalog and compute the relevance rank once per candidate.
+  // The scalar count still returns a total when the requested page is empty.
+  const [result] = await prisma.$queryRaw<Array<{ count: number; ids: string[] }>>(Prisma.sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT p.id, p."name", p."sku", p."unit", p."category", p."basePriceKgs", p."createdAt", p."updatedAt"
+        ${sortKey === "image" ? Prisma.sql`, ${sortExpression} AS "imageRank"` : Prisma.empty}
+        ${score ? Prisma.sql`, ${score.rankSql} AS "searchRank"` : Prisma.empty}
+      ${baseSql}
+    )
+    SELECT (SELECT COUNT(*)::int FROM candidates) AS count,
+      ARRAY(
+        SELECT p.id FROM candidates p ORDER BY ${relevanceOrderSql} ${stableOrderSql}
+        LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
+      ) AS ids
+  `);
+  const total = result?.count ?? 0;
+  const productIds = result?.ids ?? [];
   if (!productIds.length) {
-    return { total: Number(countRows[0]?.count ?? 0), products: [] };
+    return { total, products: [] };
   }
   const unorderedProducts = await prisma.product.findMany({
     where: { id: { in: productIds }, organizationId },
@@ -746,7 +743,7 @@ const readProductsByAdvancedSqlSort = async ({
   });
   const productMap = new Map(unorderedProducts.map((product) => [product.id, product]));
   return {
-    total: Number(countRows[0]?.count ?? 0),
+    total,
     products: productIds
       .map((productId) => productMap.get(productId))
       .filter((product): product is ProductListRecord => Boolean(product)),
@@ -1126,19 +1123,9 @@ export const listProducts = async ({
   const advancedSqlPaginated = !paginatedOrderBy && !imageSortDbPaginated;
   const visibleSnapshotStoreIds = input?.storeId ? [input.storeId] : accessibleStoreIds;
   const pricingTime = new Date();
-  const priceTypesEnabled = Boolean(
-    input?.storeId &&
-    (
-      await prisma.organization.findUnique({
-        where: { id: organizationId },
-        select: { retailWholesaleEnabled: true },
-      })
-    )?.retailWholesaleEnabled,
-  );
-
   const baseReadStartedAt = Date.now();
-  const [total, products] = advancedSqlPaginated
-    ? await readProductsByAdvancedSqlSort({
+  const pageRead = advancedSqlPaginated
+    ? readProductsByAdvancedSqlSort({
         prisma,
         organizationId,
         input,
@@ -1150,14 +1137,14 @@ export const listProducts = async ({
         pricingTime,
       }).then((result) => [result.total, result.products] as const)
     : imageSortDbPaginated
-      ? await readProductsByImageSort({
+      ? readProductsByImageSort({
           prisma,
           where,
           sortDirection,
           page,
           pageSize,
         }).then((result) => [result.total, result.products] as const)
-      : await Promise.all([
+      : Promise.all([
           prisma.product.count({ where }),
           prisma.product.findMany({
             where,
@@ -1167,6 +1154,15 @@ export const listProducts = async ({
             take: pageSize,
           }),
         ]);
+  const [[total, products], priceTypesEnabled] = await Promise.all([
+    pageRead,
+    input?.storeId
+      ? prisma.organization.findUnique({
+          where: { id: organizationId },
+          select: { retailWholesaleEnabled: true },
+        }).then((org) => Boolean(org?.retailWholesaleEnabled))
+      : false,
+  ]);
   if (logger) {
     logProfileSection({
       logger,
@@ -1185,7 +1181,7 @@ export const listProducts = async ({
 
   const productIds = products.map((product) => product.id);
   const enrichmentStartedAt = Date.now();
-  const [baseCosts, latestPurchaseLines, storePrices] = productIds.length
+  const [baseCosts, latestPurchaseLines, storePrices, extraPrices] = productIds.length
     ? await Promise.all([
         prisma.productCost.findMany({
           where: {
@@ -1246,8 +1242,19 @@ export const listProducts = async ({
                 discountEndsAt: Date | null;
               }>,
             ),
+        priceTypesEnabled && input?.storeId
+          ? prisma.storePriceTypes.findMany({
+              where: {
+                organizationId,
+                storeId: input.storeId,
+                productId: { in: productIds },
+                variantKey: "BASE",
+              },
+              select: { productId: true, retailPriceKgs: true, wholesalePriceKgs: true },
+            })
+          : [],
       ])
-    : [[], [], []];
+    : [[], [], [], []];
   if (logger) {
     logProfileSection({
       logger,
@@ -1269,17 +1276,6 @@ export const listProducts = async ({
   const purchasePriceByProductId = new Map(
     latestPurchaseLines.map((line) => [line.productId, Number(line.unitCost)]),
   );
-  const extraPrices =
-    priceTypesEnabled && input?.storeId && productIds.length
-      ? await prisma.storePriceTypes.findMany({
-          where: {
-            organizationId,
-            storeId: input.storeId,
-            productId: { in: productIds },
-            variantKey: "BASE",
-          },
-        })
-      : [];
   const standardByProduct = new Map(storePrices.map((row) => [row.productId, row]));
   const extrasByProduct = new Map(extraPrices.map((row) => [row.productId, row]));
   const storePriceByProductId = new Map(

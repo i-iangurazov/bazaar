@@ -6,7 +6,7 @@ export type ProductSearchField = "name" | "sku" | "barcode" | "packBarcode";
 const allFields: ProductSearchField[] = ["name", "sku", "barcode", "packBarcode"];
 
 // All expressions use the fixed Product alias p. Search values stay bound parameters.
-export function buildProductSearchScoreSql(query: string, fields = allFields) {
+export function buildProductSearchScoreSql(query: string, fields = allFields, rankReference?: Prisma.Sql) {
   const enabled = new Set(fields);
   const needle = normalizeProductSearchText(query);
   const barcodeNeedle = normalizeProductSearchText(normalizeScanValue(query) || query);
@@ -66,13 +66,14 @@ export function buildProductSearchScoreSql(query: string, fields = allFields) {
     FROM UNNEST(REGEXP_SPLIT_TO_ARRAY(${name}, '[^[:alnum:]]+')) WITH ORDINALITY AS name_token(value, ordinality)
     WHERE LEFT(name_token.value, CHAR_LENGTH(${needle})) = ${needle}
   ), 9007199254740991)`;
+  const scoreRank = rankReference ?? rankSql;
   return {
     rankSql,
-    missingTokensSql: Prisma.sql`CASE WHEN (${rankSql}) = 99 THEN 9007199254740991 ELSE (${missingTokensSql}) END`,
-    indexSql: Prisma.sql`CASE WHEN (${rankSql}) = 3 THEN ${tokenPrefixIndexSql}
-      WHEN (${rankSql}) = 4 THEN POSITION(${needle} IN ${name}) - 1
-      WHEN (${rankSql}) = 99 THEN 9007199254740991 ELSE 0 END`,
-    nameLengthSql: Prisma.sql`CASE WHEN (${rankSql}) = 99 THEN 9007199254740991 ELSE CHAR_LENGTH(${name}) END`,
+    missingTokensSql: Prisma.sql`CASE WHEN (${scoreRank}) = 99 THEN 9007199254740991 ELSE (${missingTokensSql}) END`,
+    indexSql: Prisma.sql`CASE WHEN (${scoreRank}) = 3 THEN ${tokenPrefixIndexSql}
+      WHEN (${scoreRank}) = 4 THEN POSITION(${needle} IN ${name}) - 1
+      WHEN (${scoreRank}) = 99 THEN 9007199254740991 ELSE 0 END`,
+    nameLengthSql: Prisma.sql`CASE WHEN (${scoreRank}) = 99 THEN 9007199254740991 ELSE CHAR_LENGTH(${name}) END`,
   };
 }
 

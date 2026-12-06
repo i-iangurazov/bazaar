@@ -21,6 +21,7 @@ import { commonListFields, useScopedListState } from "@/lib/useScopedListState";
 import { cn } from "@/lib/utils";
 import { ListViewOptions, ListToolbar, FilterField } from "@/components/list-toolbar";
 import { ProductListSearch } from "@/components/products/product-list-search";
+import { ProductListPhoto } from "@/components/products/product-list-photo";
 import { ProductPhotoSearchButton } from "@/components/products/product-photo-search";
 import { PageHeader } from "@/components/page-header";
 import { SubscriptionFeatureAvailability } from "@/components/billing/subscription-feature-lock";
@@ -2848,9 +2849,9 @@ const ProductsPage = () => {
             const product = row.original;
             const previewImageUrl = getProductPreviewUrl(product);
             return previewImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProductListPhoto
                 src={previewImageUrl}
+                preferredSrc={product.thumbnailUrl}
                 alt={product.name}
                 className="h-9 w-9 rounded-md border border-border object-cover"
               />
@@ -4635,9 +4636,9 @@ const ProductsPage = () => {
                         >
                           <div className="relative aspect-[4/3] bg-muted/45">
                             {previewImageUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
+                            <ProductListPhoto
                               src={previewImageUrl}
+                              preferredSrc={product.previewImageUrl}
                               alt={product.name}
                               className="h-full w-full object-cover"
                             />
@@ -4794,12 +4795,10 @@ const ProductsPage = () => {
                     <div className="flex min-w-0 items-start gap-2.5">
                       <div className="relative size-12 shrink-0 overflow-hidden rounded-md border border-border bg-muted/45">
                         {previewImageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
+                          <ProductListPhoto
                             src={previewImageUrl}
+                            preferredSrc={product.thumbnailUrl}
                             alt=""
-                            loading="lazy"
-                            decoding="async"
                             className="h-full w-full object-cover"
                           />
                         ) : (
@@ -5070,9 +5069,9 @@ const ProductsPage = () => {
                       />
                       <div className="flex h-12 w-12 shrink-0 items-center justify-center border border-border bg-muted/20">
                         {previewImageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
+                          <ProductListPhoto
                             src={previewImageUrl}
+                            preferredSrc={product.thumbnailUrl}
                             alt=""
                             className="h-full w-full object-cover"
                           />

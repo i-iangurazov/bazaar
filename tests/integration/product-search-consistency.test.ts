@@ -8,6 +8,17 @@ const describeDb = shouldRunDbTests ? describe : describe.skip;
 describeDb("product search consistency", () => {
   beforeEach(resetDatabase);
 
+  it("keeps the filtered store total on a page beyond the last result", async () => {
+    const f = await seedBase();
+    const caller = createTestCaller({ ...f.adminUser, organizationId: f.org.id, isOrgOwner: true });
+    const input = { storeId: f.store.id, search: f.product.sku, pageSize: 1 };
+    expect(await caller.products.list({ ...input, page: 1 })).toMatchObject({
+      total: 1,
+      items: [{ id: f.product.id }],
+    });
+    expect(await caller.products.list({ ...input, page: 2 })).toMatchObject({ total: 1, items: [] });
+  });
+
   it("ranks Щит before защитный in every product search, before applying result limits", async () => {
     const f = await seedBase();
     const products = await prisma.product.createManyAndReturn({

@@ -6,9 +6,10 @@ import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
+import { getProductMediaBaseUrl, isProductMediaObjectKey } from "@/lib/productMedia";
 import { assertExternalProviderCallAllowed, isProductionRuntime } from "@/server/config/runtime";
 import {
   deleteManagedBlob,
@@ -263,6 +264,8 @@ const getR2Client = (config: R2Config) => {
     region: "auto",
     endpoint: config.endpoint,
     forcePathStyle: true,
+    // Presigning has no file body. The optional SDK checksum would cover an empty file.
+    requestChecksumCalculation: "WHEN_REQUIRED",
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
@@ -400,6 +403,33 @@ const toManagedR2Url = (config: R2Config, objectKey: string) => {
     ? config.publicBaseUrl
     : `${config.publicBaseUrl}/`;
   return new URL(objectKey, base).toString();
+};
+
+export const readProductMediaObject = async (key: string) => {
+  if (
+    !getProductMediaBaseUrl() ||
+    !isProductMediaObjectKey(key) ||
+    resolveRequestedProvider() !== "r2"
+  ) return null;
+  const { config } = resolveR2Config();
+  if (!config) return null;
+  assertExternalProviderCallAllowed("r2");
+
+  try {
+    const result = await getR2Client(config).send(
+      new GetObjectCommand({ Bucket: config.bucketName, Key: key }),
+      { abortSignal: AbortSignal.timeout(8_000) },
+    );
+    const contentType = safeImageMimeType(result.ContentType);
+    if (!result.Body || !contentType || !result.ContentLength || result.ContentLength > maxImageBytes) {
+      if (result.Body) await result.Body.transformToWebStream().cancel();
+      return null;
+    }
+    return { body: result.Body, contentType, contentLength: result.ContentLength, etag: result.ETag };
+  } catch (error) {
+    if (error && typeof error === "object" && "name" in error && error.name === "NoSuchKey") return null;
+    throw error;
+  }
 };
 
 const getObjectKey = (organizationId: string, fileName: string, productId?: string | null) =>
@@ -1087,7 +1117,7 @@ export const createProductImageDirectUploadTarget = async (input: {
   if (!input.organizationId) {
     throw new Error("forbidden");
   }
-  if (!Number.isFinite(input.fileSize) || input.fileSize < 1) {
+  if (!Number.isSafeInteger(input.fileSize) || input.fileSize < 1) {
     throw new Error("imageInvalidType");
   }
   if (input.fileSize > maxImageBytes) {
@@ -1099,6 +1129,7 @@ export const createProductImageDirectUploadTarget = async (input: {
   if (storage.provider !== "r2" || !storage.config) {
     return null;
   }
+  assertExternalProviderCallAllowed("r2");
 
   const extension = detectImageExtension(contentType, input.sourceFileName ?? undefined);
   const fileName = `${randomUUID()}.${extension}`;
@@ -1108,13 +1139,14 @@ export const createProductImageDirectUploadTarget = async (input: {
     Bucket: storage.config.bucketName,
     Key: objectKey,
     ContentType: contentType,
-    CacheControl: "public, max-age=31536000, immutable",
+    ContentLength: input.fileSize,
   });
 
   return {
     method: "PUT" as const,
     uploadUrl: await getSignedUrl(client, command, {
       expiresIn: directImageUploadExpiresSeconds,
+      signableHeaders: new Set(["content-length", "content-type"]),
     }),
     url: toManagedR2Url(storage.config, objectKey),
     headers: {

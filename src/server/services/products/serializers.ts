@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
+import { resolveProductMediaUrls } from "@/lib/productMedia";
+
 const maxListImageUrlLength = 2_048;
 const maxDetailImageUrlLength = 8_192;
 
@@ -175,14 +177,18 @@ export const serializeProductListItem = ({
     return sum + snapshot.onHand;
   }, 0);
 
+  const images = product.images.flatMap((image) => {
+    const sanitized = sanitizeListImageUrl(image.url);
+    return sanitized ? [{ ...image, url: sanitized }] : [];
+  });
+  const photoUrl = sanitizeListImageUrl(product.photoUrl);
+
   return {
     ...product,
     variantCount: product._count?.variants ?? 0,
-    images: product.images.flatMap((image) => {
-      const sanitized = sanitizeListImageUrl(image.url);
-      return sanitized ? [{ ...image, url: sanitized }] : [];
-    }),
-    photoUrl: sanitizeListImageUrl(product.photoUrl),
+    images,
+    photoUrl,
+    ...resolveProductMediaUrls(images[0]?.url ?? photoUrl),
     basePriceKgs: basePrice,
     effectivePriceKgs: effectivePrice,
     purchasePriceKgs,

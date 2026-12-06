@@ -2256,7 +2256,6 @@ export const ProductForm = ({
         productId,
       });
     } catch (error) {
-      directImageUploadUnavailableRef.current = true;
       logImagePrepDebug(
         "direct-upload-target-error",
         {
@@ -2356,13 +2355,11 @@ export const ProductForm = ({
         },
         error,
       );
-      directImageUploadUnavailableRef.current = true;
       onProgress?.(null);
       return { attempted: false, url: null };
     }
 
     if (!uploadResponse.ok) {
-      directImageUploadUnavailableRef.current = true;
       logImagePrepDebug("direct-upload-put-failed", {
         status: uploadResponse.status,
         fileName: file.name,
