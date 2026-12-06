@@ -97,10 +97,18 @@ describeDb("email marketing send idempotency", () => {
       idempotencyKey: "saved-campaign-send-key",
     };
 
-    const [first, second] = await Promise.all([
+    const attempts = await Promise.allSettled([
       caller.emailMarketing.sendCampaign(request),
       caller.emailMarketing.sendCampaign(request),
     ]);
+    const [first, second] = await Promise.all(
+      attempts.map((attempt) => {
+        if (attempt.status === "fulfilled") return attempt.value;
+        // The duplicate can see the first request's committed lease before the campaign is queued.
+        expect(attempt.reason).toMatchObject({ code: "CONFLICT", message: "requestInProgress" });
+        return caller.emailMarketing.sendCampaign(request);
+      }),
+    );
     expect(new Set([first.campaign.id, second.campaign.id])).toEqual(new Set([campaign.id]));
     expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
