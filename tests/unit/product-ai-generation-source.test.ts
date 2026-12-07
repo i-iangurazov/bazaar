@@ -8,7 +8,7 @@ const readSource = (path: string) => readFileSync(join(rootDir, path), "utf8");
 
 describe("product AI generation source contract", () => {
   it("keeps Products page overwrite and missing-only modes explicit", () => {
-    const source = readSource("src/app/(app)/products/page.tsx");
+    const source = readSource("src/app/(app)/products/products-workspace.tsx");
 
     expect(source).toContain("confirmBulkGenerateDescriptions");
     expect(source).toContain("confirmBulkGenerateMissingDescriptions");

@@ -10,7 +10,7 @@ describe("index page source layout", () => {
   it.each([
     [
       "products",
-      "src/app/(app)/products/page.tsx",
+      "src/app/(app)/products/products-workspace.tsx",
       '<CardTitle className="tracking-tight">{t("title")}</CardTitle>',
     ],
     [
@@ -55,7 +55,7 @@ describe("index page source layout", () => {
   });
 
   it("sends selected export columns to the server instead of slicing CSV indexes locally", async () => {
-    const pageSource = await readSource("src/app/(app)/products/page.tsx");
+    const pageSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const schemaSource = await readSource("src/server/trpc/routers/products.schemas.ts");
     const serviceSource = await readSource("src/server/services/products/read.ts");
 
@@ -69,7 +69,7 @@ describe("index page source layout", () => {
   });
 
   it("exposes filtered AI description generation without requiring selected rows", async () => {
-    const pageSource = await readSource("src/app/(app)/products/page.tsx");
+    const pageSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const pageHeaderStart = pageSource.indexOf("<PageHeader");
     const tableCardStart = pageSource.indexOf(
       '<CardTitle className="tracking-tight">{t("title")}</CardTitle>',
@@ -105,7 +105,7 @@ describe("index page source layout", () => {
   });
 
   it("uses manager-or-admin product management gates on product create and edit screens", async () => {
-    const listSource = await readSource("src/app/(app)/products/page.tsx");
+    const listSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const createSource = await readSource("src/app/(app)/products/new/page.tsx");
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
 
@@ -143,14 +143,15 @@ describe("index page source layout", () => {
   });
 
   it("defaults products to latest changes first and delegates permanent deletion to its reviewed dialog", async () => {
-    const listSource = await readSource("src/app/(app)/products/page.tsx");
+    const listSource = await readSource("src/app/(app)/products/products-workspace.tsx");
+    const tableStateSource = await readSource("src/lib/products-table-state.ts");
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
     const readServiceSource = await readSource("src/server/services/products/read.ts");
 
-    expect(listSource).toContain("const productsDefaultSortVersion = 4;");
-    expect(listSource).toContain("migrateProductsTableState");
-    expect(listSource).toContain('key: "updatedAt"');
-    expect(listSource).toContain('direction: "desc"');
+    expect(tableStateSource).toContain("const productsDefaultSortVersion = 4;");
+    expect(tableStateSource).toContain("migrateProductsTableState");
+    expect(tableStateSource).toContain('key: "updatedAt"');
+    expect(tableStateSource).toContain('direction: "desc"');
     expect(listSource).toContain("const createdAtResult =");
     expect(listSource).not.toContain("trpc.products.deletePermanent.useMutation");
     expect(listSource).toContain("ProductDeletionDialog");
@@ -162,7 +163,7 @@ describe("index page source layout", () => {
   });
 
   it("wires store-scoped product behavior settings through product screens", async () => {
-    const listSource = await readSource("src/app/(app)/products/page.tsx");
+    const listSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const createSource = await readSource("src/app/(app)/products/new/page.tsx");
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
     const formSource = await readSource("src/components/product-form.tsx");
@@ -220,7 +221,7 @@ describe("index page source layout", () => {
   });
 
   it("separates quick and selective duplication and returns saved products to the list", async () => {
-    const listSource = await readSource("src/app/(app)/products/page.tsx");
+    const listSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
     const createSource = await readSource("src/app/(app)/products/new/page.tsx");
     const dialogSource = await readSource("src/components/products/product-duplicate-dialog.tsx");
@@ -261,7 +262,7 @@ describe("index page source layout", () => {
   });
 
   it("updates archive state immediately and reconciles all product readers", async () => {
-    const source = await readSource("src/app/(app)/products/page.tsx");
+    const source = await readSource("src/app/(app)/products/products-workspace.tsx");
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
 
     expect(source).toContain("const patchProductArchiveState = useCallback");

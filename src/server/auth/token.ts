@@ -1,4 +1,5 @@
 import { cookies, headers } from "next/headers";
+import { cache } from "react";
 import { ThemePreference } from "@prisma/client";
 import { decode, type JWT } from "next-auth/jwt";
 
@@ -115,9 +116,10 @@ export const getAuthTokenFromCookieHeader = async (cookieHeader?: string | null)
   return revalidateUserClaims(token);
 };
 
-export const getServerAuthToken = async () => {
-  const cookieStore = await cookies();
-  const headerStore = await headers();
+// Share claims within a single Server Component render. Route handlers still
+// revalidate on their own requests.
+export const getServerAuthToken = cache(async () => {
+  const [cookieStore, headerStore] = await Promise.all([cookies(), headers()]);
   const sessionToken =
     getSessionTokenFromCookieStore(cookieStore) ??
     getSessionTokenFromCookieHeader(headerStore.get("cookie"));
@@ -126,4 +128,4 @@ export const getServerAuthToken = async () => {
   }
   const token = await decodeSessionToken(sessionToken);
   return revalidateUserClaims(token);
-};
+});

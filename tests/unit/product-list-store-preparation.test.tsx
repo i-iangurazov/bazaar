@@ -241,7 +241,7 @@ vi.mock("@/lib/trpc", () => {
   };
 });
 
-import ProductsPage from "@/app/(app)/products/page";
+import ProductsPage from "@/app/(app)/products/products-workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const messages = { en, ru, kg };

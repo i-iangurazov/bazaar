@@ -31,7 +31,7 @@ describe("print flow source wiring", () => {
   });
 
   it("normal product quick print does not call the legacy products print modal", async () => {
-    const source = await readSource("src/app/(app)/products/page.tsx");
+    const source = await readSource("src/app/(app)/products/products-workspace.tsx");
     const quickPrintStart = source.indexOf("const openPrintForProducts");
     const quickPrintEnd = source.indexOf("const getProductActions", quickPrintStart);
     const quickPrintSource = source.slice(quickPrintStart, quickPrintEnd);
@@ -74,7 +74,7 @@ describe("print flow source wiring", () => {
   });
 
   it("products quick print can use an existing saved store profile when no store filter is selected", async () => {
-    const pageSource = await readSource("src/app/(app)/products/page.tsx");
+    const pageSource = await readSource("src/app/(app)/products/products-workspace.tsx");
     const serviceSource = await readSource("src/server/services/products/read.ts");
     const defaultStoreStart = pageSource.indexOf("const defaultPrintStoreId");
     const defaultStoreSource = pageSource.slice(defaultStoreStart, defaultStoreStart + 260);
@@ -84,7 +84,7 @@ describe("print flow source wiring", () => {
   });
 
   it("legacy products print modal is dev-only and not exposed by primary UI actions", async () => {
-    const source = await readSource("src/app/(app)/products/page.tsx");
+    const source = await readSource("src/app/(app)/products/products-workspace.tsx");
     const primaryBulkStart = source.lastIndexOf('data-tour="products-print-tags"');
     const primaryBulkSource = source.slice(primaryBulkStart, primaryBulkStart + 900);
 
