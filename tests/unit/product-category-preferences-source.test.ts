@@ -31,7 +31,7 @@ describe("store category preferences source", () => {
   });
 
   it("reports category delete blockers without counting archived products as active usage", async () => {
-    const page = await readSource("src/app/(app)/products/page.tsx");
+    const page = await readSource("src/app/(app)/products/products-workspace.tsx");
     const service = await readSource("src/server/services/productCategories.ts");
 
     expect(service).toContain("categoryInUseDetails:");
@@ -45,7 +45,7 @@ describe("store category preferences source", () => {
   });
 
   it("creates newly managed categories inside the selected store scope", async () => {
-    const page = await readSource("src/app/(app)/products/page.tsx");
+    const page = await readSource("src/app/(app)/products/products-workspace.tsx");
     const service = await readSource("src/server/services/productCategories.ts");
 
     expect(page).toContain("createCategoryMutation.mutate({ name: trimmed, storeId:");

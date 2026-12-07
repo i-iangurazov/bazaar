@@ -1,6 +1,6 @@
 import { getProductsBootstrap } from "@/server/services/products/read";
 import { productBootstrapInputSchema } from "@/server/trpc/routers/products.schemas";
-import { protectedProcedure } from "@/server/trpc/trpc";
+import { protectedProcedure, router } from "@/server/trpc/trpc";
 
 export const productsBootstrapProcedure = protectedProcedure
   .input(productBootstrapInputSchema)
@@ -13,3 +13,7 @@ export const productsBootstrapProcedure = protectedProcedure
       input,
     }),
   );
+
+export const productsBootstrapRouter = router({
+  products: router({ bootstrap: productsBootstrapProcedure }),
+});

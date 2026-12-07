@@ -8,7 +8,7 @@ const readSource = (relativePath: string) =>
 
 describe("mobile products source", () => {
   it("shares product filters while retaining mobile product cards and same-tab actions", async () => {
-    const source = await readSource("src/app/(app)/products/page.tsx");
+    const source = await readSource("src/app/(app)/products/products-workspace.tsx");
 
     expect(source).toContain("<ListToolbar");
     expect(source).toContain('id="products-category"');
@@ -47,7 +47,7 @@ describe("mobile products source", () => {
   });
 
   it("offers the same image and stock readiness filters on desktop", async () => {
-    const source = await readSource("src/app/(app)/products/page.tsx");
+    const source = await readSource("src/app/(app)/products/products-workspace.tsx");
     const toolbarStart = source.indexOf("<ListToolbar");
     const toolbar = source.slice(toolbarStart, source.indexOf("</ListToolbar>", toolbarStart));
     expect(toolbarStart).toBeGreaterThan(-1);
