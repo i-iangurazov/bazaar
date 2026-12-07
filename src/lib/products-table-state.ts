@@ -3,6 +3,7 @@ import { z } from "zod";
 import { commonListFields, readListUrl, type ListUrlField } from "./list-url-state";
 
 export const productsTableStoragePrefix = "products-table-state";
+export const productsSavedViewsStoragePrefix = "products-saved-views";
 export const productsListPreferencesCookie = "bazaar-products-list-preferences";
 
 export const productListFields: readonly ListUrlField[] = [

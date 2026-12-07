@@ -2,7 +2,14 @@ import { encode } from "next-auth/jwt";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/server/db/prisma";
-import { productsListPreferencesCookie, serializeProductsListPreferences } from "@/lib/products-table-state";
+import { productsMobileEntryCookie, productsMobileEntryParam } from "@/lib/products-mobile-entry";
+import {
+  defaultProductsTableState,
+  productsListPreferencesCookie,
+  productsTableStoragePrefix,
+  serializeProductsListPreferences,
+} from "@/lib/products-table-state";
+import { buildScopedStorageKey } from "@/lib/scoped-storage-key";
 import type { InitialProducts } from "@/app/(app)/products/products-workspace";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
@@ -83,5 +90,44 @@ describeDb("server-rendered initial products", () => {
     const otherScope = await initial({ storeId });
     expect(otherScope?.input).toMatchObject({ storeId, sortKey: "updatedAt", sortDirection: "desc", pageSize: 25 });
     expect(otherScope?.serverSearch).toBeUndefined();
+  });
+
+  it("reads the restored mobile catalog once for the matching request and leaves an unprepared link to the client", async () => {
+    const f = await seedBase({ plan: "ENTERPRISE" });
+    const token = await encode({
+      secret: process.env.NEXTAUTH_SECRET!,
+      token: { sub: f.adminUser.id, sessionVersion: f.adminUser.sessionVersion },
+    });
+    request.cookies.set("next-auth.session-token", token);
+    const requestKey = "96b98a6c-7a54-4cf4-a216-2e179adc501c";
+    const storeId = f.store.id;
+    const params = { [productsMobileEntryParam]: requestKey };
+    const preferences = JSON.stringify({
+      ...defaultProductsTableState,
+      storeId,
+      search: f.product.sku,
+      sort: { key: "onHandQty", direction: "asc" },
+      pageSize: 50,
+    });
+    const scopeKey = buildScopedStorageKey({
+      prefix: productsTableStoragePrefix,
+      userId: f.adminUser.id,
+      organizationId: f.org.id,
+    });
+
+    expect(await initial(params)).toBeUndefined();
+    expect(await initial({ [productsMobileEntryParam]: "1" })).toBeUndefined();
+    request.cookies.set(productsMobileEntryCookie, JSON.stringify([requestKey, scopeKey, preferences]));
+    const restored = await initial(params);
+    expect(restored?.input).toMatchObject({ storeId, search: f.product.sku, sortKey: "onHandQty", pageSize: 50 });
+    expect(restored?.data.list.items.map((item) => item.id)).toEqual([f.product.id]);
+    const normalized = new URLSearchParams(restored?.serverSearch);
+    expect(normalized.get("storeId")).toBe(storeId);
+    expect(normalized.has(productsMobileEntryParam)).toBe(false);
+    expect(await initial({ [productsMobileEntryParam]: "95b98a6c-7a54-4cf4-a216-2e179adc501c" })).toBeUndefined();
+    expect((await initial({ ...params, storeId, q: "explicit-search" }))?.input.search).toBe("explicit-search");
+
+    request.cookies.set(productsMobileEntryCookie, JSON.stringify([requestKey, "other-scope", preferences]));
+    expect(await initial(params)).toBeUndefined();
   });
 });

@@ -11,6 +11,7 @@ import {
   productsTableStateFromUrl,
 } from "@/lib/products-table-state";
 import { canAccessAppRoute } from "@/lib/roleAccess";
+import { productsMobileEntryCookie, productsMobileEntryParam, readProductsMobileEntry } from "@/lib/products-mobile-entry";
 import { appReviewDestination } from "@/server/auth/appReviewRouting";
 import { getServerAuthToken } from "@/server/auth/token";
 import { prisma } from "@/server/db/prisma";
@@ -51,13 +52,23 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
   const logger = getLogger(requestId);
   const startedAt = Date.now();
   const listParams = productsListUrlParams(searchParams);
+  const mobileEntry = listParams.has(productsMobileEntryParam) && !hasListUrl(listParams, productListFields);
+  const restored = mobileEntry ? readProductsMobileEntry(
+    cookieStore.get(productsMobileEntryCookie)?.value,
+    listParams.get(productsMobileEntryParam),
+    scope,
+  ) : undefined;
+  // With no transferred state, the browser must restore its own filters before
+  // reading the list. A guessed server read would only duplicate that request.
+  if (mobileEntry && !restored) return undefined;
+  listParams.delete(productsMobileEntryParam);
   const preferences = parseProductsListPreferences(cookieStore.get(productsListPreferencesCookie)?.value, scope);
-  const tableState = productsTableStateFromUrl(listParams, preferences);
+  const tableState = restored ?? productsTableStateFromUrl(listParams, preferences);
   const input = getProductsBootstrapInput(tableState, role === Role.ADMIN || role === Role.MANAGER);
   const completeListUrl =
     listParams.get("list") === "1" && listParams.has("storeId") &&
     productListFields.every((field) => !field.preference || listParams.has(field.param));
-  const serverSearch = completeListUrl || (preferences && hasListUrl(listParams, productListFields))
+  const serverSearch = restored || completeListUrl || (preferences && hasListUrl(listParams, productListFields))
     ? writeListUrl(listParams, tableState, productListFields).toString()
     : undefined;
   try {
@@ -66,8 +77,8 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
     }).products.bootstrap(input);
     logProfileSection({
       logger, scope: "products.bootstrap", section: "initialPageRead", startedAt,
-      details: { items: data.list.items.length, authWaitMs },
-      slowThresholdMs: authWaitMs >= 150 ? 0 : 150,
+      details: { items: data.list.items.length, authWaitMs, ...(restored ? { mobileEntry: true } : {}) },
+      slowThresholdMs: restored || authWaitMs >= 150 ? 0 : 150,
     });
     return { scope, input, data, fetchedAt: Date.now(), serverSearch };
   } catch (error) {

@@ -26,6 +26,7 @@ export function useScopedListState<T>(options: {
   parse: (raw: string) => T | null;
   fields: readonly ListUrlField[];
   serverSearch?: string;
+  transientParam?: string;
 }) {
   const stored = useScopedLocalStorageState(options);
   const { isReady, setValue: setStoredValue } = stored;
@@ -65,6 +66,8 @@ export function useScopedListState<T>(options: {
     const previousScope = scope.current;
     scope.current = options.storageKey;
     const params = new URLSearchParams(window.location.search);
+    const originalSearch = params.toString();
+    if (config.transientParam) params.delete(config.transientParam);
     if (previousScope !== null && previousScope !== options.storageKey) {
       params.delete("list");
       for (const field of config.fields) {
@@ -73,7 +76,7 @@ export function useScopedListState<T>(options: {
       }
     }
     const next = writeListUrl(params, config.value, config.fields);
-    if (next.toString() !== params.toString() || previousScope !== options.storageKey)
+    if (next.toString() !== originalSearch || previousScope !== options.storageKey)
       replace(next);
     if (serialized !== storedSerialized) setStoredValue(config.value);
   }, [

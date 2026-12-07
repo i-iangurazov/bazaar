@@ -3,7 +3,7 @@
 import { appRoutes } from "@/lib/appRoutes";
 import { getMobilePageTitle } from "@/lib/mobile-page-title";
 
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useTranslations } from "next-intl";
@@ -103,6 +103,7 @@ import {
 import { trpc } from "@/lib/trpc";
 import { writeListUrl } from "@/lib/list-url-state";
 import { getNativePlatform } from "@/lib/native/platform";
+import { productsMobileEntryHref } from "@/lib/products-mobile-entry";
 import { parseProductsTableState, productListFields, productsTableStoragePrefix } from "@/lib/products-table-state";
 import { buildScopedStorageKey } from "@/lib/useScopedLocalStorageState";
 import type { GuidanceRole } from "@/lib/guidance";
@@ -190,7 +191,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
     organizationId: user.organizationId,
   });
   const [productsLink, setProductsLink] = useState<{ key: string; href: string }>();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!productsStorageKey || getNativePlatform() !== "web") return;
     try {
       const stored = window.localStorage.getItem(productsStorageKey);
@@ -205,7 +206,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
   }, [normalizedPath, productsStorageKey]);
   const mobileProductsHref = productsLink && productsLink.key === productsStorageKey
     ? productsLink.href
-    : appRoutes.products;
+    : productsStorageKey ? productsMobileEntryHref : appRoutes.products;
   const mobileRouteHasOwnInput =
     normalizedPath === "/products" || normalizedPath === "/sales/orders" || normalizedPath === "/baam";
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -923,6 +924,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
       key,
       label,
       href: key === "products" ? mobileProductsHref : item.href,
+      productsEntryKey: key === "products" ? productsStorageKey ?? undefined : undefined,
       icon: item.icon,
       active: activePath
         ? normalizedPath === activePath || normalizedPath.startsWith(`${activePath}/`)
@@ -940,6 +942,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
     return item.href ? [{
       ...entry,
       href: item.key === "products" ? mobileProductsHref : item.href,
+      productsEntryKey: item.key === "products" ? productsStorageKey ?? undefined : undefined,
       active: isItemActive(item),
     }] : [];
   };

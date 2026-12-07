@@ -19,6 +19,7 @@ import {
 } from "@prisma/client";
 
 import { useScopedListState } from "@/lib/useScopedListState";
+import { productsMobileEntryParam } from "@/lib/products-mobile-entry";
 import {
   defaultProductsTableState,
   getProductsBootstrapInput,
@@ -27,6 +28,7 @@ import {
   productListFields,
   productSortKeySchema,
   productsListPreferencesCookie,
+  productsSavedViewsStoragePrefix,
   productsTableStoragePrefix,
   serializeProductsListPreferences,
   type productReadinessFilterSchema,
@@ -467,6 +469,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     defaultValue: defaultProductsTableState,
     parse: parseProductsTableState,
     serverSearch,
+    transientParam: productsMobileEntryParam,
   });
   const defaultProductsSavedViewsState = useMemo(
     () => ({ views: [], defaultViewId: null, activeViewId: null }),
@@ -475,7 +478,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const productsSavedViewsStorageKey = useMemo(
     () =>
       buildScopedStorageKey({
-        prefix: "products-saved-views",
+        prefix: productsSavedViewsStoragePrefix,
         organizationId: session?.user?.organizationId,
         userId: session?.user?.id,
       }),

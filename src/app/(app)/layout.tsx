@@ -8,6 +8,8 @@ import { prisma } from "@/server/db/prisma";
 import { SubscriptionFeatureBoundary } from "@/components/billing/subscription-feature-boundary";
 import { SubscriptionAccessBanner } from "@/components/billing/subscription-access-banner";
 import { RouteMessages } from "@/components/intl/route-messages";
+import { canAccessAppRoute } from "@/lib/roleAccess";
+import { productsMobileEntryScript } from "@/lib/products-mobile-entry-script";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
@@ -19,7 +21,8 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
 
   const cookieStore = await cookies();
   const impersonationId = cookieStore.get("impersonation_session")?.value ?? "";
-  const reviewDestination = appReviewDestination(token, await headers(), Boolean(impersonationId));
+  const requestHeaders = await headers();
+  const reviewDestination = appReviewDestination(token, requestHeaders, Boolean(impersonationId));
   if (reviewDestination) {
     redirect(reviewDestination);
   }
@@ -67,11 +70,19 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
     }
   }
 
+  const enableEarlyProductsEntry = Boolean(
+    token.sub && token.organizationId && !impersonationId &&
+    !/\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "") &&
+    canAccessAppRoute("/products", {
+      role, isOrgOwner, isPlatformOwner: Boolean(token.isPlatformOwner),
+    }),
+  );
   return (
     <RouteMessages>
+      {enableEarlyProductsEntry ? <script dangerouslySetInnerHTML={{ __html: productsMobileEntryScript }} /> : null}
       <AppShell
         user={{
-          id: impersonationId ? undefined : token.sub,
+          id: enableEarlyProductsEntry ? token.sub : undefined,
           name: displayName,
           email: displayEmail,
           role,

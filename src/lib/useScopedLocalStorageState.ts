@@ -9,20 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 
-export const buildScopedStorageKey = ({
-  prefix,
-  organizationId,
-  userId,
-}: {
-  prefix: string;
-  organizationId?: string | null;
-  userId?: string | null;
-}) => {
-  if (!organizationId || !userId) {
-    return null;
-  }
-  return `${prefix}:${organizationId}:${userId}`;
-};
+export { buildScopedStorageKey } from "./scoped-storage-key";
 
 export const useScopedLocalStorageState = <T>({
   storageKey,

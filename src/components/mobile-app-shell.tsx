@@ -19,6 +19,7 @@ export type MobileShellNavItem = {
   icon: ComponentType<{ className?: string }>;
   active?: boolean;
   description?: string;
+  productsEntryKey?: string;
 };
 
 export type MobileShellNavSection = Pick<MobileShellNavItem, "key" | "label" | "icon" | "active"> & {
@@ -254,6 +255,7 @@ export const MobileBottomNav = ({
 const MobileBottomNavLink = ({ item }: { item: MobileShellNavItem }) => (
   <Link
     href={item.href}
+    data-products-entry-key={item.productsEntryKey}
     prefetch={false}
     className={cn(
       "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-[var(--radius)] px-1 py-1 text-[11px] font-semibold no-underline transition hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-card",
@@ -280,6 +282,7 @@ const MobileMoreLink = ({
 }) => (
   <Link
     href={item.href}
+    data-products-entry-key={item.productsEntryKey}
     prefetch={false}
     onClick={onNavigate}
     aria-current={item.active ? "page" : undefined}
