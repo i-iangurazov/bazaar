@@ -16,6 +16,8 @@ export const solutionPresentation: Record<
     guides: [
       { category: "products", slug: "add-product" },
       { category: "products", slug: "import-products" },
+      { category: "inventory", slug: "receiving" },
+      { category: "pos", slug: "make-sale" },
     ],
     features: ["initialImport", "priceTags", "stockCounts", "analytics"],
   },

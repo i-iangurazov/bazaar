@@ -75,10 +75,15 @@ describe("public solution pages", () => {
       expect(root.querySelectorAll("h1")).toHaveLength(1);
       expect(root.querySelector("h1")?.textContent).toBe(copy.pages[id ?? "retail"].title);
       expect(root.querySelector('a[href="/signup"]')).not.toBeNull();
-      expect(root.querySelector('a[href="/' + locale + '#pricing"]')).not.toBeNull();
+      const pricingPath = locale === "ru" ? "/#pricing" : `/${locale}#pricing`;
+      expect(root.querySelector(`a[href="${pricingPath}"]`)).not.toBeNull();
       // Public copy is present in initial HTML, not loaded after a tab click.
       for (const section of copy.pages[id ?? "retail"].sections)
         expect(root.textContent).toContain(section.body);
+      for (const step of copy.pages[id ?? "retail"].workflow)
+        expect(root.textContent).toContain(step.body);
+      for (const { category, slug } of solutionPresentation[id ?? "retail"].guides)
+        expect(root.querySelector(`a[href="/help/${category}/${slug}"]`)).not.toBeNull();
       expect(root.querySelectorAll("details")).toHaveLength(3);
       const graph = JSON.parse(
         root.querySelector('script[type="application/ld+json"]')!.textContent!,
@@ -101,8 +106,12 @@ describe("public solution pages", () => {
       ).toBe(true);
       for (const plan of getPlanCatalogEntries()) {
         const card = root.querySelector(`[data-plan="${plan.code}"]`)!;
+        const format = new Intl.NumberFormat(locale === "kg" ? "ky-KG" : locale);
+        expect(card.querySelector("p")?.textContent).toBe(
+          `${format.format(plan.monthlyPriceKgs)} ${messages[locale].billing.publicPricing.monthlySuffix}`,
+        );
         expect(card.textContent).toContain(
-          new Intl.NumberFormat(locale === "kg" ? "ky-KG" : locale).format(plan.limits.maxProducts),
+          format.format(plan.limits.maxProducts),
         );
         expect(card.querySelector('a[href="/signup"]')).not.toBeNull();
       }

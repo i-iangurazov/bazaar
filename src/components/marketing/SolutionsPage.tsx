@@ -210,7 +210,7 @@ export const SolutionsPage = async ({ locale, id }: { locale: Locale; id?: Solut
               <article key={plan.code} data-plan={plan.code}>
                 <h3>{planName(plan)}</h3>
                 <p className={styles.price}>
-                  {t("planPricePrimary", { amount: number(plan.monthlyPriceKgs) })}
+                  {number(plan.monthlyPriceKgs)}{" "}
                   <small>{t("publicPricing.monthlySuffix")}</small>
                 </p>
                 <p>{t("publicPricing.includedStores", { count: number(plan.limits.maxStores) })}</p>

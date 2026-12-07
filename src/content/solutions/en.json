@@ -30,7 +30,8 @@
           "body": "A clear name, photo, SKU, and barcode help staff select the right item when receiving or selling it. Variants distinguish different versions without combining their stock. Before importing the whole assortment, check a small sample and make sure staff can identify each item consistently.",
           "items": [
             "Another delivery of the same product usually needs another receipt of stock, not another product card.",
-            "Map spreadsheet columns and resolve preview errors before importing Excel or CSV data."
+            "Map spreadsheet columns and resolve preview errors before importing Excel or CSV data.",
+            "If a product has different retail and wholesale prices, enable Retail and wholesale prices in the business profile. Set both prices for the relevant store and choose the sales mode at checkout."
           ]
         },
         {
@@ -52,20 +53,20 @@
       ],
       "workflow": [
         {
-          "title": "Prepare the assortment",
-          "body": "Standardize names, units, and identifiers. Remove accidental duplicate rows from the source spreadsheet and keep the original file separately."
+          "title": "Start with one product",
+          "body": "Use an A5 notebook that the store does not yet have in stock. In a copy of your spreadsheet, keep one row with the product name, SKU, and unit of measure."
         },
         {
-          "title": "Add your catalog",
-          "body": "Create initial products manually or import a file. Check names, prices, and variants before bringing in the entire assortment."
+          "title": "Add the product to your catalog",
+          "body": "Create the product manually or import an Excel or CSV file. Review the name, SKU, and price in the preview before importing."
         },
         {
-          "title": "Record verified opening stock",
-          "body": "Receive the checked quantity with its purchase cost. Compare a few products against the shelves and supporting documents."
+          "title": "Receive 24 notebooks",
+          "body": "On the receiving document, choose the store and the notebook, then enter 24 units and the purchase cost per unit. Post the document and check that the store has 24 units in stock."
         },
         {
-          "title": "Check the full chain",
-          "body": "After an actual sale, find its record and the resulting stock movement. Continue recording each movement when it happens."
+          "title": "Check stock after the sale",
+          "body": "If you sell 3 notebooks at checkout, the store will have 21 left. Check the transaction in sales history and look for 24 units received and 3 sold in the stock movement log."
         }
       ],
       "faq": [
