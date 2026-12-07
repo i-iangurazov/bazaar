@@ -104,7 +104,7 @@ import {
   type BarcodePrintProduct,
 } from "@/lib/barcodePrint";
 import { downloadPdfBlob, fetchPdfBlob, printPdfBlob } from "@/lib/pdfClient";
-import { getQzTrayBinding, printPdfBlobViaQzTray, qzTrayErrorMessageKey } from "@/lib/qzTrayPrint";
+import { qzTrayErrorMessageKey } from "@/lib/qzTrayError";
 import {
   PRICE_TAG_ROLL_DEFAULTS,
   PRICE_TAG_ROLL_LIMITS,
@@ -926,13 +926,6 @@ const InventoryPage = () => {
   const printTemplate = printForm.watch("template");
   const legacyPrintStoreId = printForm.watch("storeId")?.trim() ?? "";
   const rollTemplateSelected = isRollPriceTagTemplate(printTemplate);
-  const printProfileQuery = trpc.stores.hardware.useQuery(
-    { storeId: storeId || "" },
-    {
-      enabled: Boolean(storeId),
-    },
-  );
-  const printProfileSettings = printProfileQuery.data?.settings;
   const legacyPrintHardwareQuery = trpc.stores.hardware.useQuery(
     { storeId: legacyPrintStoreId },
     {
@@ -944,20 +937,6 @@ const InventoryPage = () => {
     },
   );
 
-  const catalogSettingsQuery = trpc.stores.catalogSettings.useQuery(
-    { storeId: storeId || undefined },
-    { enabled: Boolean(storeId) && inventoryTableStateReady && canFilterAssortment },
-  );
-  const catalogSettings =
-    catalogSettingsQuery.data?.store?.id === storeId ? catalogSettingsQuery.data : undefined;
-  const enabledAssortmentSources = catalogSettings?.sources.filter((source) =>
-    catalogSettings?.settings?.connections.some(
-      (connection) => connection.enabled && connection.key === source.key,
-    ),
-  ) ?? [];
-  const selectedAssortmentSource = enabledAssortmentSources.find(
-    (source) => source.key === assortmentSourceKey,
-  );
   const inventoryScope = useMemo(
     () => ({
       storeId,
@@ -987,6 +966,26 @@ const InventoryPage = () => {
   const inventoryQuery = trpc.inventory.list.useQuery(inventoryListInput, {
     enabled: Boolean(storeId) && inventoryTableStateReady,
   });
+  const catalogSettingsInput = { storeId: storeId || undefined };
+  const catalogSettingsQuery = trpc.stores.catalogSettings.useQuery(catalogSettingsInput, {
+    // The store-wide catalog settings would hold the first inventory list in the same batch.
+    enabled:
+      Boolean(storeId) &&
+      inventoryTableStateReady &&
+      canFilterAssortment &&
+      (inventoryQuery.isFetched ||
+        Boolean(trpcUtils.stores.catalogSettings.getData(catalogSettingsInput))),
+  });
+  const catalogSettings =
+    catalogSettingsQuery.data?.store?.id === storeId ? catalogSettingsQuery.data : undefined;
+  const enabledAssortmentSources = catalogSettings?.sources.filter((source) =>
+    catalogSettings?.settings?.connections.some(
+      (connection) => connection.enabled && connection.key === source.key,
+    ),
+  ) ?? [];
+  const selectedAssortmentSource = enabledAssortmentSources.find(
+    (source) => source.key === assortmentSourceKey,
+  );
   const adjustProductSearchQuery = trpc.inventory.searchProducts.useQuery(
     { storeId: storeId ?? "", search: adjustProductSearch || undefined, limit: 25 },
     {
@@ -1600,42 +1599,44 @@ const InventoryPage = () => {
     if (!selectedCount || inventoryQuickPrintLoading) {
       return;
     }
-
-    const action = resolveLabelPrintFlowAction({
-      settings: printProfileSettings,
-      storeId,
-      isLoading: printProfileQuery.isLoading,
-    });
-
-    if (action === "setupRequired") {
+    if (!storeId) {
       setPrintSetupOpen(true);
-      return;
-    }
-    if (action === "loading") {
-      toast({ variant: "info", description: t("printProfileLoading") });
-      return;
-    }
-    const dispatch = resolveLabelPrintDispatch(printProfileSettings?.labelPrintProvider);
-    if (dispatch === "unsupportedConnector") {
-      toast({
-        variant: "error",
-        description: tErrors("printerConnectorNotImplemented"),
-        actionLabel: t("changePrintSettings"),
-        actionHref: "/settings/printing",
-      });
-      return;
-    }
-
-    const loadedMissingBarcode = selectedPrintItems.filter(
-      (item) => !hasPrintableBarcode(item.product as BarcodePrintProduct),
-    );
-    if (loadedMissingBarcode.length > 0) {
-      toast({ variant: "error", description: t("printMissingBarcode") });
       return;
     }
 
     setInventoryQuickPrintLoading(true);
     try {
+      const profile = await trpcUtils.stores.hardware.fetch({ storeId }).catch((error) => {
+        toast({ variant: "error", description: translateError(tErrors, error) });
+        return null;
+      });
+      if (!profile || selectionScopeRef.current !== selectionScope) return;
+
+      const printProfileSettings = profile.settings;
+      const action = resolveLabelPrintFlowAction({ settings: printProfileSettings, storeId });
+      if (action === "setupRequired") {
+        setPrintSetupOpen(true);
+        return;
+      }
+      const dispatch = resolveLabelPrintDispatch(printProfileSettings?.labelPrintProvider);
+      if (dispatch === "unsupportedConnector") {
+        toast({
+          variant: "error",
+          description: tErrors("printerConnectorNotImplemented"),
+          actionLabel: t("changePrintSettings"),
+          actionHref: "/settings/printing",
+        });
+        return;
+      }
+
+      const loadedMissingBarcode = selectedPrintItems.some(
+        (item) => !hasPrintableBarcode(item.product as BarcodePrintProduct),
+      );
+      if (loadedMissingBarcode) {
+        toast({ variant: "error", description: t("printMissingBarcode") });
+        return;
+      }
+
       const snapshotProductIds = await getSelectedPrintProductIds();
       if (!snapshotProductIds.length) {
         toast({ variant: "error", description: t("printNoPrintableProducts") });
@@ -1698,6 +1699,7 @@ const InventoryPage = () => {
       });
       const printStoreId = printValues.storeId || storeId || "";
       if (dispatch === "qzTray" && printStoreId) {
+        const { getQzTrayBinding, printPdfBlobViaQzTray } = await import("@/lib/qzTrayPrint");
         const binding = getQzTrayBinding(printStoreId);
         await printPdfBlobViaQzTray({
           blob,
@@ -1801,6 +1803,7 @@ const InventoryPage = () => {
       });
       if (mode === "print") {
         if (dispatch === "qzTray" && values.storeId) {
+          const { getQzTrayBinding, printPdfBlobViaQzTray } = await import("@/lib/qzTrayPrint");
           const binding = getQzTrayBinding(values.storeId);
           await printPdfBlobViaQzTray({
             blob,

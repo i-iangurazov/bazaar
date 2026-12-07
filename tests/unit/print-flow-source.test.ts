@@ -24,6 +24,10 @@ describe("print flow source wiring", () => {
     expect(source).toContain("setPrintSetupOpen(true)");
     expect(quickPrintSource).toContain("trpcUtils.products.byIds.fetch");
     expect(quickPrintSource).toContain("printMissingBarcodeCount");
+    expect(quickPrintSource).toContain("trpcUtils.stores.hardware.fetch({ storeId })");
+    expect(source.match(/stores\.hardware\.useQuery/g)).toHaveLength(1);
+    expect(source).not.toMatch(/from "@\/lib\/qzTrayPrint"/);
+    expect(quickPrintSource).toMatch(/dispatch === "qzTray"[^]*await import\("@\/lib\/qzTrayPrint"\)/);
     expect(quickPrintSource).not.toContain("printWithoutBarcodeConfirmRequired");
     expect(printButtonSource).toContain("handleInventoryQuickPrint");
     expect(printButtonSource).not.toContain("setLegacyInventoryPrintModalOpen");

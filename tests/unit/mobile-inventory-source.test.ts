@@ -43,6 +43,20 @@ describe("mobile inventory source", () => {
     expect(routerSource).toContain("assertUserCanAccessStore");
   });
 
+  it("keeps the saved assortment filter in the first stock request and defers its option labels", async () => {
+    const source = await readSource("src/app/(app)/inventory/page.tsx");
+    const listStart = source.indexOf("const inventoryScope = useMemo");
+    const optionsStart = source.indexOf("const catalogSettingsQuery =");
+    const listSetup = source.slice(listStart, optionsStart);
+    const optionsSetup = source.slice(optionsStart, source.indexOf("const adjustProductSearchQuery"));
+
+    expect(listSetup).toContain("assortmentSourceKey: assortmentSourceKey || undefined");
+    expect(listSetup).toContain("trpc.inventory.list.useQuery(inventoryListInput");
+    expect(optionsSetup).toContain("inventoryQuery.isFetched");
+    expect(optionsSetup).toContain("canFilterAssortment &&");
+    expect(optionsSetup).toContain("catalogSettings.getData(catalogSettingsInput)");
+  });
+
   it("uses mobile cards and bottom-sheet operations for inventory and sticky mobile receiving summary", async () => {
     const inventorySource = await readSource("src/app/(app)/inventory/page.tsx");
     const receivingSource = await readSource("src/components/inventory/receiving-workflow.tsx");

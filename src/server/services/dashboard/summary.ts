@@ -353,42 +353,15 @@ const loadDashboardRecentActivity = async ({
   return recentActivity;
 };
 
-export const getDashboardSummary = async ({
+const loadDashboardLowStock = async ({
   prisma,
   logger,
-  user,
-  organizationId,
   storeId,
-  includeRecentActivity,
-  includeRecentMovements,
-  skipStoreAccessCheck,
 }: {
   prisma: PrismaClient | Prisma.TransactionClient;
   logger: Logger;
-  user: StoreAccessUser;
-  organizationId: string;
   storeId: string;
-  includeRecentActivity?: boolean;
-  includeRecentMovements?: boolean;
-  skipStoreAccessCheck?: boolean;
-}): Promise<DashboardSummaryResult> => {
-  const options = resolveDashboardSummaryOptions({
-    includeRecentActivity,
-    includeRecentMovements,
-  });
-  if (!skipStoreAccessCheck) {
-    await assertDashboardStoreAccess({
-      prisma,
-      logger,
-      user,
-      organizationId,
-      storeId,
-      scope: "dashboard.summary",
-    });
-  }
-  const { today, todayStart, tomorrowStart, yesterdayStart, sevenDaysStart } =
-    resolveBusinessDayBounds();
-
+}): Promise<{ count: number; items: DashboardSummaryResult["lowStock"] }> => {
   const lowStockCandidatesStartedAt = Date.now();
   const lowStockCandidates = await prisma.$queryRaw<
     { snapshotId: string; productId: string; minStock: number; totalCount: bigint }[]
@@ -425,18 +398,8 @@ export const getDashboardSummary = async ({
   const lowStockSnapshotIds = lowStockCandidates.map((item) => item.snapshotId);
   const lowStockProductIds = Array.from(new Set(lowStockCandidates.map((item) => item.productId)));
 
-  const secondaryReadsStartedAt = Date.now();
-  const [
-    lowStockSnapshots,
-    policies,
-    forecasts,
-    recentMovements,
-    pendingPurchaseOrders,
-    dashboardMetricsRows,
-    comparisonRows,
-    salesSeriesRows,
-    topProductRows,
-  ] = await Promise.all([
+  const enrichmentStartedAt = Date.now();
+  const [lowStockSnapshots, policies, forecasts] = await Promise.all([
     lowStockSnapshotIds.length
       ? prisma.inventorySnapshot.findMany({
           where: { id: { in: lowStockSnapshotIds } },
@@ -479,6 +442,97 @@ export const getDashboardSummary = async ({
           distinct: ["productId"],
         })
       : Promise.resolve([] as ForecastSnapshot[]),
+  ]);
+  logProfileSection({
+    logger,
+    scope: "dashboard.summary",
+    section: "lowStockEnrichment",
+    startedAt: enrichmentStartedAt,
+    details: {
+      storeId,
+      lowStockSnapshots: lowStockSnapshots.length,
+      policies: policies.length,
+      forecasts: forecasts.length,
+    },
+  });
+
+  const snapshotMap = new Map(lowStockSnapshots.map((snapshot) => [snapshot.id, snapshot]));
+  const policyMap = new Map(policies.map((policy) => [policy.productId, policy]));
+  const forecastMap = new Map(forecasts.map((forecast) => [forecast.productId, forecast]));
+
+  return {
+    count: toNumber(lowStockCandidates[0]?.totalCount),
+    items: lowStockCandidates.flatMap((candidate) => {
+      const snapshot = snapshotMap.get(candidate.snapshotId);
+      if (!snapshot) return [];
+      const policy = policyMap.get(candidate.productId) ?? null;
+      const minStock = Number(candidate.minStock);
+      return [
+        {
+          snapshot,
+          product: snapshot.product,
+          variant: snapshot.variant,
+          minStock,
+          lowStock: minStock > 0 && snapshot.onHand <= minStock,
+          reorder: buildReorderSuggestion(
+            snapshot,
+            policy,
+            forecastMap.get(snapshot.productId) ?? null,
+          ),
+        },
+      ];
+    }),
+  };
+};
+
+export const getDashboardSummary = async ({
+  prisma,
+  logger,
+  user,
+  organizationId,
+  storeId,
+  includeRecentActivity,
+  includeRecentMovements,
+  skipStoreAccessCheck,
+}: {
+  prisma: PrismaClient | Prisma.TransactionClient;
+  logger: Logger;
+  user: StoreAccessUser;
+  organizationId: string;
+  storeId: string;
+  includeRecentActivity?: boolean;
+  includeRecentMovements?: boolean;
+  skipStoreAccessCheck?: boolean;
+}): Promise<DashboardSummaryResult> => {
+  const options = resolveDashboardSummaryOptions({
+    includeRecentActivity,
+    includeRecentMovements,
+  });
+  if (!skipStoreAccessCheck) {
+    await assertDashboardStoreAccess({
+      prisma,
+      logger,
+      user,
+      organizationId,
+      storeId,
+      scope: "dashboard.summary",
+    });
+  }
+  const { today, todayStart, tomorrowStart, yesterdayStart, sevenDaysStart } =
+    resolveBusinessDayBounds();
+
+  const secondaryReadsStartedAt = Date.now();
+  const [
+    lowStock,
+    recentMovements,
+    pendingPurchaseOrders,
+    dashboardMetricsRows,
+    comparisonRows,
+    salesSeriesRows,
+    topProductRows,
+    recentActivity,
+  ] = await Promise.all([
+    loadDashboardLowStock({ prisma, logger, storeId }),
     options.includeRecentMovements
       ? prisma.stockMovement.findMany({
           where: { storeId },
@@ -532,58 +586,28 @@ export const getDashboardSummary = async ({
       take: 5,
     }),
     prisma.$queryRaw<DashboardMetricRow[]>`
+      WITH today_orders AS (
+        SELECT o.id, o."totalKgs"
+        FROM "CustomerOrder" o
+        WHERE o."organizationId" = ${organizationId}
+          AND o."storeId" = ${storeId}
+          AND o.status = 'COMPLETED'
+          AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
+          AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
+      ), order_totals AS (
+        SELECT COALESCE(SUM("totalKgs"), 0) AS "todaySalesKgs", COUNT(*) AS "receiptsCount"
+        FROM today_orders
+      ), line_totals AS (
+        SELECT
+          COALESCE(SUM(l."lineCostTotalKgs"), 0) AS "todayCostKgs",
+          COUNT(*) AS "todayLineCount",
+          COUNT(l."lineCostTotalKgs") AS "todayCostedLineCount"
+        FROM "CustomerOrderLine" l
+        INNER JOIN today_orders o ON o.id = l."customerOrderId"
+      )
       SELECT
-        (
-          SELECT COALESCE(SUM(o."totalKgs"), 0)
-          FROM "CustomerOrder" o
-          WHERE o."organizationId" = ${organizationId}
-            AND o."storeId" = ${storeId}
-            AND o.status = 'COMPLETED'
-            AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
-            AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        ) AS "todaySalesKgs",
-        (
-          SELECT COUNT(*)
-          FROM "CustomerOrder" o
-          WHERE o."organizationId" = ${organizationId}
-            AND o."storeId" = ${storeId}
-            AND o.status = 'COMPLETED'
-            AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
-            AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        ) AS "receiptsCount",
-        (
-          SELECT COALESCE(SUM(l."lineCostTotalKgs"), 0)
-          FROM "CustomerOrderLine" l
-          INNER JOIN "CustomerOrder" o
-            ON o.id = l."customerOrderId"
-          WHERE o."organizationId" = ${organizationId}
-            AND o."storeId" = ${storeId}
-            AND o.status = 'COMPLETED'
-            AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
-            AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        ) AS "todayCostKgs",
-        (
-          SELECT COUNT(*)
-          FROM "CustomerOrderLine" l
-          INNER JOIN "CustomerOrder" o
-            ON o.id = l."customerOrderId"
-          WHERE o."organizationId" = ${organizationId}
-            AND o."storeId" = ${storeId}
-            AND o.status = 'COMPLETED'
-            AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
-            AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        ) AS "todayLineCount",
-        (
-          SELECT COUNT(l."lineCostTotalKgs")
-          FROM "CustomerOrderLine" l
-          INNER JOIN "CustomerOrder" o
-            ON o.id = l."customerOrderId"
-          WHERE o."organizationId" = ${organizationId}
-            AND o."storeId" = ${storeId}
-            AND o.status = 'COMPLETED'
-            AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
-            AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        ) AS "todayCostedLineCount",
+        order_totals.*,
+        line_totals.*,
         (
           SELECT COUNT(*)
           FROM "RegisterShift" shift
@@ -654,6 +678,7 @@ export const getDashboardSummary = async ({
             AND receipt."storeId" = ${storeId}
             AND receipt.status = 'FAILED'
         ) AS "failedReceiptsCount"
+      FROM order_totals CROSS JOIN line_totals
     `,
     prisma.$queryRaw<DashboardComparisonRow[]>`
       SELECT
@@ -710,6 +735,15 @@ export const getDashboardSummary = async ({
       ORDER BY COALESCE(SUM(l."lineTotalKgs"), 0) DESC
       LIMIT 5
     `,
+    options.includeRecentActivity
+      ? loadDashboardRecentActivity({
+          prisma,
+          logger,
+          organizationId,
+          storeId,
+          scope: "dashboard.summary",
+        })
+      : Promise.resolve([]),
   ]);
   logProfileSection({
     logger,
@@ -718,9 +752,7 @@ export const getDashboardSummary = async ({
     startedAt: secondaryReadsStartedAt,
     details: {
       storeId,
-      lowStockSnapshots: lowStockSnapshots.length,
-      policies: policies.length,
-      forecasts: forecasts.length,
+      lowStockItems: lowStock.items.length,
       recentMovements: recentMovements.length,
       pendingPurchaseOrders: pendingPurchaseOrders.length,
       receiptsCount: toNumber(dashboardMetricsRows[0]?.receiptsCount),
@@ -731,41 +763,6 @@ export const getDashboardSummary = async ({
     },
   });
 
-  const snapshotMap = new Map(lowStockSnapshots.map((snapshot) => [snapshot.id, snapshot]));
-  const policyMap = new Map(policies.map((policy) => [policy.productId, policy]));
-  const forecastMap = new Map(forecasts.map((forecast) => [forecast.productId, forecast]));
-
-  const lowStock = lowStockCandidates.flatMap((candidate) => {
-    const snapshot = snapshotMap.get(candidate.snapshotId);
-    if (!snapshot) {
-      return [];
-    }
-    const policy = policyMap.get(candidate.productId) ?? null;
-    const minStock = Number(candidate.minStock);
-    return [
-      {
-        snapshot,
-        product: snapshot.product,
-        variant: snapshot.variant,
-        minStock,
-        lowStock: minStock > 0 && snapshot.onHand <= minStock,
-        reorder: buildReorderSuggestion(
-          snapshot,
-          policy,
-          forecastMap.get(snapshot.productId) ?? null,
-        ),
-      },
-    ];
-  });
-  const recentActivity = options.includeRecentActivity
-    ? await loadDashboardRecentActivity({
-        prisma,
-        logger,
-        organizationId,
-        storeId,
-        scope: "dashboard.summary",
-      })
-    : [];
   const dashboardMetrics = dashboardMetricsRows[0];
   const comparison = comparisonRows[0];
   const todaySalesKgs = toNumber(dashboardMetrics?.todaySalesKgs);
@@ -810,7 +807,7 @@ export const getDashboardSummary = async ({
           : null,
       hasCompleteCostData,
       openShiftsCount: toNumber(dashboardMetrics?.openShiftsCount),
-      lowStockCount: toNumber(lowStockCandidates[0]?.totalCount),
+      lowStockCount: lowStock.count,
       negativeStockCount: toNumber(dashboardMetrics?.negativeStockCount),
       missingBarcodeCount: toNumber(dashboardMetrics?.missingBarcodeCount),
       missingPriceCount: toNumber(dashboardMetrics?.missingPriceCount),
@@ -836,7 +833,7 @@ export const getDashboardSummary = async ({
       quantity: toNumber(row.quantity),
       revenueKgs: toNumber(row.revenueKgs),
     })),
-    lowStock,
+    lowStock: lowStock.items,
     pendingPurchaseOrders,
     recentActivity,
     recentMovements,

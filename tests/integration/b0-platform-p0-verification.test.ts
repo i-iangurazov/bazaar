@@ -341,8 +341,17 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
     vi.setSystemTime(new Date("2026-07-22T06:00:00.000Z"));
 
     try {
-      const { org, store, product, adminUser } = await seedBase({ plan: "BUSINESS" });
-      await prisma.customerOrder.create({
+      const { org, store, product, baseUnit, adminUser } = await seedBase({ plan: "BUSINESS" });
+      const secondProduct = await prisma.product.create({
+        data: {
+          organizationId: org.id,
+          sku: "BISHKEK-PRODUCT-2",
+          name: "Second Bishkek product",
+          unit: baseUnit.code,
+          baseUnitId: baseUnit.id,
+        },
+      });
+      const order = await prisma.customerOrder.create({
         data: {
           organizationId: org.id,
           storeId: store.id,
@@ -353,6 +362,12 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
           totalKgs: new Prisma.Decimal(900),
           completedAt: new Date("2026-07-21T19:30:00.000Z"),
           createdById: adminUser.id,
+          lines: {
+            create: [
+              { productId: product.id, qty: 1, unitPriceKgs: 500, lineTotalKgs: 500, lineCostTotalKgs: 200 },
+              { productId: secondProduct.id, qty: 1, unitPriceKgs: 400, lineTotalKgs: 400 },
+            ],
+          },
         },
       });
       await prisma.stockMovement.create({
@@ -368,11 +383,13 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
         },
       });
 
-      const result = await callerFor(adminUser).dashboard.summary({
+      const dashboardInput = {
         storeId: store.id,
         includeRecentActivity: false,
         includeRecentMovements: false,
-      });
+      };
+      const dashboard = callerFor(adminUser).dashboard;
+      const result = await dashboard.summary(dashboardInput);
 
       const shrinkage = await callerFor(adminUser).reports.shrinkage({
         storeId: store.id,
@@ -380,7 +397,14 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
         dateTo: "2026-07-22",
       });
 
-      expect(result.business.todaySalesKgs).toBe(900);
+      expect(result.business).toMatchObject({
+        todaySalesKgs: 900,
+        receiptsCount: 1,
+        averageReceiptKgs: 900,
+        hasCompleteCostData: false,
+        grossProfitKgs: null,
+        grossMarginPercent: null,
+      });
       expect(result.salesSeries.map((row) => row.date)).toEqual([
         "2026-07-16",
         "2026-07-17",
@@ -397,6 +421,19 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
       });
       expect(shrinkage.items).toHaveLength(1);
       expect(shrinkage.items[0]).toMatchObject({ storeId: store.id, totalQty: 1 });
+
+      await prisma.customerOrderLine.updateMany({
+        where: { customerOrderId: order.id, productId: secondProduct.id },
+        data: { lineCostTotalKgs: 100 },
+      });
+      const complete = await dashboard.summary(dashboardInput);
+      expect(complete.business).toMatchObject({
+        todaySalesKgs: 900,
+        receiptsCount: 1,
+        hasCompleteCostData: true,
+        grossProfitKgs: 600,
+      });
+      expect(complete.business.grossMarginPercent).toBeCloseTo(100 * 600 / 900);
     } finally {
       vi.useRealTimers();
       if (previousTimeZone === undefined) {

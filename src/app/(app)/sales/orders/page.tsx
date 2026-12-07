@@ -57,6 +57,7 @@ import { translateError } from "@/lib/translateError";
 
 const salesOrderStatuses = Object.values(CustomerOrderStatus);
 const salesOrderSortOptions = ["createdAt", "number", "totalKgs", "customerName"] as const;
+const retryEmployeeOptions = "__retry_employee_options__";
 
 const parsePositiveInteger = (value: string | null, fallback: number, max: number) => {
   const parsed = Number(value);
@@ -78,6 +79,7 @@ const SalesOrdersPageContent = () => {
   const { toast } = useToast();
   const { confirm, confirmDialog } = useConfirmDialog();
   const [documentTarget, setDocumentTarget] = useState<{ id: string; number: string } | null>(null);
+  const [employeeFilterOpen, setEmployeeFilterOpen] = useState(false);
   const actionTriggerRefs = useRef(new Map<string, HTMLButtonElement[]>());
   const documentReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -148,9 +150,10 @@ const SalesOrdersPageContent = () => {
   const selectedStore =
     stores.find((store) => store.id === storeId) ??
     (storeId === "all" && stores.length === 1 ? stores[0] : undefined);
-  const employeesQuery = trpc.salesOrders.employeeOptions.useQuery({
-    storeId: storeId === "all" ? undefined : storeId,
-  });
+  const employeesQuery = trpc.salesOrders.employeeOptions.useQuery(
+    { storeId: storeId === "all" ? undefined : storeId },
+    { enabled: employeeFilterOpen || employeeId !== "all" },
+  );
   const employees = useMemo(() => employeesQuery.data ?? [], [employeesQuery.data]);
 
   const listQuery = trpc.salesOrders.list.useQuery(
@@ -683,13 +686,27 @@ const SalesOrdersPageContent = () => {
             <FilterField id="sales-order-employee" label={t("employeeFilter")}>
               <Select
                 value={employeeId}
-                onValueChange={(value) => setFilter("employeeId", value === "all" ? null : value)}
+                onOpenChange={setEmployeeFilterOpen}
+                onValueChange={(value) => {
+                  if (value === retryEmployeeOptions) {
+                    void employeesQuery.refetch();
+                    return;
+                  }
+                  setFilter("employeeId", value === "all" ? null : value);
+                }}
               >
                 <SelectTrigger id="sales-order-employee" aria-label={t("employeeFilter")}>
                   <SelectValue placeholder={t("employeeFilter")} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t("allEmployees")}</SelectItem>
+                  {employeesQuery.isFetching && !employeesQuery.data ? (
+                    <SelectItem value="__loading_employee_options__" disabled>
+                      {tCommon("loading")}
+                    </SelectItem>
+                  ) : employeesQuery.isError ? (
+                    <SelectItem value={retryEmployeeOptions}>{tCommon("tryAgain")}</SelectItem>
+                  ) : null}
                   {employees.map((employee) => (
                     <SelectItem key={employee.id} value={employee.id}>
                       {employee.name}
