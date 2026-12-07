@@ -1,8 +1,11 @@
 import { z } from "zod";
 
-import { commonListFields, readListUrl } from "./list-url-state";
+import { commonListFields, readListUrl, type ListUrlField } from "./list-url-state";
 
-export const productListFields = [
+export const productsTableStoragePrefix = "products-table-state";
+export const productsListPreferencesCookie = "bazaar-products-list-preferences";
+
+export const productListFields: readonly ListUrlField[] = [
   ...commonListFields,
   { key: "category", param: "category" },
   { key: "productType", param: "type" },
@@ -158,12 +161,53 @@ export function getProductsBootstrapInput(state: ProductsQueryState, canManagePr
   };
 }
 
-export function productsTableStateFromUrl(searchParams: Record<string, string | string[] | undefined>) {
+export function productsListUrlParams(searchParams: Record<string, string | string[] | undefined>) {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(searchParams)) {
     if (value !== undefined) params.set(name, Array.isArray(value) ? (value[0] ?? "") : value);
   }
+  return params;
+}
+
+type ProductsListPreferences = Pick<ProductsTableState, "sort" | "pageSize" | "viewMode">;
+type ProductsListIdentity = { id: string; organizationId: string };
+const productsListPreferencesSchema = z.object({
+  id: z.string(),
+  organizationId: z.string(),
+  pageSize: productsTableStateSchema.shape.pageSize,
+  sort: productsTableStateSchema.shape.sort,
+  viewMode: productViewModeSchema,
+});
+
+export function serializeProductsListPreferences(identity: ProductsListIdentity, preferences: ProductsListPreferences) {
+  return JSON.stringify({
+    id: identity.id,
+    organizationId: identity.organizationId,
+    pageSize: preferences.pageSize,
+    sort: preferences.sort,
+    viewMode: preferences.viewMode,
+  });
+}
+
+export function parseProductsListPreferences(cookie: string | undefined, identity: ProductsListIdentity): ProductsListPreferences | undefined {
+  if (!cookie) return undefined;
+  try {
+    const result = productsListPreferencesSchema.safeParse(JSON.parse(cookie));
+    if (!result.success || result.data.id !== identity.id || result.data.organizationId !== identity.organizationId)
+      return undefined;
+    const { pageSize, sort, viewMode } = result.data;
+    return { pageSize, sort, viewMode };
+  } catch {
+    return undefined;
+  }
+}
+
+export function productsTableStateFromUrl(
+  params: URLSearchParams,
+  preferences?: ProductsListPreferences,
+) {
   return readListUrl(
-    params, defaultProductsTableState, defaultProductsTableState, productListFields, parseProductsTableState,
+    params, { ...defaultProductsTableState, ...preferences }, defaultProductsTableState,
+    productListFields, parseProductsTableState,
   );
 }

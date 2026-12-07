@@ -71,6 +71,7 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
     <RouteMessages>
       <AppShell
         user={{
+          id: impersonationId ? undefined : token.sub,
           name: displayName,
           email: displayEmail,
           role,

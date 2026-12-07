@@ -1,7 +1,15 @@
 import { Role } from "@prisma/client";
 import { cookies, headers } from "next/headers";
 
-import { getProductsBootstrapInput, productsTableStateFromUrl } from "@/lib/products-table-state";
+import { hasListUrl, writeListUrl } from "@/lib/list-url-state";
+import {
+  getProductsBootstrapInput,
+  parseProductsListPreferences,
+  productListFields,
+  productsListPreferencesCookie,
+  productsListUrlParams,
+  productsTableStateFromUrl,
+} from "@/lib/products-table-state";
 import { canAccessAppRoute } from "@/lib/roleAccess";
 import { appReviewDestination } from "@/server/auth/appReviewRouting";
 import { getServerAuthToken } from "@/server/auth/token";
@@ -42,9 +50,16 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
   const requestId = ensureRequestId(requestHeaders.get("x-request-id"));
   const logger = getLogger(requestId);
   const startedAt = Date.now();
-  const input = getProductsBootstrapInput(
-    productsTableStateFromUrl(searchParams), role === Role.ADMIN || role === Role.MANAGER,
-  );
+  const listParams = productsListUrlParams(searchParams);
+  const preferences = parseProductsListPreferences(cookieStore.get(productsListPreferencesCookie)?.value, scope);
+  const tableState = productsTableStateFromUrl(listParams, preferences);
+  const input = getProductsBootstrapInput(tableState, role === Role.ADMIN || role === Role.MANAGER);
+  const completeListUrl =
+    listParams.get("list") === "1" && listParams.has("storeId") &&
+    productListFields.every((field) => !field.preference || listParams.has(field.param));
+  const serverSearch = completeListUrl || (preferences && hasListUrl(listParams, productListFields))
+    ? writeListUrl(listParams, tableState, productListFields).toString()
+    : undefined;
   try {
     const data = await productsBootstrapRouter.createCaller({
       prisma, user, impersonator: null, impersonationSessionId: null, ip: null, requestId, logger,
@@ -54,7 +69,7 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
       details: { items: data.list.items.length, authWaitMs },
       slowThresholdMs: authWaitMs >= 150 ? 0 : 150,
     });
-    return { scope, input, data, fetchedAt: Date.now() };
+    return { scope, input, data, fetchedAt: Date.now(), serverSearch };
   } catch (error) {
     // Render the workspace and let its authenticated query present recovery.
     logger.warn({ code: error instanceof Error ? error.name : "UnknownError" }, "Initial products read failed");

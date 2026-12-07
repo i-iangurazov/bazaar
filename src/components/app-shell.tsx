@@ -101,6 +101,10 @@ import {
   type RoleAccess,
 } from "@/lib/roleAccess";
 import { trpc } from "@/lib/trpc";
+import { writeListUrl } from "@/lib/list-url-state";
+import { getNativePlatform } from "@/lib/native/platform";
+import { parseProductsTableState, productListFields, productsTableStoragePrefix } from "@/lib/products-table-state";
+import { buildScopedStorageKey } from "@/lib/useScopedLocalStorageState";
 import type { GuidanceRole } from "@/lib/guidance";
 import type { ScanResolvedResult } from "@/lib/scanning/scanRouter";
 
@@ -141,6 +145,7 @@ const defaultGroupState: Record<NavGroupId, boolean> = {
 type AppShellProps = {
   children: ReactNode;
   user: {
+    id?: string;
     name?: string | null;
     email?: string | null;
     role: string;
@@ -179,6 +184,28 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const normalizedPath = stripLocaleFromPath(pathname);
+  const productsStorageKey = buildScopedStorageKey({
+    prefix: productsTableStoragePrefix,
+    userId: user.id,
+    organizationId: user.organizationId,
+  });
+  const [productsLink, setProductsLink] = useState<{ key: string; href: string }>();
+  useEffect(() => {
+    if (!productsStorageKey || getNativePlatform() !== "web") return;
+    try {
+      const stored = window.localStorage.getItem(productsStorageKey);
+      const state = stored ? parseProductsTableState(stored) : null;
+      setProductsLink(state ? {
+        key: productsStorageKey,
+        href: `${appRoutes.products}?${writeListUrl(new URLSearchParams(), state, productListFields)}`,
+      } : undefined);
+    } catch {
+      setProductsLink(undefined);
+    }
+  }, [normalizedPath, productsStorageKey]);
+  const mobileProductsHref = productsLink && productsLink.key === productsStorageKey
+    ? productsLink.href
+    : appRoutes.products;
   const mobileRouteHasOwnInput =
     normalizedPath === "/products" || normalizedPath === "/sales/orders" || normalizedPath === "/baam";
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -895,7 +922,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
     return [{
       key,
       label,
-      href: item.href,
+      href: key === "products" ? mobileProductsHref : item.href,
       icon: item.icon,
       active: activePath
         ? normalizedPath === activePath || normalizedPath.startsWith(`${activePath}/`)
@@ -910,7 +937,11 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
       const children = item.children.flatMap(toMobileMoreEntry);
       return children.length ? [{ ...entry, children, active: children.some((child) => child.active) }] : [];
     }
-    return item.href ? [{ ...entry, href: item.href, active: isItemActive(item) }] : [];
+    return item.href ? [{
+      ...entry,
+      href: item.key === "products" ? mobileProductsHref : item.href,
+      active: isItemActive(item),
+    }] : [];
   };
 
   const mobileMoreSections = desktopNavGroups.flatMap((group) => {

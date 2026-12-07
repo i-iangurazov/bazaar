@@ -26,6 +26,9 @@ import {
   parseProductsTableState,
   productListFields,
   productSortKeySchema,
+  productsListPreferencesCookie,
+  productsTableStoragePrefix,
+  serializeProductsListPreferences,
   type productReadinessFilterSchema,
   type ProductVisibleColumnKey,
 } from "@/lib/products-table-state";
@@ -282,6 +285,7 @@ export type InitialProducts = {
   input: ReturnType<typeof getProductsBootstrapInput>;
   data: Awaited<ReturnType<typeof getProductsBootstrap>>;
   fetchedAt: number;
+  serverSearch?: string;
 };
 
 const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts } = {}) => {
@@ -311,12 +315,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     ? initialProducts
     : undefined;
   const listUser = sessionUser ?? serverList?.scope;
-  // The canonical URL supplies these preferences, so restoring local settings
-  // cannot replace the server's store, filters, ordering or page size.
-  const serverSearch = serverList && searchParams?.get("list") === "1" &&
-    ["storeId", "sortBy", "sortDirection", "pageSize", "view"].every((param) => searchParams.has(param))
-    ? searchParams.toString()
-    : undefined;
+  const serverSearch = serverList?.serverSearch;
   const role = sessionUser?.role;
   const isAdmin = role === "ADMIN";
   const canManageProducts = role === "ADMIN" || role === "MANAGER";
@@ -450,7 +449,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const productsTableStorageKey = useMemo(
     () =>
       buildScopedStorageKey({
-        prefix: "products-table-state",
+        prefix: productsTableStoragePrefix,
         organizationId: listUser?.organizationId,
         userId: listUser?.id,
       }),
@@ -514,6 +513,22 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const productsPage = productsTableState.page;
   const productsPageSize = productsTableState.pageSize;
   const productSort = productsTableState.sort;
+  useEffect(() => {
+    if (nativePlatform !== "web" || !productsTableStateReady || !sessionUser?.id || !sessionUser.organizationId) return;
+    const value = encodeURIComponent(serializeProductsListPreferences(
+      { id: sessionUser.id, organizationId: sessionUser.organizationId },
+      { pageSize: productsPageSize, sort: { key: productSort.key, direction: productSort.direction }, viewMode },
+    ));
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    try {
+      document.cookie = `${productsListPreferencesCookie}=${value}; Path=/products; Max-Age=2592000; SameSite=Lax${secure}`;
+    } catch {
+      // Local state still works in browsers that block preference cookies.
+    }
+  }, [
+    nativePlatform, productsTableStateReady, sessionUser?.id, sessionUser?.organizationId,
+    productsPageSize, productSort.key, productSort.direction, viewMode,
+  ]);
   const visibleProductColumns = productsTableState.visibleColumns;
   const productsListSearch = searchParams?.toString() ?? "";
   const productsListReturnPath = productsListSearch

@@ -2,6 +2,7 @@ import { encode } from "next-auth/jwt";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/server/db/prisma";
+import { productsListPreferencesCookie, serializeProductsListPreferences } from "@/lib/products-table-state";
 import type { InitialProducts } from "@/app/(app)/products/products-workspace";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
@@ -56,5 +57,31 @@ describeDb("server-rendered initial products", () => {
     request.cookies.delete("impersonation_session");
     await prisma.user.update({ where: { id: f.adminUser.id }, data: { sessionVersion: { increment: 1 } } });
     expect(await initial({ storeId: f.store.id })).toBeUndefined();
+  });
+
+  it("uses saved display preferences for a sparse store link only in the matching session scope", async () => {
+    const f = await seedBase({ plan: "ENTERPRISE" });
+    const token = await encode({
+      secret: process.env.NEXTAUTH_SECRET!,
+      token: { sub: f.adminUser.id, sessionVersion: f.adminUser.sessionVersion },
+    });
+    request.cookies.set("next-auth.session-token", token);
+    const preferences = { sort: { key: "onHandQty", direction: "asc" }, pageSize: 50, viewMode: "grid" } as const;
+    const storeId = f.store.id;
+    request.cookies.set(productsListPreferencesCookie, serializeProductsListPreferences(
+      { id: f.adminUser.id, organizationId: f.org.id }, preferences,
+    ));
+    const saved = await initial({ storeId });
+    expect(saved?.input).toMatchObject({ storeId, sortKey: "onHandQty", sortDirection: "asc", pageSize: 50 });
+    expect(new URLSearchParams(saved?.serverSearch).get("view")).toBe("grid");
+    expect((await initial({ storeId, sortBy: "name", pageSize: "10" }))?.input)
+      .toMatchObject({ storeId, sortKey: "name", pageSize: 10 });
+
+    request.cookies.set(productsListPreferencesCookie, serializeProductsListPreferences(
+      { id: f.adminUser.id, organizationId: "other-organization" }, preferences,
+    ));
+    const otherScope = await initial({ storeId });
+    expect(otherScope?.input).toMatchObject({ storeId, sortKey: "updatedAt", sortDirection: "desc", pageSize: 25 });
+    expect(otherScope?.serverSearch).toBeUndefined();
   });
 });
