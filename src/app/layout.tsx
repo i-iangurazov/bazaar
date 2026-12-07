@@ -6,7 +6,6 @@ import "./globals.css";
 import { Providers } from "./providers";
 import { GlobalNumberInputGuard } from "@/components/global-number-input-guard";
 import { MobileWebKeyboard } from "@/components/native/mobile-web-keyboard";
-import { bazaarBaseFontStylesheetHref } from "@/lib/catalogFonts";
 import { defaultLocale, toIntlLocale } from "@/lib/locales";
 import { defaultTimeZone } from "@/lib/timezone";
 import { resolveThemePreference, themeClassName, themeCookieName } from "@/lib/theme";
@@ -69,9 +68,6 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
           type="font/woff2"
           crossOrigin="anonymous"
         />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link rel="stylesheet" href={bazaarBaseFontStylesheetHref} />
       </head>
       <body className="min-h-screen bg-background font-sans">
         <Providers locale={locale ?? defaultLocale} messages={messages} timeZone={defaultTimeZone}>
