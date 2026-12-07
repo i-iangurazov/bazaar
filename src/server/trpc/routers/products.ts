@@ -29,7 +29,6 @@ import {
   findProductByBarcode,
   getProductDuplicateDiagnosticsQuery,
   getProductById,
-  getProductsBootstrap,
   getProductsListContext,
   getProductPricing,
   getProductsByIds,
@@ -60,7 +59,6 @@ import {
   previewProductsImportCsvInputSchema,
   productDescriptionGenerationJobInputSchema,
   productDetailInputSchema,
-  productBootstrapInputSchema,
   productDuplicateDiagnosticsInputSchema,
   productListIdsInputSchema,
   productListInputSchema,
@@ -92,6 +90,7 @@ import { withSubscriptionUsage } from "@/server/billing/subscriptionUsage";
 import { updateProductImages } from "@/server/services/products";
 import { productStorePreparationSchema, productStorePreparationApplySchema } from "@/lib/productStorePreparation";
 import { previewProductStorePreparation, applyProductStorePreparation, reconcileProductStorePreparation } from "@/server/services/productStorePreparation";
+import { productsBootstrapProcedure } from "@/server/trpc/routers/productsBootstrap";
 
 const assertProductAccess = async (
   ...args: Parameters<typeof assertUserCanAccessProducts>
@@ -219,17 +218,7 @@ export const productsRouter = router({
       }),
     ),
 
-  bootstrap: protectedProcedure
-    .input(productBootstrapInputSchema)
-    .query(({ ctx, input }) =>
-      getProductsBootstrap({
-        prisma: ctx.prisma,
-        logger: ctx.logger,
-        organizationId: ctx.user.organizationId,
-        user: ctx.user,
-        input,
-      }),
-    ),
+  bootstrap: productsBootstrapProcedure,
 
   list: protectedProcedure
     .input(productListInputSchema)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkPhotoSearchEngine, embedProductPhoto, matchProductPhoto, queryProductPhoto, queryProductPhotoStream,
+import { checkPhotoSearchEngine, embedProductPhoto, matchProductPhoto, photoCandidateHits, queryProductPhoto, queryProductPhotoStream,
   validPhotoEmbedding } from "@/server/services/productPhotoSearchEngine";
 import { productPhotoSearchModel as modelVersion, productPhotoSearchMinScore, productPhotoSearchStreamMaxImages } from "@/lib/productPhotoSearch";
 const v = [1, ...Array<number>(511).fill(0)];
@@ -18,6 +18,14 @@ const vectorBytes = (values: number[]) => {
 beforeEach(() => { vi.stubEnv("PRODUCT_PHOTO_SEARCH_URL", "http://127.0.0.1:3160"); vi.stubEnv("PRODUCT_PHOTO_SEARCH_TOKEN", "private-service-test-token-with-32-characters"); });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 describe("private PP-ShiTu contract", () => {
+  it("offers a small set of clearly weaker candidates only when there are no strong matches", () => {
+    const weak = Array.from({ length: 5 }, (_, index) => ({ index, score: 0.67 - index / 100 }));
+    const strong = { index: 9, score: 0.85 };
+    expect(photoCandidateHits([strong, ...weak], true)).toEqual({ hits: [strong], weakSimilarity: false });
+    expect(photoCandidateHits(weak)).toEqual({ hits: [], weakSimilarity: false });
+    expect(photoCandidateHits(weak, true)).toEqual({ hits: weak.slice(0, 4), weakSimilarity: true });
+    expect(photoCandidateHits([{ index: 0, score: 0.62 }], true)).toEqual({ hits: [], weakSimilarity: false });
+  });
   it("validates dimensions, finite values, normalization and model identity", async () => {
     expect(validPhotoEmbedding(v)).toBe(true);
     for (const invalid of [[], v.slice(1), Array(512).fill(0), [NaN, ...v.slice(1)]]) expect(validPhotoEmbedding(invalid)).toBe(false);

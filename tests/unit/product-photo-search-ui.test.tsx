@@ -20,7 +20,7 @@ async function select(view: ReturnType<typeof render>) {
   fireEvent.click(view.getByRole("button", { name: "Search by photo" }));
   await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
   fireEvent.change(view.getByLabelText("Upload a photo"), { target: { files: [new File(["jpeg"], "cup.jpg", { type: "image/jpeg" })] } });
-  await waitFor(() => expect((view.getByRole("button", { name: "Find similar" }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect(boundary.prep).toHaveBeenCalled());
 }
 beforeEach(() => {
   boundary.push.mockReset(); boundary.prep.mockReset(); boundary.prep.mockImplementation(async ({ file }) => ({ ok: true, file }));
@@ -38,7 +38,7 @@ describe("store photo search interaction", () => {
       .mockResolvedValueOnce(Response.json(result));
     const view = render(screen());
     await select(view);
-    fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
     await view.findByText("Red cup");
     expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
       "/api/products/photo-search?storeId=s1&availability=1", "/api/products/photo-search",
@@ -49,7 +49,7 @@ describe("store photo search interaction", () => {
   it("prepares the existing upload, shows real candidate fields and requires an explicit choice", async () => {
     const view = render(screen()); await select(view);
     expect(view.getByLabelText("Take a photo").getAttribute("capture")).toBe("environment");
-    fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
     await view.findByText("Red cup"); expect(boundary.prep).toHaveBeenCalledOnce(); expect(boundary.push).not.toHaveBeenCalled();
     fireEvent.click(view.getByText("Red cup")); expect(boundary.push).not.toHaveBeenCalled();
     expect(view.getByText("In stock: 0")).toBeTruthy();
@@ -60,7 +60,7 @@ describe("store photo search interaction", () => {
     const original = vi.mocked(fetch).getMockImplementation()!; let queries = 0;
     vi.mocked(fetch).mockImplementation(async (url, init) => init?.method === "POST" && !String(url).endsWith("/prepare")
       ? ++queries === 1 ? Response.json({ message: "photoSearchTimeout" }, { status: 504 }) : Response.json({ ...result, items: [] }) : original(url, init));
-    const view = render(screen()); await select(view); fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+    const view = render(screen()); await select(view);
     await view.findByRole("alert"); expect(view.getByText("cup.jpg")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await view.findByText(messages.productPhotoSearch.empty); expect(queries).toBe(2);
@@ -68,7 +68,7 @@ describe("store photo search interaction", () => {
   it("ignores a canceled response and clears photos/results when identity or store changes", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!; let finish!: (response: Response) => void;
     vi.mocked(fetch).mockImplementation((url, init) => init?.method === "POST" && !String(url).endsWith("/prepare") ? new Promise((resolve) => { finish = resolve; }) : original(url, init));
-    const view = render(screen()); await select(view); fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+    const view = render(screen()); await select(view);
     await waitFor(() => expect(finish).toBeDefined());
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await act(async () => finish(Response.json(result))); expect(view.queryByText("Red cup")).toBeNull();
@@ -80,7 +80,7 @@ describe("store photo search interaction", () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ configured: false, progress }));
     const view = render(screen()); fireEvent.click(view.getByRole("button", { name: "Search by photo" }));
     await view.findByText(messages.productPhotoSearch.notConnected);
-    expect((view.getByRole("button", { name: "Find similar" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((view.getByRole("button", { name: "Upload a photo" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(view.queryByText(messages.productPhotoSearch.notConnected)).toBeNull());
   });
@@ -90,7 +90,7 @@ it("supports a read-only selection in POS without navigating or mutating a sale"
   const view = render(<NextIntlClientProvider locale="en" messages={messages}>
     <ProductPhotoSearchButton identityKey="staff-org" storeId="s1" stores={[{ id: "s1", name: "Shop" }]} selectionMode="preview" />
   </NextIntlClientProvider>);
-  await select(view); fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+  await select(view);
   await view.findByText("Red cup"); fireEvent.click(view.getByRole("button", { name: "Choose product Red cup" }));
   await view.findByText("Selected product"); expect(boundary.push).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Back to similar products" })); expect(view.queryByText("Selected product")).toBeNull();
@@ -104,7 +104,7 @@ it("passes the explicitly chosen product to the checkout and closes the dialog",
       stores={[{ id: "s1", name: "Shop" }]} onSelectProduct={onSelectProduct} />
   </NextIntlClientProvider>);
   await select(view);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
   await view.findByText("Red cup");
   expect(onSelectProduct).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Choose product Red cup" }));
@@ -118,7 +118,7 @@ it("finds a product without waiting for the status request and ignores its late 
   vi.mocked(fetch).mockImplementationOnce(() => new Promise((resolve) => { finishStatus = resolve; }));
   const view = render(screen());
   await select(view);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
   await view.findByText("Red cup");
   expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
     "/api/products/photo-search?storeId=s1&availability=1", "/api/products/photo-search",
@@ -137,18 +137,17 @@ it("shows the connection message if search starts before status returns and sear
     .mockResolvedValueOnce(Response.json({ message: "photoSearchNotConfigured" }, { status: 503 }));
   const view = render(screen());
   await select(view);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
   await view.findByText(messages.productPhotoSearch.notConnected);
-  expect((view.getByRole("button", { name: "Find similar" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(view.getByRole("alert").textContent).toContain(messages.productPhotoSearch.notConnected);
 });
 
 it("shows distinct lookalike SKUs and requires choosing the intended candidate", async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation((url, init) => init?.method === "POST" && !String(url).endsWith("/prepare")
     ? Promise.resolve(Response.json({ ...result, items: [result.items[0], { ...result.items[0], id: "p2", name: "Blue cup", sku: "CUP-BLUE" }] })) : original(url, init));
-  const view = render(screen()); await select(view); fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+  const view = render(screen()); await select(view);
   await view.findByText("Blue cup"); expect(view.getByText("CUP-BLUE")).toBeTruthy();
-  expect(view.getByText(messages.productPhotoSearch.compareVariants)).toBeTruthy();
   expect(boundary.push).not.toHaveBeenCalled();
   fireEvent.click(view.getByText("Blue cup")); expect(boundary.push).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Choose product Blue cup" }));
@@ -159,8 +158,8 @@ it("searches ready photos immediately while other photos are pending", async () 
   const pending = { ...progress, total: 10, ready: 3, failed: 1, pending: 6 };
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ configured: true, progress: pending }))
     .mockResolvedValueOnce(Response.json({ ...result, progress: pending, partial: true }));
-  const view = render(screen()); await select(view);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+  const view = render(screen());
+  await select(view);
   await view.findByText("Red cup");
   expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   const [url, request] = vi.mocked(fetch).mock.calls[1];
@@ -169,29 +168,24 @@ it("searches ready photos immediately while other photos are pending", async () 
   expect(view.getByText("Searched a subset of photos: 3 of 10. Failed to process: 1.")).toBeTruthy();
 });
 
-it("queues a new catalog once and releases the form while photos prepare in the background", async () => {
-  const pending = { ...progress, ready: 0, pending: 1 };
-  vi.mocked(fetch)
-    .mockResolvedValueOnce(Response.json({ configured: true }))
-    .mockResolvedValueOnce(Response.json({ message: "photoSearchPreparing" }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json({ progress: pending }))
-    .mockResolvedValueOnce(Response.json(result));
+it("reports real catalog progress only, and cancel removes loading feedback", async () => {
+  const pending = { ...progress, total: 10, ready: 0, failed: 1, pending: 9 };
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!init?.method) return Response.json({ configured: true });
+    return String(url).endsWith("/prepare") ? Response.json({ progress: pending })
+      : Response.json({ message: "photoSearchPreparing" }, { status: 409 });
+  });
   const view = render(screen()); await select(view);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
-  await view.findByText(messages.productPhotoSearch.backgroundPreparation);
-  expect(vi.mocked(fetch)).toHaveBeenCalledTimes(3);
-  expect(view.queryByRole("progressbar")).toBeNull();
-  expect(view.getByText("cup.jpg")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
-  await view.findByText("Red cup");
-  expect(vi.mocked(fetch)).toHaveBeenCalledTimes(4);
+  const bar = await view.findByRole("progressbar"); expect(bar.getAttribute("value")).toBe("1"); expect(bar.getAttribute("max")).toBe("10");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  expect(view.queryByRole("progressbar")).toBeNull(); expect(view.queryByText(messages.productPhotoSearch.searching)).toBeNull();
 });
 
 it("keeps incomplete results explicit and does not manufacture a confidence percentage", async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation((url, init) => init?.method === "POST" && !String(url).endsWith("/prepare")
     ? Promise.resolve(Response.json({ ...result, partial: true, progress: { ...progress, total: 2, failed: 1 } })) : original(url, init));
-  const view = render(screen()); await select(view); fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+  const view = render(screen()); await select(view);
   await view.findByText("Red cup"); expect(view.getByText("Searched a subset of photos: 1 of 2. Failed to process: 1.")).toBeTruthy();
   expect(view.getByRole("button", { name: "Retry photo preparation" })).toBeTruthy();
   expect(view.container.textContent).not.toMatch(/\d+%/);
@@ -207,16 +201,19 @@ it("sends the selected region, supports the whole photo, and keeps OCR evidence 
   fireEvent.click(view.getByRole("button", { name: "Select product area" }));
   fireEvent.click(await view.findByRole("button", { name: "Set test selection" }));
   fireEvent.click(view.getByRole("button", { name: "Use selection" }));
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
   await view.findByText("From text in photo");
-  expect(view.getByText(messages.productPhotoSearch.textOnlyHelp)).toBeTruthy(); expect(boundary.push).not.toHaveBeenCalled();
+  expect(boundary.push).not.toHaveBeenCalled();
   const requests = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === "POST" && !String(url).endsWith("/prepare"));
-  expect(JSON.parse((requests()[0][1]!.body as FormData).get("region") as string)).toEqual({ x: .25, y: .1, width: .5, height: .8 });
+  expect((requests()[0][1]!.body as FormData).get("readText")).toBe("0");
+  expect(JSON.parse((requests()[1][1]!.body as FormData).get("region") as string)).toEqual({ x: .25, y: .1, width: .5, height: .8 });
   fireEvent.click(view.getByRole("button", { name: "Use the whole photo" }));
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
   await view.findByText("From text in photo");
-  const body = requests()[1][1]!.body as FormData;
+  const body = requests()[2][1]!.body as FormData;
   expect(body.get("region")).toBeNull(); expect(body.get("autoRegion")).toBe("0");
+  fireEvent.click(view.getByRole("button", { name: "Search by label" }));
+  await view.findByText(messages.productPhotoSearch.textOnlyHelp);
+  expect((requests()[3][1]!.body as FormData).get("readText")).toBe("1");
 });
 
 it("keeps uploaded markup, names and OCR text outside the active DOM in both preview modes", async () => {
@@ -236,7 +233,7 @@ it("keeps uploaded markup, names and OCR text outside the active DOM in both pre
   expect(preview.getAttribute("src")).toBe("blob:photo");
   Object.defineProperties(preview, { naturalWidth: { value: 800 }, naturalHeight: { value: 600 } });
   fireEvent.load(preview);
-  fireEvent.click(view.getByRole("button", { name: "Find similar" }));
+
   await view.findByText(payload, { selector: "p" });
   expect(view.baseElement.querySelector('svg image')?.getAttribute("href")).toBe("blob:photo");
   expect(view.baseElement.querySelector('script, [onload], [onerror]')).toBeNull();

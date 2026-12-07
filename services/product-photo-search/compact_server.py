@@ -273,15 +273,18 @@ def serve(args, token):
 
         def find_index(self, header, reader, count, deadline, stored=False):
             region, automatic, threshold = header.get('region'), header.get('autoRegion', True), header.get('minScore', 0.68)
+            read_text = header.get('readText', True)
             if (region is not None and not valid_region(region)) or type(automatic) is not bool:
                 raise ValueError('invalidRegion')
+            if type(read_text) is not bool:
+                raise ValueError('invalidTextMode')
             if type(threshold) not in (float, int) or not math.isfinite(threshold) or not 0 <= threshold <= 1:
                 raise ValueError('invalidThreshold')
             image = {'imageBase64': header['imageBase64']}
             if local:
                 descriptions = local.describe(image, region, automatic)
                 remaining(deadline)
-                batches = local.rank(reader, count, descriptions['queries'])
+                batches = local.rank(reader, count, descriptions['queries'], keep_visual=not read_text and count <= 1024)
                 remaining(deadline)
             else:
                 embedder.close()
@@ -290,7 +293,9 @@ def serve(args, token):
             if stored:
                 snapshots.release_vectors(reader, count)
             matches, box, source = select_views(descriptions['regions'], batches, region, threshold)
-            if local:
+            if not read_text:
+                analysis = {'regionSource': source, 'region': box, 'ocrStatus': 'unavailable', 'lines': []}
+            elif local:
                 analysis = local.read_text(image, box, source)
                 remaining(deadline)
             else:

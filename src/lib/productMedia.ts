@@ -25,30 +25,35 @@ export const getProductMediaBaseUrl = () => {
   return value === `https://${PRODUCT_MEDIA_HOST}` ? value : null;
 };
 
-export const resolveProductMediaUrls = (
-  value: string | null | undefined,
-): { previewImageUrl?: string; thumbnailUrl?: string } => {
-  const media = getProductMediaBaseUrl();
+const managedProductMedia = (value: string | null | undefined) => {
+  const base = getProductMediaBaseUrl();
   const legacy = process.env.R2_PUBLIC_BASE_URL?.trim();
-  if (
-    !value ||
-    !media ||
-    !legacy ||
-    process.env.IMAGE_STORAGE_PROVIDER?.trim().toLowerCase() !== "r2"
-  )
-    return {};
+  if (!value || !base || !legacy) return null;
   try {
     const source = new URL(value);
     const prefix = new URL(`${legacy.replace(/\/+$/, "")}/`);
-    if (source.origin !== prefix.origin || !source.pathname.startsWith(prefix.pathname)) return {};
+    if (source.username || source.password || source.origin !== prefix.origin || !source.pathname.startsWith(prefix.pathname))
+      return null;
     const key = source.pathname.slice(prefix.pathname.length);
-    return isProductMediaObjectKey(key)
-      ? {
-          previewImageUrl: `${media}${productMediaPath(key, "preview")}`,
-          thumbnailUrl: `${media}${productMediaPath(key, "thumb")}`,
-        }
-      : {};
+    return isProductMediaObjectKey(key) ? { base, key } : null;
   } catch {
-    return {};
+    return null;
   }
+};
+
+export const resolveProductMediaOriginal = (value: string) => {
+  const media = managedProductMedia(value);
+  return media ? `${media.base}${productMediaPath(media.key)}` : null;
+};
+
+export const resolveProductMediaUrls = (
+  value: string | null | undefined,
+): { previewImageUrl?: string; thumbnailUrl?: string } => {
+  if (process.env.IMAGE_STORAGE_PROVIDER?.trim().toLowerCase() !== "r2") return {};
+  const media = managedProductMedia(value);
+  if (!media) return {};
+  return {
+    previewImageUrl: `${media.base}${productMediaPath(media.key, "preview")}`,
+    thumbnailUrl: `${media.base}${productMediaPath(media.key, "thumb")}`,
+  };
 };

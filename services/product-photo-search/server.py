@@ -19,6 +19,7 @@ import numpy as np
 from retrieval import Searcher
 from vision import Vision, valid_region
 from pipeline import search_views
+from readiness import worker_ready
 
 
 def main():
@@ -65,11 +66,15 @@ def main():
             return hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {token}")
 
         def do_GET(self):
+            if self.path == "/ready":
+                ready = searcher.process.poll() is None and worker_ready()
+                return self.reply(200 if ready else 503, {"ready": ready})
             if not self.authorized():
                 return self.reply(401, {"error": "unauthorized"})
             if self.path != "/health":
                 return self.reply(404, {"error": "notFound"})
-            self.reply(200, {"modelVersion": MODEL_VERSION, "dimension": DIMENSION, "ready": searcher.process.poll() is None, "vision": vision is not None})
+            self.reply(200, {"modelVersion": MODEL_VERSION, "dimension": DIMENSION,
+                             "ready": searcher.process.poll() is None and worker_ready(), "vision": vision is not None})
 
         def do_POST(self):
             if not self.authorized():
@@ -96,13 +101,15 @@ def main():
                     if region is not None and not valid_region(region):
                         raise ValueError('invalidRegion')
                     automatic = request.get('autoRegion', True)
-                    if not isinstance(automatic, bool):
+                    read_text = request.get('readText', True)
+                    if type(automatic) is not bool or type(read_text) is not bool:
                         raise ValueError('invalidRegion')
                     min_score = request.get('minScore', 0.68)
                     if type(min_score) not in (int, float) or not math.isfinite(min_score) or not 0 <= min_score <= 1:
                         raise ValueError('invalidThreshold')
                     rgb = encoder.decode(data)
-                    result = search_views(rgb, encoder, searcher, request['vectorsBase64'], request['groups'], vision, region, automatic, min_score)
+                    result = search_views(rgb, encoder, searcher, request['vectorsBase64'], request['groups'], vision,
+                                          region, automatic, min_score, read_text)
                 self.reply(200, {"modelVersion": MODEL_VERSION, **result})
             except (ValueError, KeyError, TypeError, TimeoutError):
                 self.reply(400, {"error": "invalidInput"})

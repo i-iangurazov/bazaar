@@ -3,9 +3,6 @@
   .enter {
     animation: photo-enter 180ms ease-out both;
   }
-  .card {
-    animation: photo-enter 180ms ease-out both;
-  }
   .scan {
     position: absolute;
     inset: 0;

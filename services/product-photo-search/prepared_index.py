@@ -1,5 +1,6 @@
 """Read one immutable, store-scoped index published by product-photo-index.ts."""
 from contextlib import contextmanager
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ class PreparedPhotoIndexes:
     def __init__(self, root, model_version):
         self.root = root
         self.model_version = model_version
-        self.verified = None
+        self.verified = OrderedDict()
 
     @contextmanager
     def open(self, request):
@@ -58,10 +59,15 @@ class PreparedPhotoIndexes:
                     raise ValueError('invalidSnapshotSize')
             except (KeyError, OSError, TypeError, ValueError) as error:
                 raise RuntimeError('invalidPreparedIndex') from error
-            yield file, {'revision': current_revision, 'count': count, 'withoutPhoto': without}, (stat.st_dev, stat.st_ino, stat.st_mtime_ns, digest)
+            progress = {field: meta[field] for field in ('pending', 'failed') if field in meta}
+            if (any(type(value) is not int or value < 0 for value in progress.values())
+                    or count + sum(progress.values()) > MAX_VECTORS):
+                raise RuntimeError('invalidSnapshotProgress')
+            yield file, {'revision': current_revision, 'count': count, 'withoutPhoto': without, **progress}, (stat.st_dev, stat.st_ino, stat.st_mtime_ns, digest)
 
     def verify(self, file, identity):
-        if self.verified == identity:
+        if identity in self.verified:
+            self.verified.move_to_end(identity)
             return
         digest = hashlib.sha256()
         for block in iter(lambda: file.read(1024 * 1024), b''):
@@ -69,7 +75,9 @@ class PreparedPhotoIndexes:
         if digest.hexdigest() != identity[-1]:
             raise RuntimeError('invalidSnapshotHash')
         file.seek(HEADER_BYTES)
-        self.verified = identity
+        self.verified[identity] = None
+        if len(self.verified) > 64:
+            self.verified.popitem(last=False)
 
     @staticmethod
     def release_vectors(file, count):
