@@ -8,7 +8,8 @@
 @tailwind utilities;
 
 :root {
-  --font-sans: "Inter Variable", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --inter-stack: "Inter Variable", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: var(--inter-stack);
   --font-jost: "Jost";
   --font-inter: "Inter Variable", "Inter";
   --font-roboto: "Roboto";
@@ -526,6 +527,23 @@ html[data-mobile-keyboard-open]:not(.native-ios) [role="dialog"]:is([class~="ins
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Dashboard";
+  src: url("/fonts/inter/InterDashboard.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0, U+00AB, U+00B0, U+00B7, U+00BB, U+00D7, U+00F7, U+0301,
+    U+0400-045F, U+0490-0491, U+04A2-04A3, U+04AE-04AF, U+04E8-04E9, U+2010-2015, U+2018-201F,
+    U+2022, U+2026, U+202F, U+2030, U+20AC, U+20BD, U+2116, U+2212;
+}
+
+@media (max-width: 767px) {
+  html[data-web-dashboard] {
+    --font-sans: "Inter Dashboard", var(--inter-stack);
+  }
 }
 
 @media (min-width: 768px) {

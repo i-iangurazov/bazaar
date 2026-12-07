@@ -65,7 +65,13 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
   const bundledRussianNamespaces = webDashboard && locale === "ru" ? Object.keys(messages) : undefined;
 
   return (
-    <html lang={toIntlLocale(locale ?? defaultLocale)} className={htmlClassName} data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html
+      lang={toIntlLocale(locale ?? defaultLocale)}
+      className={htmlClassName}
+      data-scroll-behavior="smooth"
+      data-web-dashboard={webDashboard ? "" : undefined}
+      suppressHydrationWarning
+    >
       <head>
         <link
           rel="preload"
@@ -73,7 +79,18 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
           as="font"
           type="font/woff2"
           crossOrigin="anonymous"
+          media={webDashboard ? "(min-width: 768px)" : undefined}
         />
+        {webDashboard ? (
+          <link
+            rel="preload"
+            href="/fonts/inter/InterDashboard.woff2"
+            as="font"
+            type="font/woff2"
+            crossOrigin="anonymous"
+            media="(max-width: 767px)"
+          />
+        ) : null}
       </head>
       <body className="min-h-screen bg-background font-sans">
         <Providers

@@ -3,7 +3,7 @@
 import { appRoutes } from "@/lib/appRoutes";
 import { getMobilePageTitle } from "@/lib/mobile-page-title";
 
-import { useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
@@ -27,7 +27,7 @@ import { PwaInstallButton } from "@/components/pwa-install-button";
 import { SignOutButton } from "@/components/signout-button";
 import { ScanInput } from "@/components/ScanInput";
 import { GlobalPhotoSearch } from "@/components/products/global-photo-search";
-import { CommandPalette } from "@/components/command-palette";
+import type { CommandPalette as CommandPaletteComponent } from "@/components/command-palette";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalFooter } from "@/components/ui/modal";
 import {
@@ -222,6 +222,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
   const mobileRouteHasOwnInput =
     normalizedPath === "/products" || normalizedPath === "/sales/orders" || normalizedPath === "/baam";
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [CommandPalette, setCommandPalette] = useState<typeof CommandPaletteComponent | null>(null);
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [verificationResent, setVerificationResent] = useState(false);
   const [groupState, setGroupState] = useState<Record<NavGroupId, boolean>>(defaultGroupState);
@@ -232,6 +233,31 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
     groupId: NavGroupId;
   } | null>(null);
   const { toast } = useToast();
+  const openCommandPalette = useCallback(async () => {
+    if (commandPaletteOpen) return;
+    setCommandPaletteOpen(true);
+    if (CommandPalette) return;
+    try {
+      const { CommandPalette: LoadedCommandPalette } = await import("@/components/command-palette");
+      setCommandPalette(() => LoadedCommandPalette);
+    } catch {
+      setCommandPaletteOpen(false);
+      toast({ variant: "error", description: tErrors("genericMessage") });
+    }
+  }, [commandPaletteOpen, CommandPalette, toast, tErrors]);
+
+  useEffect(() => {
+    if (normalizedPath === "/pos/sell") return;
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        void openCommandPalette();
+      }
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [normalizedPath, openCommandPalette]);
+
   const profileQuery = trpc.userSettings.getMyProfile.useQuery(undefined, {
     enabled: Boolean(user.organizationId),
   });
@@ -1149,7 +1175,8 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => setCommandPaletteOpen(true)}
+                    aria-busy={(commandPaletteOpen && !CommandPalette) || undefined}
+                    onClick={() => { void openCommandPalette(); }}
                     size="default"
                     className="h-9 w-full justify-start rounded-[var(--radius)] border border-sidebar-border bg-card text-sidebar-foreground shadow-sm hover:bg-sidebar-accent group-data-[state=collapsed]/sidebar-wrapper:mx-auto group-data-[state=collapsed]/sidebar-wrapper:w-10 group-data-[state=collapsed]/sidebar-wrapper:px-0 group-data-[state=collapsed]/sidebar-wrapper:shadow-none [&>svg]:h-4 [&>svg]:w-4"
                     aria-label={tCommand("openButton")}
@@ -1274,7 +1301,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                 </ModalFooter>
               </div>
             </Modal>
-            <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />
+            {CommandPalette ? <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} /> : null}
             <GuidanceOverlay />
           </div>
         )}

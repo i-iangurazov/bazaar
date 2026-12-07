@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -22,6 +22,7 @@ import {
   productPhotoSearchMaxBytes, type ProductPhotoProgress, type ProductPhotoRegion, type ProductPhotoSearchResult,
 } from "@/lib/productPhotoSearch";
 import { cn } from "@/lib/utils";
+import { ProductPhotoSearchTrigger } from "./product-photo-search-trigger";
 import styles from "./product-photo-search.module.css";
 
 const ProductPhotoRegionEditor = dynamic(
@@ -32,6 +33,7 @@ type Props = {
   identityKey: string; storeId: string; stores: { id: string; name: string }[];
   disabled?: boolean; selectionMode?: "card" | "preview"; iconOnly?: boolean; iconOnMobile?: boolean;
   loadingStores?: boolean; storeError?: boolean; onRetryStores?: () => void; onSelectProduct?: (productId: string) => void;
+  open?: boolean; onOpenChange?: (open: boolean) => void; returnFocusRef?: RefObject<HTMLElement | null>;
 };
 
 type View = { region: ProductPhotoRegion | null; automatic: boolean };
@@ -87,6 +89,7 @@ export function ProductPhotoSearchButton(props: Props) {
 function Workspace({
   storeId, stores, disabled, selectionMode = "card", iconOnly, iconOnMobile,
   loadingStores, storeError, onRetryStores, onSelectProduct,
+  open: controlledOpen, onOpenChange, returnFocusRef,
 }: Props) {
   const t = useTranslations("productPhotoSearch");
   const common = useTranslations("common");
@@ -94,7 +97,8 @@ function Workspace({
   const locale = useLocale();
   const router = useRouter();
   const storeField = useId();
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = controlledOpen ?? localOpen;
   const [selectedStore, setSelectedStore] = useState(storeId);
   const [file, setFile] = useState<File | null>(null);
   const [previewFile, setPreviewFile] = useState<File | null>(null);
@@ -169,7 +173,8 @@ function Workspace({
 
   function changeOpen(value: boolean) {
     if (!value) { resetPhoto(); statusController.current?.abort(); }
-    setOpen(value);
+    if (controlledOpen === undefined) setLocalOpen(value);
+    onOpenChange?.(value);
   }
 
   type Search = { input: File; store: string; regionView?: View; text?: boolean; retryImages?: boolean };
@@ -289,14 +294,17 @@ function Workspace({
   const waiting = !busy && !result && !!progress?.pending && !progress.ready && !error;
 
   return <>
-    <Button type="button" variant="secondary" size={iconOnly ? "icon" : "default"}
-      className={cn(iconOnly && "h-11 w-11 shrink-0 md:h-9 md:w-9", iconOnMobile && "max-md:h-11 max-md:w-11 max-md:shrink-0 max-md:p-0")}
-      aria-label={t("open")} title={t("open")} aria-haspopup="dialog" aria-expanded={open}
-      disabled={disabled || (!stores.length && !loadingStores && !storeError)} onClick={() => setOpen(true)}>
-      <Camera className="h-4 w-4" aria-hidden />
-      {!iconOnly ? <span className={cn(iconOnMobile && "hidden md:inline")}>{t("open")}</span> : null}
-    </Button>
+    {controlledOpen === undefined ? (
+      <ProductPhotoSearchTrigger
+        open={open}
+        onOpen={() => changeOpen(true)}
+        disabled={disabled || (!stores.length && !loadingStores && !storeError)}
+        iconOnly={iconOnly}
+        iconOnMobile={iconOnMobile}
+      />
+    ) : null}
     <Modal open={open} onOpenChange={changeOpen} title={t("open")} bodyClassName="p-0 sm:p-0"
+      returnFocusRef={returnFocusRef}
       headerClassName="items-center max-sm:pt-[max(1rem,env(safe-area-inset-top))]"
       className={cn(
         "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:border-0 sm:rounded-2xl sm:data-[state=open]:-translate-y-1/2 sm:data-[state=closed]:-translate-y-1/2",

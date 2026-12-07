@@ -31,6 +31,8 @@ THE SOFTWARE.
 
 Inter Variable is bundled in `public/fonts/inter/` under the SIL Open Font License 1.1. The complete notice is in `public/fonts/inter/OFL.txt`. Font source: Frappe Framework `frappe/public/css/fonts/inter/InterVariable.woff2`; upstream https://github.com/rsms/inter.
 
+`InterDashboard.woff2` is a subset of the bundled variable font under the same license. It retains both variation axes and is generated with `pyftsubset InterVariable.woff2 --unicodes='<Inter Dashboard unicode-range in globals.css>' --layout-features+=tnum,pnum,cv11,ss01,ss02 --flavor=woff2 --output-file=InterDashboard.woff2`.
+
 ## Lucide
 
 Lucide icons are used through the `lucide-react` package under the ISC license. The package retains its upstream copyright and license notices. https://github.com/lucide-icons/lucide

@@ -131,6 +131,7 @@ export const CommandPalette = ({
   );
 
   useEffect(() => {
+    if (isControlled) return;
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -139,7 +140,7 @@ export const CommandPalette = ({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [setOpen]);
+  }, [isControlled, setOpen]);
 
   useEffect(() => {
     if (isOpen) {
