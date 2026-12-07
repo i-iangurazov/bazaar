@@ -7,6 +7,10 @@ import { AuthBrand } from "@/components/auth-brand";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { LoginForm } from "@/components/login-form";
 
+// The sign-in page renders only local messages and theme. Credential checks
+// stay on the auth API while the form can be rendered near the browser.
+export const runtime = "edge";
+
 const accountLink = "inline-flex min-h-11 items-center justify-center rounded-md px-2 text-center text-sm font-semibold leading-snug text-primary hover:bg-primary/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
 export const generateMetadata = async (): Promise<Metadata> => {

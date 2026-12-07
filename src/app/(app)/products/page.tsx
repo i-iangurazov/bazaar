@@ -739,13 +739,6 @@ const ProductsPage = () => {
     ],
     [t, tInventory],
   );
-  const productsCategoriesQuery = trpc.productCategories.list.useQuery(undefined, {
-    enabled: productsTableStateReady,
-    staleTime: 60_000,
-    refetchOnMount: true,
-    refetchOnWindowFocus: true,
-    trpc: { abortOnUnmount: true },
-  });
   const productsBootstrapInput = useMemo(
     () => ({
       search: search || undefined,
@@ -789,6 +782,13 @@ const ProductsPage = () => {
   const storeId = productsData?.selectedStoreId ?? "";
   const productsError = productsBootstrapQuery.error;
   const productsLoading = !productsError && !productsData;
+  const productsCategoriesQuery = trpc.productCategories.list.useQuery(undefined, {
+    enabled: productsTableStateReady && !productsLoading,
+    staleTime: 60_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+    trpc: { abortOnUnmount: true },
+  });
   const stores = useMemo(
     () => productsData?.stores ?? [],
     [productsData?.stores],
