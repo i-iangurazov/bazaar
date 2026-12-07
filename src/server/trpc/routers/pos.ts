@@ -38,6 +38,7 @@ import {
   editCompletedSaleReturn,
   getActivePosSaleDraft,
   getCurrentRegisterShift,
+  getCurrentRegisterShiftHeader,
   getPosEntry,
   getPosSale,
   getSaleReturn,
@@ -262,6 +263,20 @@ export const posRouter = router({
   }),
 
   shifts: router({
+    currentHeader: protectedProcedure
+      .input(z.object({ registerId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        try {
+          return await getCurrentRegisterShiftHeader({
+            organizationId: ctx.user.organizationId,
+            registerId: input.registerId,
+            user: ctx.user,
+          });
+        } catch (error) {
+          throw toTRPCError(error);
+        }
+      }),
+
     current: protectedProcedure
       .input(z.object({ registerId: z.string().min(1) }))
       .query(async ({ ctx, input }) => {

@@ -763,7 +763,7 @@ const PosSellPage = () => {
     };
   }, []);
 
-  const shiftQuery = trpc.pos.shifts.current.useQuery(
+  const shiftQuery = trpc.pos.shifts.currentHeader.useQuery(
     { registerId },
     {
       enabled: Boolean(registerSelectionReady && registerId),
@@ -807,6 +807,18 @@ const PosSellPage = () => {
       void refetchActiveDraft({ cancelRefetch: true });
     }
   }, [activeShiftId, refetchActiveDraft, registerShiftId]);
+
+  const warmDraftId = warmRegister && activeDraftQuery.data?.shiftId === registerShiftId
+    ? activeDraftQuery.data?.id
+    : null;
+  const hasReceiptDeepLink = Boolean(requestedReceiptId || searchParams.get("mode") === "edit");
+  useEffect(() => {
+    if (!warmDraftId || saleId || journalEditSaleId || lastCompletedSale || hasReceiptDeepLink) {
+      return;
+    }
+    // The cart adopts this receipt only after the current shift is confirmed.
+    void trpcUtils.pos.sales.get.prefetch({ saleId: warmDraftId });
+  }, [hasReceiptDeepLink, journalEditSaleId, lastCompletedSale, saleId, trpcUtils, warmDraftId]);
 
   const requestedReceiptQuery = trpc.pos.sales.get.useQuery(
     { saleId: requestedReceiptId ?? "" },
@@ -977,9 +989,11 @@ const PosSellPage = () => {
 
   const createDraftMutation = trpc.pos.sales.createDraft.useMutation({
     onSuccess: async (_draft, variables) => {
-      await trpcUtils.pos.shifts.current
-        .invalidate({ registerId: variables.registerId })
-        .catch(() => undefined);
+      const input = { registerId: variables.registerId };
+      await Promise.all([
+        trpcUtils.pos.shifts.current.invalidate(input),
+        trpcUtils.pos.shifts.currentHeader.invalidate(input),
+      ]).catch(() => undefined);
     },
     onError: (error) => {
       toast({ variant: "error", description: translateError(tErrors, error) });
@@ -1831,7 +1845,8 @@ const PosSellPage = () => {
   const hasOpenShift = Boolean(shiftQuery.data?.id);
   const shiftStatePending = registersQuery.isInitialLoading ||
     (!registersQuery.isError && !registerSelectionReady) ||
-    (Boolean(registerId) && shiftQuery.isInitialLoading);
+    (Boolean(registerId) &&
+      (shiftQuery.isInitialLoading || (shiftQuery.isFetching && shiftQuery.data === null)));
   const shiftStateError = registersQuery.isError || (shiftQuery.isError && !shiftQuery.data);
   const entryError = registersQuery.error ?? shiftQuery.error;
   const retryEntry = () => registersQuery.isError ? registersQuery.refetch() : shiftQuery.refetch();

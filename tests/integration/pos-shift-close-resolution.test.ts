@@ -30,6 +30,95 @@ describeDb("POS shift close resolution", () => {
     return { ...f, register, shift, cashier, manager, admin, draft };
   }
 
+  it("reads the checkout shift and saved receipt without posting any operations", async () => {
+    const f = await setup();
+    const input = { registerId: f.register.id };
+    expect(await f.cashier.pos.shifts.currentHeader(input)).toMatchObject({
+      id: f.shift.id,
+      currencyCode: "KGS",
+    });
+    // Checkout must keep the original shift currency even if the store changes it.
+    await prisma.store.update({
+      where: { id: f.store.id },
+      data: { currencyCode: "USD", currencyRateKgsPerUnit: 87 },
+    });
+    const saved = await f.draft();
+    const [header, draft, full] = await Promise.all([
+      f.cashier.pos.shifts.currentHeader(input),
+      f.cashier.pos.sales.activeDraft(input),
+      f.cashier.pos.shifts.current(input),
+    ]);
+    expect(header).toMatchObject({
+      id: f.shift.id,
+      registerId: f.register.id,
+      openedAt: f.shift.openedAt,
+      openedBy: { id: f.cashierUser.id },
+      openingCashKgs: 0,
+      currencyCode: "KGS",
+      store: { id: f.store.id, currencyCode: "USD" },
+    });
+    expect(header).not.toHaveProperty("activeReceipts");
+    expect(full?.activeReceipts).toMatchObject([{ id: saved.id, lineCount: 1 }]);
+    expect(draft).toMatchObject({ id: saved.id, shiftId: header?.id });
+    expect(await f.manager.pos.sales.activeDraft(input)).toBeNull();
+    expect(await f.cashier.pos.sales.get({ saleId: saved.id })).toMatchObject({
+      id: saved.id,
+      shiftId: header?.id,
+      status: "DRAFT",
+      lines: [{ productId: f.product.id, qty: 2 }],
+    });
+    expect(await prisma.customerOrder.count()).toBe(1);
+    expect(await prisma.salePayment.count()).toBe(0);
+    expect(await prisma.stockMovement.count()).toBe(0);
+
+    await f.cashier.pos.sales.cancelDraft({ saleId: saved.id });
+    await f.cashier.pos.shifts.close({
+      shiftId: f.shift.id,
+      closingCashCountedKgs: 0,
+      idempotencyKey: randomUUID(),
+    });
+    expect(await f.cashier.pos.shifts.currentHeader(input)).toBeNull();
+  });
+
+  it("applies the existing authorization and subscription checks to checkout shift reads", async () => {
+    const f = await setup();
+    const input = { registerId: f.register.id };
+    await expect(createTestCaller().pos.shifts.currentHeader(input)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    const otherOrg = await prisma.organization.create({
+      data: { name: "Other POS organization", plan: "ENTERPRISE" },
+    });
+    const otherAdmin = await prisma.user.create({
+      data: {
+        organizationId: otherOrg.id,
+        name: "Other Admin",
+        email: "other-pos-admin@test.local",
+        passwordHash: "hash",
+        role: "ADMIN",
+      },
+    });
+    expect(await createTestCaller(otherAdmin).pos.shifts.currentHeader(input)).toBeNull();
+
+    await prisma.userStoreAccess.deleteMany({
+      where: { userId: f.cashierUser.id, storeId: f.store.id },
+    });
+    await expect(f.cashier.pos.shifts.currentHeader(input)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "storeAccessDenied",
+    });
+    expect(await f.admin.pos.shifts.currentHeader(input)).toMatchObject({ id: f.shift.id });
+
+    await prisma.organization.update({
+      where: { id: f.org.id },
+      data: { subscriptionStatus: "CANCELED" },
+    });
+    await expect(f.admin.pos.shifts.currentHeader(input)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "subscriptionInactive",
+    });
+  });
+
   it("lets a cashier cancel a shared held receipt without opening a different active receipt", async () => {
     const f = await setup();
     const held = await f.manager.pos.sales.createDraft({

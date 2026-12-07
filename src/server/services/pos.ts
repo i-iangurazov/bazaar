@@ -1618,47 +1618,67 @@ export const openRegisterShift = async (input: {
   };
 };
 
-export const getCurrentRegisterShift = async (input: {
+type CurrentRegisterShiftInput = {
   organizationId: string;
   registerId: string;
   user?: StoreAccessUser;
-}) =>
-  prisma.$transaction(
-    async (tx) => {
-      const shift = await tx.registerShift.findFirst({
-        where: {
-          organizationId: input.organizationId,
-          registerId: input.registerId,
-          status: RegisterShiftStatus.OPEN,
-        },
-        include: {
-          register: { select: { id: true, name: true, code: true } },
-          store: {
+};
+
+export const getCurrentRegisterShiftHeader = async (
+  input: CurrentRegisterShiftInput,
+  client: Prisma.TransactionClient = prisma,
+) => {
+  const shift = await client.registerShift.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      registerId: input.registerId,
+      status: RegisterShiftStatus.OPEN,
+    },
+    include: {
+      register: { select: { id: true, name: true, code: true } },
+      store: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          allowNegativeStock: true,
+          currencyCode: true,
+          currencyRateKgsPerUnit: true,
+          complianceProfile: {
             select: {
-              id: true,
-              name: true,
-              code: true,
-              allowNegativeStock: true,
-              currencyCode: true,
-              currencyRateKgsPerUnit: true,
-              complianceProfile: {
-                select: {
-                  enableMarking: true,
-                  markingMode: true,
-                },
-              },
+              enableMarking: true,
+              markingMode: true,
             },
           },
-          openedBy: { select: { id: true, name: true } },
         },
-        orderBy: { openedAt: "desc" },
-      });
+      },
+      openedBy: { select: { id: true, name: true } },
+    },
+    orderBy: { openedAt: "desc" },
+  });
 
+  if (!shift) {
+    return null;
+  }
+  if (input.user) {
+    await assertUserCanAccessStore(client, input.user, shift.store.id);
+  }
+
+  return {
+    ...shift,
+    openingCashKgs: toMoney(shift.openingCashKgs),
+    closingCashCountedKgs:
+      shift.closingCashCountedKgs === null ? null : toMoney(shift.closingCashCountedKgs),
+    expectedCashKgs: shift.expectedCashKgs === null ? null : toMoney(shift.expectedCashKgs),
+  };
+};
+
+export const getCurrentRegisterShift = async (input: CurrentRegisterShiftInput) =>
+  prisma.$transaction(
+    async (tx) => {
+      const shift = await getCurrentRegisterShiftHeader(input, tx);
       if (!shift) {
         return null;
-      }
-      if (input.user) {
-        await assertUserCanAccessStore(tx, input.user, shift.store.id);
       }
 
       const draftReceiptWhere = {
@@ -1774,10 +1794,6 @@ export const getCurrentRegisterShift = async (input: {
           canCancel: true,
         })),
         returnDraftCount,
-        openingCashKgs: toMoney(shift.openingCashKgs),
-        closingCashCountedKgs:
-          shift.closingCashCountedKgs === null ? null : toMoney(shift.closingCashCountedKgs),
-        expectedCashKgs: shift.expectedCashKgs === null ? null : toMoney(shift.expectedCashKgs),
       };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },

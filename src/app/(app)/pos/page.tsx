@@ -99,23 +99,18 @@ const PosEntryPage = () => {
 
   const openShiftMutation = trpc.pos.shifts.open.useMutation({
     onSuccess: async (shift) => {
+      const input = { registerId: shift.registerId };
       try {
         await Promise.all([
-          trpcUtils.pos.entry.invalidate({ registerId: shift.registerId }),
-          trpcUtils.pos.shifts.current.invalidate({ registerId: shift.registerId }),
+          trpcUtils.pos.entry.invalidate(input, { refetchType: "none" }),
+          trpcUtils.pos.shifts.current.invalidate(input, { refetchType: "none" }),
+          trpcUtils.pos.shifts.currentHeader.cancel(input),
         ]);
-        await Promise.all([
-          trpcUtils.pos.entry.fetch({ registerId: shift.registerId }),
-          trpcUtils.pos.shifts.current.fetch({ registerId: shift.registerId }),
-        ]);
+        await trpcUtils.pos.shifts.currentHeader.fetch(input, { staleTime: 0 });
       } catch {
-        // Opening the shift is authoritative. Keep both views stale so their
-        // always-on-mount fetch retries instead of rendering a cached closed state.
-        void trpcUtils.pos.entry
-          .invalidate({ registerId: shift.registerId })
-          .catch(() => undefined);
-        void trpcUtils.pos.shifts.current
-          .invalidate({ registerId: shift.registerId })
+        // The shift is already open. Checkout can retry the read on mount.
+        void trpcUtils.pos.shifts.currentHeader
+          .invalidate(input, { refetchType: "none" })
           .catch(() => undefined);
       }
       setOpenShiftDialogOpen(false);

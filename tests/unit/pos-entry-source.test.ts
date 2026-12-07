@@ -90,11 +90,11 @@ describe("pos entry navigation", () => {
     expect(entrySource).toContain('refetchOnMount: "always"');
     expect(entrySource).toContain("staleTime: 0");
     expect(entrySource).toContain(
-      "trpcUtils.pos.shifts.current.fetch({ registerId: shift.registerId })",
+      "trpcUtils.pos.shifts.currentHeader.fetch(input, { staleTime: 0 })",
     );
     // Blocker counts come from the server; fabricated optimistic rows caused stale warnings.
     expect(sellSource).not.toContain("trpcUtils.pos.shifts.current.setData");
-    expect(sellSource).toContain(".invalidate({ registerId: variables.registerId })");
+    expect(sellSource).toContain("trpcUtils.pos.shifts.current.invalidate(input)");
     expect(sellSource).toContain("const shiftStatePending =");
     expect(sellSource).toContain("const shiftStateError =");
     expect(shiftsSource).toContain('refetchOnMount: "always"');
