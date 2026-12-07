@@ -776,7 +776,7 @@ const OnboardingPage = () => {
                 <Link href="/purchase-orders">{t("steps.receive.openPo")}</Link>
               </Button>
               <Button asChild variant="secondary">
-                <Link href="/products">{t("steps.receive.printTags")}</Link>
+                <Link href="/products" prefetch={false}>{t("steps.receive.printTags")}</Link>
               </Button>
               {steps.receive === "pending" ? (
                 <Button

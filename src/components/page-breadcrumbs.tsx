@@ -274,6 +274,7 @@ export const PageBreadcrumbs = () => {
               ) : (
                 <Link
                   href={crumb.href === returnPath ? returnTo : crumb.href}
+                  prefetch={crumb.href === "/products" ? false : undefined}
                   aria-label={index === 0 ? crumb.label : undefined}
                   className="inline-flex h-7 max-w-[44vw] items-center gap-1 rounded-sm px-1 font-normal text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:max-w-[240px]"
                 >

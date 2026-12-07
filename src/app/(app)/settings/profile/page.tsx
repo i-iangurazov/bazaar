@@ -705,7 +705,7 @@ const ProfilePage = () => {
                           <FormLabel>{t("business.retailWholesaleEnabled")}</FormLabel>
                           <FormDescription>{t("business.retailWholesaleHint")}</FormDescription>
                           {businessData?.organization.retailWholesaleEnabled ? (
-                            <Link href="/products" className="mt-2 inline-block text-sm text-primary underline underline-offset-4">
+                            <Link href="/products" prefetch={false} className="mt-2 inline-block text-sm text-primary underline underline-offset-4">
                               {t("business.editProductPrices")}
                             </Link>
                           ) : null}

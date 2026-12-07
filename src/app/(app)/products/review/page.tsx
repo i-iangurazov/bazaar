@@ -28,7 +28,7 @@ export default function ProductReviewPage() {
         subtitle={t("hint")}
         action={
           <Button asChild variant="secondary">
-            <Link href="/products">
+            <Link href="/products" prefetch={false}>
               <BackIcon className="h-4 w-4" aria-hidden />
               {common("back")}
             </Link>

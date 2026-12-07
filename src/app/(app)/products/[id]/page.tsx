@@ -1205,6 +1205,7 @@ const ProductDetailPage = () => {
         eyebrow={
           <Link
             href={productEditReturnPath}
+            prefetch={productEditReturnPath === "/products" ? false : undefined}
             className="text-muted-foreground hover:text-foreground"
           >
             {tCommon("back")}

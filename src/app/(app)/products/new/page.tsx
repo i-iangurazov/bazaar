@@ -399,6 +399,7 @@ const NewProductPage = () => {
         eyebrow={
           <Link
             href={productCreateBackHref}
+            prefetch={productCreateBackHref === "/products" ? false : undefined}
             className="text-muted-foreground hover:text-foreground"
           >
             {tCommon("back")}
