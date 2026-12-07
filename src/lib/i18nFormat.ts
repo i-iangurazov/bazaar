@@ -15,13 +15,13 @@ export const formatCurrency = (
 export const formatNumber = (value: number, locale: string, options?: Intl.NumberFormatOptions) =>
   new Intl.NumberFormat(toIntlLocale(locale), options).format(value);
 
-const dateFormatter = (locale: string, includeTime = false) => {
+const dateFormatter = (locale: string, includeTime = false, numericKyrgyz = false) => {
   const intlLocale = toIntlLocale(locale);
   // Some browser ICU bundles omit Kyrgyz and silently fall back to English.
   // A numeric day.month.year keeps the date readable without changing language.
   const numericFallback =
     normalizeLocale(locale) === "kg" &&
-    Intl.DateTimeFormat.supportedLocalesOf([intlLocale]).length === 0;
+    (numericKyrgyz || Intl.DateTimeFormat.supportedLocalesOf([intlLocale]).length === 0);
   return new Intl.DateTimeFormat(numericFallback ? "ru" : intlLocale, {
     year: "numeric",
     month: numericFallback ? "2-digit" : "short",
@@ -31,8 +31,8 @@ const dateFormatter = (locale: string, includeTime = false) => {
   });
 };
 
-export const formatDate = (value: Date | string | number, locale: string) =>
-  dateFormatter(locale).format(new Date(value));
+export const formatDate = (value: Date | string | number, locale: string, numericKyrgyz = false) =>
+  dateFormatter(locale, false, numericKyrgyz).format(new Date(value));
 
-export const formatDateTime = (value: Date | string | number, locale: string) =>
-  dateFormatter(locale, true).format(new Date(value));
+export const formatDateTime = (value: Date | string | number, locale: string, numericKyrgyz = false) =>
+  dateFormatter(locale, true, numericKyrgyz).format(new Date(value));

@@ -17,6 +17,14 @@ it("retains native Kyrgyz month names when supported", () => {
     }).format(new Date(instant)),
   );
 });
+it("formats the server-rendered dashboard date the same with or without Kyrgyz ICU support", () => {
+  const supportedLocales = vi.spyOn(Intl.DateTimeFormat, "supportedLocalesOf");
+  for (const availableLocales of [["ky-KG"], []]) {
+    supportedLocales.mockReturnValue(availableLocales);
+    expect(formatDate(instant, "kg", true)).toBe("10.09.2026");
+    expect(formatDateTime(instant, "kg", true)).toBe("10.09.2026, 02:15");
+  }
+});
 it("preserves Russian and English formats even if Kyrgyz is unavailable", () => {
   vi.spyOn(Intl.DateTimeFormat, "supportedLocalesOf").mockReturnValue([]);
   expect(formatDate(instant, "ru")).toContain("сент.");

@@ -2,6 +2,7 @@ import { getToken } from "next-auth/jwt";
 import { NextResponse, type NextRequest } from "next/server";
 
 import {
+  dashboardEntryMessagesHeader,
   defaultLocale,
   getLocaleFromAcceptLanguage,
   normalizeLocale,
@@ -175,7 +176,9 @@ const routeRequest = async (request: NextRequest) => {
 
   const forwardedHeaders = new Headers(request.headers);
   forwardedHeaders.delete(marketingLocaleHeader);
+  forwardedHeaders.delete(dashboardEntryMessagesHeader);
   if (marketingLocale) forwardedHeaders.set(marketingLocaleHeader, marketingLocale);
+  if (pathname === "/dashboard") forwardedHeaders.set(dashboardEntryMessagesHeader, "1");
   const response = NextResponse.next({ request: { headers: forwardedHeaders } });
   // First tagged visit wins for 30 days. Never track private app/catalog pages,
   // prefetches or privacy opt-outs; capture happens before any signup navigation.

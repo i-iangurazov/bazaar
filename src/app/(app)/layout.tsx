@@ -7,7 +7,9 @@ import { getServerAuthToken } from "@/server/auth/token";
 import { prisma } from "@/server/db/prisma";
 import { SubscriptionFeatureBoundary } from "@/components/billing/subscription-feature-boundary";
 import { SubscriptionAccessBanner } from "@/components/billing/subscription-access-banner";
+import { DashboardEntryMessages } from "@/components/intl/dashboard-entry-messages";
 import { RouteMessages } from "@/components/intl/route-messages";
+import { dashboardEntryMessagesHeader } from "@/lib/locales";
 import { canAccessAppRoute } from "@/lib/roleAccess";
 import { productsMobileEntryScript } from "@/lib/products-mobile-entry-script";
 
@@ -70,15 +72,19 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
     }
   }
 
+  const isNativeApp = /\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "");
   const enableEarlyProductsEntry = Boolean(
-    token.sub && token.organizationId && !impersonationId &&
-    !/\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "") &&
+    token.sub && token.organizationId && !impersonationId && !isNativeApp &&
     canAccessAppRoute("/products", {
       role, isOrgOwner, isPlatformOwner: Boolean(token.isPlatformOwner),
     }),
   );
+  const WorkspaceMessages = !isNativeApp && !impersonationId &&
+    requestHeaders.get(dashboardEntryMessagesHeader) === "1"
+    ? DashboardEntryMessages
+    : RouteMessages;
   return (
-    <RouteMessages>
+    <WorkspaceMessages>
       {enableEarlyProductsEntry ? <script dangerouslySetInnerHTML={{ __html: productsMobileEntryScript }} /> : null}
       <AppShell
         user={{
@@ -99,7 +105,7 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
           {children}
         </SubscriptionFeatureBoundary>
       </AppShell>
-    </RouteMessages>
+    </WorkspaceMessages>
   );
 };
 

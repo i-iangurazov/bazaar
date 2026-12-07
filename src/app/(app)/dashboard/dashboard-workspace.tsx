@@ -68,6 +68,10 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
   const tOrders = useTranslations("purchaseOrders");
   const tWorkspace = useTranslations("workspace");
   const locale = useLocale();
+  // Server and browser ICU support for Kyrgyz can differ. Use the same numeric
+  // dates and number formatting on both sides when initial data is rendered.
+  const numericKyrgyzDates = entry !== undefined && locale === "kg";
+  const numberLocale = numericKyrgyzDates ? "ru" : locale;
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedStoreId = searchParams.get("storeId") || undefined;
@@ -134,9 +138,9 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
     currencyCode,
   );
   const money = (value: number) =>
-    formatCurrency(convertFromKgs(value, currencyRate, currencyCode), locale, currencyCode);
-  const number = (value: number) => formatNumber(value, locale);
-  const kpiGroupSeparator = new Intl.NumberFormat(toIntlLocale(locale))
+    formatCurrency(convertFromKgs(value, currencyRate, currencyCode), numberLocale, currencyCode);
+  const number = (value: number, options?: Intl.NumberFormatOptions) => formatNumber(value, numberLocale, options);
+  const kpiGroupSeparator = new Intl.NumberFormat(toIntlLocale(numberLocale))
     .formatToParts(1000).find((part) => part.type === "group")?.value;
   // Keep the formatted amount intact; add wrap opportunities only between groups and words.
   const renderKpiValue = (value: string) => value.split(/(\s+)/u).map((part, index) => {
@@ -183,7 +187,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
         {!unchanged ? <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> : null}
         <span className="min-w-0">
           {unchanged ? t("kpi.unchangedSinceYesterday") : t("kpi.comparedToYesterday", {
-            value: `${delta > 0 ? "+" : "−"}${formatNumber(Math.abs(delta), locale, { maximumFractionDigits: 1 })}`,
+            value: `${delta > 0 ? "+" : "−"}${number(Math.abs(delta), { maximumFractionDigits: 1 })}`,
           })}
         </span>
       </span>
@@ -293,7 +297,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
         : business!.grossMarginPercent === null
           ? t("kpi.missingCost")
           : t("grossMargin", {
-              value: formatNumber(business!.grossMarginPercent, locale, {
+              value: number(business!.grossMarginPercent, {
                 maximumFractionDigits: 1,
               }),
             }),
@@ -343,7 +347,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
               {tWorkspace("dailyOverview")}
             </h1>
             <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm">
-              {tWorkspace("todayContext", { date: formatDate(businessDateOnlyToUtc(today), locale) })}
+              {tWorkspace("todayContext", { date: formatDate(businessDateOnlyToUtc(today), locale, numericKyrgyzDates) })}
             </p>
           </div>
           <div className="flex min-w-0 items-center gap-3 sm:flex-col sm:items-stretch sm:gap-1.5">
@@ -457,8 +461,8 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
             <div>
               <CardTitle>{t("salesLast7Days")}</CardTitle>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                {formatDate(businessDateOnlyToUtc(weekStart), locale)} —{" "}
-                {formatDate(businessDateOnlyToUtc(today), locale)}
+                {formatDate(businessDateOnlyToUtc(weekStart), locale, numericKyrgyzDates)} —{" "}
+                {formatDate(businessDateOnlyToUtc(today), locale, numericKyrgyzDates)}
               </p>
             </div>
             <div className="text-right">
@@ -479,9 +483,8 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
                         className="max-w-full truncate text-[10px] tabular-nums text-muted-foreground sm:text-xs"
                         title={money(day.salesKgs)}
                       >
-                        {formatNumber(
+                        {number(
                           convertFromKgs(day.salesKgs, currencyRate, currencyCode),
-                          locale,
                           { maximumFractionDigits: 0 },
                         )}
                       </span>
@@ -489,7 +492,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
                         className="w-full max-w-14 rounded-t-md bg-primary"
                         style={{ height: maxSales > 0 ? `${(day.salesKgs / maxSales) * 75}%` : 0 }}
                         title={tWorkspace("dailySalesPoint", {
-                          date: formatDate(day.date, locale),
+                          date: formatDate(day.date, locale, numericKyrgyzDates),
                           amount: money(day.salesKgs),
                         })}
                       />
@@ -660,7 +663,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
                       {po.supplier?.name ?? tCommon("supplierUnassigned")}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {formatDateTime(po.createdAt, locale)}
+                      {formatDateTime(po.createdAt, locale, numericKyrgyzDates)}
                     </p>
                   </div>
                   <Badge variant="warning">{getPurchaseOrderStatusLabel(tOrders, po.status)}</Badge>
@@ -699,7 +702,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {item.actor?.name ?? tAudit("systemActor")} ·{" "}
-                      {formatDateTime(item.createdAt, locale)}
+                      {formatDateTime(item.createdAt, locale, numericKyrgyzDates)}
                     </p>
                   </li>
                 ))}

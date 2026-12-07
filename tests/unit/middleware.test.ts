@@ -10,6 +10,7 @@ vi.mock("next-auth/jwt", () => ({
 }));
 
 import { isProtectedPath, middleware, protectedPrefixes } from "../../src/middleware";
+import { dashboardEntryMessagesHeader } from "../../src/lib/locales";
 
 const requestFor = (path: string) => new NextRequest(`https://bazaar.test${path}`);
 
@@ -123,5 +124,19 @@ describe("middleware route protection", () => {
     const response = await middleware(requestFor(path));
 
     expect(response.headers.get("location")).toBeNull();
+  });
+
+  it.each([
+    { path: "/dashboard?storeId=store-1", marker: "1" },
+    { path: "/pos", marker: null },
+  ])("sets the dashboard catalog marker from the route $path", async ({ path, marker }) => {
+    mockGetToken.mockResolvedValue({ sub: "user-1", role: "ADMIN", organizationId: "org-1" });
+    const request = new NextRequest(`https://bazaar.test${path}`, {
+      headers: { [dashboardEntryMessagesHeader]: "client-value" },
+    });
+
+    const response = await middleware(request);
+
+    expect(response.headers.get(`x-middleware-request-${dashboardEntryMessagesHeader}`)).toBe(marker);
   });
 });
