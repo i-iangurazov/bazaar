@@ -1337,19 +1337,21 @@ export const listProducts = async ({
   };
 };
 
-export const getProductsListContext = async ({
-  prisma,
-  organizationId,
-  user,
-  input,
-  logger,
-}: {
+type ProductsContextOptions = {
   prisma: PrismaDbClient;
   organizationId: string;
   user?: StoreAccessUser;
   input: ProductBootstrapInput;
   logger?: Logger;
-}) => {
+};
+
+const readProductsContext = async ({
+  prisma,
+  organizationId,
+  user,
+  input,
+  logger,
+}: ProductsContextOptions) => {
   const bootstrapReadsStartedAt = Date.now();
   const storeSelect = {
     id: true,
@@ -1361,9 +1363,9 @@ export const getProductsListContext = async ({
     enableSimilarProductCheck: true,
     printerSettings: { select: { id: true } },
   } satisfies Prisma.StoreSelect;
-  const stores =
+  const [stores, categories] = await Promise.all([
     user && !userHasAllStoreAccess(user)
-      ? await prisma.userStoreAccess
+      ? prisma.userStoreAccess
           .findMany({
             where: {
               organizationId,
@@ -1374,19 +1376,17 @@ export const getProductsListContext = async ({
             orderBy: { store: { name: "asc" } },
           })
           .then((rows) => rows.map((row) => row.store))
-      : await prisma.store.findMany({
+      : prisma.store.findMany({
           where: { organizationId },
           select: storeSelect,
           orderBy: { name: "asc" },
-        });
+        }),
+    input?.includeContextDetails === false ? [] : listProductCategoriesFromDb(prisma, organizationId),
+  ]);
   const selectedStoreId = resolveProductsBootstrapStoreId({
     preferredStoreId: input?.storeId,
     storeIds: stores.map((store) => store.id),
   });
-  const [categories, cardCounts] = await Promise.all([
-    listProductCategoriesFromDb(prisma, organizationId),
-    countActiveStoreCards(prisma, organizationId, selectedStoreId ? [selectedStoreId] : []),
-  ]);
   if (logger) {
     logProfileSection({
       logger,
@@ -1408,45 +1408,56 @@ export const getProductsListContext = async ({
     })),
     categories,
     selectedStoreId,
-    activeStoreCardCount: selectedStoreId ? (cardCounts.get(selectedStoreId) ?? 0) : null,
   };
 };
 
-export const getProductsBootstrap = async ({
-  prisma,
-  organizationId,
-  user,
-  input,
-  logger,
-}: {
-  prisma: PrismaDbClient;
-  organizationId: string;
-  user?: StoreAccessUser;
-  input: ProductBootstrapInput;
-  logger?: Logger;
-}) => {
-  const context =
+const readActiveStoreCardCount = async (
+  prisma: PrismaDbClient,
+  organizationId: string,
+  storeId: string | null,
+) => {
+  if (!storeId) return null;
+  const counts = await countActiveStoreCards(prisma, organizationId, [storeId]);
+  return counts.get(storeId) ?? 0;
+};
+
+export const getProductsListContext = async (options: ProductsContextOptions) => {
+  const context = await readProductsContext(options);
+  const activeStoreCardCount = await readActiveStoreCardCount(
+    options.prisma, options.organizationId, context.selectedStoreId,
+  );
+  return { ...context, activeStoreCardCount };
+};
+
+export const getProductsBootstrap = async (options: ProductsContextOptions) => {
+  const { prisma, organizationId, user, input, logger } = options;
+  const context = input?.includeContext === false
+    ? {
+        stores: [],
+        categories: [] as string[],
+        selectedStoreId: input.storeId === "all" ? null : (input.storeId ?? null),
+      }
+    : await readProductsContext(options);
+  const [list, activeStoreCardCount] = await Promise.all([
+    listProducts({
+      prisma,
+      organizationId,
+      user,
+      input: {
+        ...input,
+        storeId: context.selectedStoreId ?? undefined,
+      },
+      logger,
+    }),
     input?.includeContext === false
-      ? {
-          stores: [],
-          categories: [] as string[],
-          selectedStoreId: input.storeId === "all" ? null : (input.storeId ?? null),
-          activeStoreCardCount: null,
-        }
-      : await getProductsListContext({ prisma, organizationId, user, input, logger });
-  const list = await listProducts({
-    prisma,
-    organizationId,
-    user,
-    input: {
-      ...input,
-      storeId: context.selectedStoreId ?? undefined,
-    },
-    logger,
-  });
+      ? null
+      : readActiveStoreCardCount(prisma, organizationId, context.selectedStoreId),
+  ]);
 
   return {
     ...context,
+    activeStoreCardCount,
+    requestedStoreId: input?.storeId ?? null,
     list,
   };
 };

@@ -1481,20 +1481,22 @@ export const getPosEntry = async (input: {
       ? (registers[0] ?? null)
       : null;
 
-  const currentShift = selectedRegister?.openShift
-    ? await getCurrentRegisterShift({
-        organizationId: input.organizationId,
-        registerId: selectedRegister.id,
-        user: input.user,
-      })
-    : null;
-  const previousClosedShift = selectedRegister
-    ? await getPreviousClosedRegisterShift({
-        organizationId: input.organizationId,
-        storeId: selectedRegister.storeId,
-        registerId: selectedRegister.id,
-      })
-    : null;
+  const [currentShift, previousClosedShift] = await Promise.all([
+    selectedRegister?.openShift
+      ? getCurrentRegisterShift({
+          organizationId: input.organizationId,
+          registerId: selectedRegister.id,
+          user: input.user,
+        })
+      : null,
+    selectedRegister
+      ? getPreviousClosedRegisterShift({
+          organizationId: input.organizationId,
+          storeId: selectedRegister.storeId,
+          registerId: selectedRegister.id,
+        })
+      : null,
+  ]);
 
   return {
     registers,

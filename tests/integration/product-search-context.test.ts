@@ -93,6 +93,22 @@ describeDb("product search context and result isolation", () => {
             q.includes('"Store"."enableSimilarProductCheck"'),
         ),
       ).toBe(false);
+      queries.length = 0;
+      const startup = await getProductsBootstrap({
+        prisma: tracing,
+        organizationId: f.org.id,
+        user: { ...f.adminUser, organizationId: f.org.id },
+        input: { ...input, includeContextDetails: false },
+      });
+      expect(startup.list).toEqual(legacy.list);
+      expect(startup).toMatchObject({
+        activeStoreCardCount: 1,
+        categories: [],
+        requestedStoreId: f.store.id,
+        selectedStoreId: f.store.id,
+        stores: legacy.stores,
+      });
+      expect(queries.some((query) => /"(?:ProductCategory|CategoryAttributeTemplate)"/.test(query))).toBe(false);
     } finally {
       await tracing.$disconnect();
     }
@@ -124,6 +140,12 @@ describeDb("product search context and result isolation", () => {
       expect(context.stores.map((s) => s.id)).toEqual([f.store.id]);
       expect(context.selectedStoreId).toBe(f.store.id);
       expect((await caller.products.bootstrap()).selectedStoreId).toBe(f.store.id);
+      const startup = await caller.products.bootstrap({ storeId: foreignStore.id, includeContextDetails: false });
+      expect(startup.requestedStoreId).toBe(foreignStore.id);
+      expect(startup.selectedStoreId).toBe(f.store.id);
+      expect(startup.activeStoreCardCount).toBe(1);
+      expect(startup.stores.map((store) => store.id)).toEqual([f.store.id]);
+      expect(startup.list.items.map((product) => product.id)).toEqual([f.product.id]);
       const all = await caller.products.bootstrap({ storeId: "all", includeContext: false });
       expect(all.selectedStoreId).toBeNull();
       expect(all.list.items.map((p) => p.id)).toEqual([f.product.id]);

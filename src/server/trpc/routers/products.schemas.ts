@@ -134,6 +134,7 @@ export const productBootstrapInputSchema = productListInputSchema
   .extend({
     // Existing clients keep the complete bootstrap response by default.
     includeContext: z.boolean().optional(),
+    includeContextDetails: z.boolean().optional(),
   })
   .refine((input) => input.includeContext !== false || Boolean(input.storeId?.trim()), {
     path: ["storeId"],

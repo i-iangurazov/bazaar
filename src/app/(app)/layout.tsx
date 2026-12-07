@@ -7,6 +7,7 @@ import { getServerAuthToken } from "@/server/auth/token";
 import { prisma } from "@/server/db/prisma";
 import { SubscriptionFeatureBoundary } from "@/components/billing/subscription-feature-boundary";
 import { SubscriptionAccessBanner } from "@/components/billing/subscription-access-banner";
+import { RouteMessages } from "@/components/intl/route-messages";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
@@ -67,24 +68,26 @@ const AppLayout = async ({ children }: { children: React.ReactNode }) => {
   }
 
   return (
-    <AppShell
-      user={{
-        name: displayName,
-        email: displayEmail,
-        role,
-        organizationId:
-          (token as { organizationId?: string | null } | null)?.organizationId ?? null,
-        isPlatformOwner: Boolean((token as { isPlatformOwner?: boolean } | null)?.isPlatformOwner),
-        isOrgOwner,
-        emailVerified,
-      }}
-      impersonation={impersonation}
-    >
-      <SubscriptionAccessBanner canManage={role === "ADMIN"} />
-      <SubscriptionFeatureBoundary canManage={role === "ADMIN"}>
-        {children}
-      </SubscriptionFeatureBoundary>
-    </AppShell>
+    <RouteMessages>
+      <AppShell
+        user={{
+          name: displayName,
+          email: displayEmail,
+          role,
+          organizationId:
+            (token as { organizationId?: string | null } | null)?.organizationId ?? null,
+          isPlatformOwner: Boolean((token as { isPlatformOwner?: boolean } | null)?.isPlatformOwner),
+          isOrgOwner,
+          emailVerified,
+        }}
+        impersonation={impersonation}
+      >
+        <SubscriptionAccessBanner canManage={role === "ADMIN"} />
+        <SubscriptionFeatureBoundary canManage={role === "ADMIN"}>
+          {children}
+        </SubscriptionFeatureBoundary>
+      </AppShell>
+    </RouteMessages>
   );
 };
 

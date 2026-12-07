@@ -5,6 +5,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ColumnDef, OnChangeFn, SortingState } from "@tanstack/react-table";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
@@ -31,8 +32,6 @@ import {
   ProductDescriptionGenerationProgress,
 } from "@/components/product-description-generation-progress";
 import { ProductDuplicateDialog } from "@/components/products/product-duplicate-dialog";
-import { ProductDeletionDialog } from "@/components/products/product-deletion-dialog";
-import { ProductStorePreparationDialog } from "@/components/products/product-store-preparation-dialog";
 import { useQuickProductDuplicate } from "@/components/products/use-quick-product-duplicate";
 import { CatalogDiscountDialog } from "@/components/products/catalog-discount-dialog";
 import { BranchPriceDialog } from "@/components/products/branch-price-dialog";
@@ -147,6 +146,25 @@ import {
 } from "@/lib/inlineEdit/registry";
 import { useToast } from "@/components/ui/toast";
 import { useConfirmDialog } from "@/components/ui/use-confirm-dialog";
+
+function ProductDialogLoading() {
+  const tCommon = useTranslations("common");
+  return (
+    <div role="status" className="fixed inset-x-0 bottom-[var(--mobile-bottom-safe-area)] z-50 mx-auto mb-4 flex w-fit items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm shadow-sm">
+      <Spinner className="h-4 w-4" />
+      {tCommon("loading")}
+    </div>
+  );
+}
+
+const ProductDeletionDialog = dynamic(
+  () => import("@/components/products/product-deletion-dialog").then((module) => module.ProductDeletionDialog),
+  { loading: ProductDialogLoading },
+);
+const ProductStorePreparationDialog = dynamic(
+  () => import("@/components/products/product-store-preparation-dialog").then((module) => module.ProductStorePreparationDialog),
+  { loading: ProductDialogLoading },
+);
 
 type ProductSortKey =
   | "updatedAt"
@@ -721,17 +739,13 @@ const ProductsPage = () => {
     ],
     [t, tInventory],
   );
-  const productsContextQuery = trpc.products.listContext.useQuery(
-    { storeId: rawStoreId || undefined },
-    {
-      enabled: productsTableStateReady,
-      staleTime: 60_000,
-      refetchOnMount: "always",
-      refetchOnWindowFocus: "always",
-      trpc: { abortOnUnmount: true },
-    },
-  );
-  const resolvedStoreId = productsContextQuery.data?.selectedStoreId;
+  const productsCategoriesQuery = trpc.productCategories.list.useQuery(undefined, {
+    enabled: productsTableStateReady,
+    staleTime: 60_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+    trpc: { abortOnUnmount: true },
+  });
   const productsBootstrapInput = useMemo(
     () => ({
       search: search || undefined,
@@ -739,8 +753,8 @@ const ProductsPage = () => {
       type: productType,
       includeArchived: canManageProducts ? showArchived : undefined,
       readiness: readiness === "all" ? undefined : readiness,
-      storeId: resolvedStoreId || "all",
-      includeContext: false,
+      storeId: rawStoreId || undefined,
+      includeContextDetails: false,
       page: productsPage,
       pageSize: productsPageSize,
       sortKey: productSort.key,
@@ -757,30 +771,31 @@ const ProductsPage = () => {
       productsPageSize,
       search,
       showArchived,
-      resolvedStoreId,
+      rawStoreId,
     ],
   );
   const productsBootstrapQuery = trpc.products.bootstrap.useQuery(productsBootstrapInput, {
-    enabled: productsTableStateReady && productsContextQuery.isSuccess,
+    enabled: productsTableStateReady,
     keepPreviousData: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     trpc: { abortOnUnmount: true },
   });
-  const requestedStoreId = rawStoreId === "all" ? "" : rawStoreId;
-  const storeId = resolvedStoreId === undefined ? requestedStoreId : (resolvedStoreId ?? "");
-  const listMatchesStore =
-    productsContextQuery.isSuccess &&
-    productsBootstrapQuery.data?.selectedStoreId === (storeId || null);
-  const productsError = productsContextQuery.error ?? productsBootstrapQuery.error;
-  const productsLoading =
-    !productsError &&
-    (productsContextQuery.isLoading || productsBootstrapQuery.isLoading || !listMatchesStore);
+  // React Query can retain the previous page during pagination. Store changes
+  // require a response authorized for the new selection before showing rows.
+  const productsData = productsBootstrapQuery.data?.requestedStoreId === (rawStoreId || null)
+    ? productsBootstrapQuery.data
+    : undefined;
+  const storeId = productsData?.selectedStoreId ?? "";
+  const productsError = productsBootstrapQuery.error;
+  const productsLoading = !productsError && !productsData;
   const stores = useMemo(
-    () => productsContextQuery.data?.stores ?? [],
-    [productsContextQuery.data?.stores],
+    () => productsData?.stores ?? [],
+    [productsData?.stores],
   );
   const lastStoreScope = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!productsContextQuery.data) return;
+    if (!productsData) return;
     const scope = JSON.stringify(stores.map((store) => store.id).sort());
     const previousScope = lastStoreScope.current;
     lastStoreScope.current = scope;
@@ -788,7 +803,7 @@ const ProductsPage = () => {
       void productsBootstrapUtils.invalidate(undefined, undefined, liveQueryRefreshOptions);
       void trpcUtils.stores.list.invalidate();
     }
-  }, [productsBootstrapUtils, productsContextQuery.data, stores, trpcUtils]);
+  }, [productsBootstrapUtils, productsData, stores, trpcUtils]);
   const selectedStore = useMemo(
     () => stores.find((store) => store.id === storeId) ?? null,
     [storeId, stores],
@@ -797,8 +812,7 @@ const ProductsPage = () => {
     nativePlatform === "web" &&
     canManagePrices &&
     Boolean(billing.data?.access.hasAccess && features?.storePrices) &&
-    Boolean(selectedStore) &&
-    listMatchesStore;
+    Boolean(selectedStore);
   const canEditBranchPrices = canReadWarehousePrices && stores.length > 1;
   const canConfigureWarehousePrices = canEditBranchPrices && isAdmin;
   const warehousePrices = trpc.storePrices.warehousePriceLinks.useQuery(
@@ -859,9 +873,7 @@ const ProductsPage = () => {
   const enableSku = selectedStore?.enableSku ?? true;
   const enableBarcode = selectedStore?.enableBarcode ?? true;
   const wholesalePricesEnabled = Boolean(
-    storeId &&
-    storeId === productsBootstrapQuery.data?.selectedStoreId &&
-    productsBootstrapQuery.data?.list.priceTypesEnabled,
+    storeId && productsData?.list.priceTypesEnabled,
   );
   const productSearchPlaceholder = useMemo(() => {
     if (enableSku && enableBarcode) {
@@ -943,8 +955,8 @@ const ProductsPage = () => {
   );
   const printProfileSettings = printProfileQuery.data?.settings;
   const products = useMemo(
-    () => (listMatchesStore ? (productsBootstrapQuery.data?.list.items ?? []) : []),
-    [listMatchesStore, productsBootstrapQuery.data?.list.items],
+    () => productsData?.list.items ?? [],
+    [productsData?.list.items],
   );
   useEffect(() => {
     if (
@@ -976,12 +988,12 @@ const ProductsPage = () => {
     productsReturnStateStorageKey,
     productsTableStateReady,
   ]);
-  const productsTotal = listMatchesStore ? (productsBootstrapQuery.data?.list.total ?? 0) : 0;
+  const productsTotal = productsData?.list.total ?? 0;
   const hasProductFilters = Boolean(
     search.trim() || category || readiness !== "all" || productType !== "all" ||
       (canManageProducts && showArchived),
   );
-  const activeStoreCardCount = productsContextQuery.data?.activeStoreCardCount;
+  const activeStoreCardCount = productsData?.activeStoreCardCount;
   const storeCardCountLabel =
     activeStoreCardCount == null
       ? undefined
@@ -1202,7 +1214,7 @@ const ProductsPage = () => {
     onSuccess: async () => {
       await Promise.all([
         productsBootstrapQuery.refetch(),
-        productsContextQuery.refetch(),
+        productsCategoriesQuery.refetch(),
         trpcUtils.productCategories.listForStore.invalidate(),
         trpcUtils.productCategories.list.invalidate(),
       ]);
@@ -1268,7 +1280,7 @@ const ProductsPage = () => {
     onSuccess: async (_result, input) => {
       await Promise.all([
         productsBootstrapQuery.refetch(),
-        productsContextQuery.refetch(),
+        productsCategoriesQuery.refetch(),
         trpcUtils.productCategories.listForStore.invalidate(),
         trpcUtils.productCategories.list.invalidate(),
       ]);
@@ -1451,7 +1463,7 @@ const ProductsPage = () => {
 
   const categories = useMemo(() => {
     const set = new Set<string>();
-    (productsContextQuery.data?.categories ?? []).forEach((value) => {
+    (productsCategoriesQuery.data ?? []).forEach((value) => {
       if (value) {
         set.add(value);
       }
@@ -1462,7 +1474,7 @@ const ProductsPage = () => {
       }
     });
     return Array.from(set.values()).sort((a, b) => a.localeCompare(b));
-  }, [getProductCategories, products, productsContextQuery.data?.categories]);
+  }, [getProductCategories, products, productsCategoriesQuery.data]);
   const categoryInputKey = normalizeProductCategoryKey(categoryInputValue);
   const categoryAlreadyExists = Boolean(
     categoryInputKey &&
@@ -3936,11 +3948,10 @@ const ProductsPage = () => {
         flags={billing.data.featureFlags} featurePlans={billing.data.featurePlans}
         currentPlan={billing.data.plan} canManage={isAdmin} isTrial={Boolean(billing.data.trialOffer)} /> : null}
       <ListToolbar
-        total={listMatchesStore && !productsError ? productsTotal : undefined}
+        total={productsData && !productsError ? productsTotal : undefined}
         resultCountLabel={resultCountLabel}
         loading={
           !productsTableStateReady ||
-          productsContextQuery.isFetching ||
           productsBootstrapQuery.isFetching
         }
         filters={[
@@ -4095,7 +4106,7 @@ const ProductsPage = () => {
             value={storeId || "all"}
             onValueChange={setStoreId}
             onOpenChange={(open) => {
-              if (open) void productsContextQuery.refetch({ cancelRefetch: false });
+              if (open) void productsBootstrapQuery.refetch({ cancelRefetch: false });
             }}
           >
             <SelectTrigger id="products-store">
@@ -5012,8 +5023,7 @@ const ProductsPage = () => {
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  if (productsContextQuery.isError) void productsContextQuery.refetch();
-                  else void productsBootstrapQuery.refetch();
+                  void productsBootstrapQuery.refetch();
                 }}
               >
                 {tErrors("tryAgain")}

@@ -772,6 +772,11 @@ const PosSellPage = () => {
       staleTime: 0,
     },
   );
+  // A register can warm its catalog and draft while the current shift is
+  // checked. The confirmed shift still gates the catalog and sale controls.
+  const warmRegister = registerSelectionReady && shiftQuery.isInitialLoading && selectedRegister?.openShift
+    ? selectedRegister
+    : null;
 
   const hasLocalCartLines = Boolean(optimisticSaleLines?.length);
   const saleQuery = trpc.pos.sales.get.useQuery(
@@ -789,8 +794,19 @@ const PosSellPage = () => {
   );
   const activeDraftQuery = trpc.pos.sales.activeDraft.useQuery(
     { registerId },
-    { enabled: Boolean(registerId && shiftQuery.data?.id), refetchOnWindowFocus: true },
+    { enabled: Boolean(registerId && (shiftQuery.data?.id || warmRegister)), refetchOnWindowFocus: true },
   );
+  const activeShiftId = shiftQuery.data?.id;
+  const registerShiftId = selectedRegister?.openShift?.id;
+  const activeDraft = activeShiftId && activeDraftQuery.data?.shiftId === activeShiftId
+    ? activeDraftQuery.data
+    : null;
+  const refetchActiveDraft = activeDraftQuery.refetch;
+  useEffect(() => {
+    if (activeShiftId && registerShiftId && registerShiftId !== activeShiftId) {
+      void refetchActiveDraft({ cancelRefetch: true });
+    }
+  }, [activeShiftId, refetchActiveDraft, registerShiftId]);
 
   const requestedReceiptQuery = trpc.pos.sales.get.useQuery(
     { saleId: requestedReceiptId ?? "" },
@@ -832,6 +848,7 @@ const PosSellPage = () => {
   const searchTerm = useImmediateCatalogSearch ? lineSearch.trim() : debouncedLineSearch;
   const hasSearchTerm = lineSearch.trim().length >= 1;
   const activeStoreId = shiftQuery.data?.store.id;
+  const catalogStoreId = activeStoreId ?? warmRegister?.store.id;
   const posToolsQuery = trpc.posTools.options.useQuery({storeId:activeStoreId ?? ""},{enabled:Boolean(activeStoreId),refetchOnWindowFocus:false});
   useEffect(() => { setPriceMode("RETAIL"); setTransferOpen(false); setPriceConfirmation(null); }, [activeStoreId]);
   const journalStoreId = activeStoreId ?? selectedRegister?.store.id;
@@ -849,15 +866,15 @@ const PosSellPage = () => {
     {
       search: searchTerm || undefined,
       category: selectedCategory || undefined,
-      storeId: activeStoreId,
-      priceMode: posToolsQuery.data?.priceTypesEnabled ? priceMode : undefined,
+      storeId: catalogStoreId,
+      priceMode: priceMode === "WHOLESALE" && posToolsQuery.data?.priceTypesEnabled ? priceMode : undefined,
       page: catalogPage,
       pageSize: catalogPageSize,
       sortKey: "name",
       sortDirection: "asc",
     },
     {
-      enabled: Boolean(activeStoreId),
+      enabled: Boolean(catalogStoreId),
       keepPreviousData: !useImmediateCatalogSearch,
       refetchOnWindowFocus: false,
       staleTime: 30_000,
@@ -926,8 +943,8 @@ const PosSellPage = () => {
   );
   const saleChannel = usePosSaleChannel({
     userId: session?.user?.id, registerId,
-    saleId: saleId ?? activeDraftQuery.data?.id,
-    saved: saleId ? (saleQuery.data?.id === saleId ? saleQuery.data.saleChannel : activeDraftQuery.data?.id === saleId ? activeDraftQuery.data.saleChannel : undefined) : activeDraftQuery.data?.saleChannel,
+    saleId: saleId ?? activeDraft?.id,
+    saved: saleId ? (saleQuery.data?.id === saleId ? saleQuery.data.saleChannel : activeDraft?.id === saleId ? activeDraft.saleChannel : undefined) : activeDraft?.saleChannel,
   });
   const clearActiveDraftCache = useCallback(
     (targetRegisterId = registerId) => {
@@ -1386,7 +1403,6 @@ const PosSellPage = () => {
 
   const sale = saleQuery.data;
   useEffect(() => { if (sale?.priceMode === "RETAIL" || sale?.priceMode === "WHOLESALE") setPriceMode(sale.priceMode); }, [sale?.id, sale?.priceMode]);
-  const activeDraft = activeDraftQuery.data;
   const currencySource = currencySourceWithFallback(
     journalEditSaleId ? journalSaleDetailQuery.data : sale,
     currencySourceWithFallback(

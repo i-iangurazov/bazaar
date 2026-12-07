@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { getLocale, getMessages, getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import { cookies } from "next/headers";
 
 import "./globals.css";
@@ -12,6 +12,7 @@ import { defaultTimeZone } from "@/lib/timezone";
 import { resolveThemePreference, themeClassName, themeCookieName } from "@/lib/theme";
 import { marketingSiteUrl } from "@/lib/marketingSeo";
 import { MarketingAnalytics } from "@/components/analytics/marketing-analytics";
+import { getSharedMessages } from "@/components/intl/route-messages";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -54,13 +55,12 @@ export const generateMetadata = async (): Promise<Metadata> => {
 };
 
 const RootLayout = async ({ children }: { children: React.ReactNode }) => {
-  const locale = (await getLocale()) ?? defaultLocale;
-  const messages = await getMessages();
-  const theme = resolveThemePreference((await cookies()).get(themeCookieName)?.value);
+  const [locale, messages, cookieStore] = await Promise.all([getLocale(), getSharedMessages(), cookies()]);
+  const theme = resolveThemePreference(cookieStore.get(themeCookieName)?.value);
   const htmlClassName = themeClassName(theme);
 
   return (
-    <html lang={toIntlLocale(locale)} className={htmlClassName} data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html lang={toIntlLocale(locale ?? defaultLocale)} className={htmlClassName} data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         <link
           rel="preload"
@@ -74,7 +74,7 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
         <link rel="stylesheet" href={bazaarBaseFontStylesheetHref} />
       </head>
       <body className="min-h-screen bg-background font-sans">
-        <Providers locale={locale} messages={messages} timeZone={defaultTimeZone}>
+        <Providers locale={locale ?? defaultLocale} messages={messages} timeZone={defaultTimeZone}>
           <GlobalNumberInputGuard />
           <MobileWebKeyboard />
           <MarketingAnalytics />
