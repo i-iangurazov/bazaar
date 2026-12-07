@@ -22,6 +22,7 @@ const copies = Object.fromEntries(
   ),
 );
 const htmlLocales = { ru: "ru", kg: "ky-KG", en: "en-US" };
+const homePaths = { ru: "/", kg: "/kg", en: "/en" };
 await mkdir(output, { recursive: true });
 const report = {
   base,
@@ -63,7 +64,12 @@ async function noOverflow(page, label) {
     `${label}: horizontal overflow ${JSON.stringify(dimensions)}`,
   );
 }
-async function verifyPricingPresentation(page, label) {
+function footerLanguageLinks(page) {
+  return page.locator("footer").getByRole("group").filter({
+    has: page.getByRole("link", { name: "RU", exact: true }),
+  });
+}
+async function verifyPricingPresentation(page, label, locale) {
   assert.equal(await page.locator('#pricing [data-store-expansion]').count(), 3);
   assert((await page.locator('#pricing [data-plan="BUSINESS"] [data-store-expansion]').innerText()).includes('5'));
   assert((await page.locator('#pricing [data-plan="ENTERPRISE"] [data-store-expansion]').innerText()).includes('15'));
@@ -93,11 +99,16 @@ async function verifyPricingPresentation(page, label) {
     };
   }));
   assertOnlyHiddenNativeSelects(nativeSelects, label);
-  assert.equal(await page.locator('footer [role="combobox"][data-bazaar-field="select"]').count(), 1);
-  const localeTrigger = page.locator('footer').getByRole('combobox');
-  assert.equal(await localeTrigger.count(), 1, 'Exactly one accessible language control');
-  assert(await localeTrigger.isVisible());
-  assert(await localeTrigger.evaluate(el => el.tagName === 'BUTTON' && el.tabIndex === 0), 'Use the shared keyboard-accessible Select trigger');
+  const languages = footerLanguageLinks(page);
+  assert.equal(await languages.count(), 1, "Exactly one accessible language group");
+  assert.equal(await languages.getByRole("link").count(), 3);
+  for (const [language, home] of Object.entries(homePaths)) {
+    const link = languages.getByRole("link", { name: language.toUpperCase(), exact: true });
+    assert(await link.isVisible());
+    assert.equal(await link.evaluate((el) => el.tabIndex), 0, "Language link is keyboard focusable");
+    assert.equal(await link.getAttribute("href"), language === "ru" && locale !== "ru" ? "/ru" : home);
+    assert.equal(await link.getAttribute("aria-current"), language === locale ? "page" : null);
+  }
   const contrast = await page.locator('#analytics h2').evaluate(heading => {
     const luminance = color => {
       const rgb = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => v / 255);
@@ -234,10 +245,10 @@ try {
       );
       assert.equal(
         new URL(await page.locator('link[rel="canonical"]').getAttribute("href")).href,
-        `https://www.bazaar.kg/${locale}`,
+        `https://www.bazaar.kg${homePaths[locale]}`,
       );
       await noOverflow(page, label);
-      await verifyPricingPresentation(page, label);
+      await verifyPricingPresentation(page, label, locale);
       // Visit each visible capture and await its actual load/decode. A fast timed scroll can
       // skip native lazy-image activation on a busy CI runner, even after networkidle.
       for (const picture of await page.locator("main img").all()) {
@@ -388,11 +399,10 @@ try {
         const nextLocale = locale === "en" ? "kg" : "en";
         for (const language of [nextLocale, locale]) {
           const destination = new URL(page.url());
-          destination.pathname = `/${language}`;
-          await page.locator('footer [role="combobox"]').click();
+          destination.pathname = homePaths[language];
           await Promise.all([
             page.waitForURL((url) => url.href === destination.href, { waitUntil: "networkidle" }),
-            page.getByRole('option', { name: language.toUpperCase(), exact: true }).click(),
+            footerLanguageLinks(page).getByRole("link", { name: language.toUpperCase(), exact: true }).click(),
           ]);
           await settle(page);
           await page.waitForFunction(expected => document.documentElement.lang === expected, htmlLocales[language]);
@@ -446,7 +456,7 @@ try {
     await page.goto(base, { waitUntil: "networkidle" });
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      await verifyPricingPresentation(page, `${theme}-${width}`);
+      await verifyPricingPresentation(page, `${theme}-${width}`, "ru");
       await page.locator('#analytics').screenshot({ path: `${output}/analytics-${theme}-${width}.png` });
       await page.locator('#pricing').screenshot({ path: `${output}/pricing-${theme}-${width}.png`,
         style: 'header { visibility: hidden !important; }' });
@@ -498,8 +508,15 @@ try {
   await page.goto(base);
   assert((await page.locator("h1").innerText()).includes("Весь ваш магазин."));
   assert((await page.locator("#pricing").innerText()).includes("Новичок"));
+  await context.addCookies([{ name: "NEXT_LOCALE", value: "en", url: base }]);
+  await footerLanguageLinks(page).getByRole("link", { name: "EN", exact: true }).click();
+  assert.equal(new URL(page.url()).pathname, "/en");
+  assert.equal(await page.locator("html").getAttribute("lang"), htmlLocales.en);
+  await footerLanguageLinks(page).getByRole("link", { name: "RU", exact: true }).click();
+  assert.equal(new URL(page.url()).pathname, "/ru");
+  assert.equal(await page.locator("html").getAttribute("lang"), htmlLocales.ru);
   await context.close();
-  record("Product story and pricing remain readable without JavaScript");
+  record("Product story, pricing and public language navigation work without JavaScript");
   await version();
   assert.deepEqual(report.errors, []);
   report.status = "passed";
