@@ -12,7 +12,7 @@ import { fetchAppRead, fetchPosRead, isInteractivePosRead } from "@/lib/pos-read
 import { clientRequestHeaders } from "@/lib/clientRequestHeaders";
 import { trpc, getBaseUrl } from "@/lib/trpc";
 import { createAppQueryClient } from "@/lib/query-client";
-import { createMessageFallback } from "@/lib/i18nFallback";
+import { createMessageFallback, getBundledRussianMessages } from "@/lib/i18nFallback";
 import { createLocalizedZodErrorMap } from "@/lib/zodErrorMap";
 import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -58,13 +58,16 @@ export const Providers = ({
   children,
   locale,
   messages,
+  bundledRussianNamespaces,
   timeZone,
 }: {
   children: React.ReactNode;
   locale: string;
   messages: IntlMessages;
+  bundledRussianNamespaces?: readonly string[];
   timeZone: string;
 }) => {
+  const intlMessages = bundledRussianNamespaces ? getBundledRussianMessages(bundledRussianNamespaces) : messages;
   const [queryClient] = useState(createAppQueryClient);
   const [trpcClient] = useState(() =>
     trpc.createClient({
@@ -118,7 +121,7 @@ export const Providers = ({
           <QuerySessionIsolationBoundary />
           <NextIntlClientProvider
             locale={locale}
-            messages={messages}
+            messages={intlMessages}
             timeZone={timeZone}
             getMessageFallback={createMessageFallback(locale)}
           >

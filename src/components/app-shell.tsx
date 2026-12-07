@@ -1132,8 +1132,8 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                       alt=""
                       width={724}
                       height={181}
+                      sizes="112px"
                       className="h-auto w-[112px] max-w-full group-data-[state=collapsed]/sidebar-wrapper:hidden"
-                      priority
                     />
                     <span className="hidden h-10 w-10 items-center justify-center rounded-lg group-data-[state=collapsed]/sidebar-wrapper:inline-flex">
                       <Image
@@ -1141,8 +1141,8 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                         alt=""
                         width={96}
                         height={96}
+                        sizes="32px"
                         className="h-8 w-8"
-                        priority
                       />
                     </span>
                   </Link>

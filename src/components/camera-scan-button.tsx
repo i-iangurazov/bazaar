@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { useToast } from "@/components/ui/toast";
 import { isPluginAvailable } from "@/lib/native/platform";
-import { scanBarcodeNative } from "@/lib/native/scanner";
 import type { CameraError } from "@/lib/scanning/browser-scanner";
 
 function CameraPreview({ onScan }: { onScan: (value: string) => void }) {
@@ -97,7 +96,13 @@ export function CameraScanButton({
     busy.current = true;
     setScanning(true);
     try {
-      const result = await scanBarcodeNative({
+      const nativeScanner = await import("@/lib/native/scanner").catch(() => null);
+      if (!mounted.current) return;
+      if (!nativeScanner) {
+        toast({ variant: "error", description: t("scannerUnavailable") });
+        return;
+      }
+      const result = await nativeScanner.scanBarcodeNative({
         instructions: t("scanInstructions"),
         cancel: t("scanCancel"),
         torchOn: t("torchOn"),

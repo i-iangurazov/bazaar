@@ -1,12 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 
 import "./globals.css";
 import { Providers } from "./providers";
 import { GlobalNumberInputGuard } from "@/components/global-number-input-guard";
 import { MobileWebKeyboard } from "@/components/native/mobile-web-keyboard";
-import { defaultLocale, toIntlLocale } from "@/lib/locales";
+import { dashboardEntryMessagesHeader, defaultLocale, toIntlLocale } from "@/lib/locales";
 import { defaultTimeZone } from "@/lib/timezone";
 import { resolveThemePreference, themeClassName, themeCookieName } from "@/lib/theme";
 import { marketingSiteUrl } from "@/lib/marketingSeo";
@@ -54,9 +54,15 @@ export const generateMetadata = async (): Promise<Metadata> => {
 };
 
 const RootLayout = async ({ children }: { children: React.ReactNode }) => {
-  const [locale, messages, cookieStore] = await Promise.all([getLocale(), getSharedMessages(), cookies()]);
+  const [locale, messages, cookieStore, requestHeaders] = await Promise.all([
+    getLocale(), getSharedMessages(), cookies(), headers(),
+  ]);
   const theme = resolveThemePreference(cookieStore.get(themeCookieName)?.value);
   const htmlClassName = themeClassName(theme);
+  const webDashboard = requestHeaders.get(dashboardEntryMessagesHeader) === "1" &&
+    !/\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "");
+  // The Russian catalog is already in the client bundle used by Providers.
+  const bundledRussianNamespaces = webDashboard && locale === "ru" ? Object.keys(messages) : undefined;
 
   return (
     <html lang={toIntlLocale(locale ?? defaultLocale)} className={htmlClassName} data-scroll-behavior="smooth" suppressHydrationWarning>
@@ -70,7 +76,12 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
         />
       </head>
       <body className="min-h-screen bg-background font-sans">
-        <Providers locale={locale ?? defaultLocale} messages={messages} timeZone={defaultTimeZone}>
+        <Providers
+          locale={locale ?? defaultLocale}
+          messages={bundledRussianNamespaces ? undefined : messages}
+          bundledRussianNamespaces={bundledRussianNamespaces}
+          timeZone={defaultTimeZone}
+        >
           <GlobalNumberInputGuard />
           <MobileWebKeyboard />
           <MarketingAnalytics />

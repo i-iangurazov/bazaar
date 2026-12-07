@@ -4,8 +4,12 @@ import ruMessages from "../../messages/ru.json";
 
 type MessageValue = AbstractIntlMessages | string | undefined;
 
+const russianMessages = ruMessages as unknown as AbstractIntlMessages;
 const loggedMissing = new Set<string>();
 const isProd = process.env.NODE_ENV === "production";
+
+export const getBundledRussianMessages = (namespaces: readonly string[]): AbstractIntlMessages =>
+  Object.fromEntries(namespaces.map((namespace) => [namespace, russianMessages[namespace]]));
 
 const getMessageValue = (messages: AbstractIntlMessages, path: string): MessageValue => {
   const parts = path.split(".");
@@ -37,7 +41,7 @@ export const createMessageFallback =
     const fullKey = namespace ? `${namespace}.${key}` : key;
     logMissingKey(locale, fullKey);
     if (locale === "kg" || locale === "en") {
-      const fallback = getMessageValue(ruMessages as unknown as AbstractIntlMessages, fullKey);
+      const fallback = getMessageValue(russianMessages, fullKey);
       if (typeof fallback === "string") {
         return fallback;
       }
@@ -46,6 +50,6 @@ export const createMessageFallback =
   };
 
 export const getMessageFromFallback = (key: string) => {
-  const fallback = getMessageValue(ruMessages as unknown as AbstractIntlMessages, key);
+  const fallback = getMessageValue(russianMessages, key);
   return typeof fallback === "string" ? fallback : undefined;
 };
