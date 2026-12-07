@@ -25,15 +25,17 @@ describe("POS register management source", () => {
   it("defaults POS selection to active registers but keeps history pages able to show all", async () => {
     const serviceSource = await readSource("src/server/services/pos.ts");
     const routerSource = await readSource("src/server/trpc/routers/pos.ts");
+    const registerSource = await readSource("src/server/services/posRegisterList.ts");
+    const registerRouterSource = await readSource("src/server/trpc/routers/posRegisterList.ts");
     const historySource = await readSource("src/app/(app)/pos/history/page.tsx");
     const shiftsSource = await readSource("src/app/(app)/pos/shifts/page.tsx");
 
-    expect(serviceSource).toContain('export type PosRegisterStatusFilter = "active" | "inactive" | "all"');
-    expect(serviceSource).toContain('const status = input.status ?? "active"');
-    expect(serviceSource).toContain('status === "active"');
+    expect(registerSource).toContain('export type PosRegisterStatusFilter = "active" | "inactive" | "all"');
+    expect(registerSource).toContain('const status = input.status ?? "active"');
+    expect(registerSource).toContain('status === "active"');
     expect(serviceSource).toContain("posRegisterDeleteBlockedByHistory");
     expect(serviceSource).toContain("posRegisterStoreChangeBlockedByHistory");
-    expect(routerSource).toContain('z.enum(["active", "inactive", "all"])');
+    expect(registerRouterSource).toContain('z.enum(["active", "inactive", "all"])');
     expect(routerSource).toContain("deletePosRegister");
     expect(historySource).toContain('trpc.pos.registers.list.useQuery({ status: "all" })');
     expect(shiftsSource).toContain('trpc.pos.registers.list.useQuery({ status: "all" })');

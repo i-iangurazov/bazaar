@@ -16,10 +16,10 @@ import {
   adminProcedure as baseAdminProcedure,
   cashierProcedure as baseCashierProcedure,
   managerProcedure as baseManagerProcedure,
-  protectedProcedure as baseProtectedProcedure,
   rateLimit,
   router,
 } from "@/server/trpc/trpc";
+import { posProtectedProcedure as protectedProcedure, posRegisterListProcedure } from "@/server/trpc/routers/posRegisterList";
 import { toTRPCError } from "@/server/trpc/errors";
 import { assertFeatureEnabled } from "@/server/services/planLimits";
 import {
@@ -44,7 +44,6 @@ import {
   getSaleReturn,
   getShiftXReport,
   holdPosSaleDraft,
-  listPosRegisters,
   listPosReceipts,
   listPosDebts,
   listPosSales,
@@ -99,15 +98,6 @@ const posReceiptEditLineSchema = z.object({
   variantId: z.string().optional().nullable(),
   qty: z.number().multipleOf(0.001).positive(),
   unitPriceKgs: z.number().min(0),
-});
-
-const protectedProcedure = baseProtectedProcedure.use(async ({ ctx, next }) => {
-  try {
-    await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "pos" });
-  } catch (error) {
-    throw toTRPCError(error);
-  }
-  return next();
 });
 
 const managerProcedure = baseManagerProcedure.use(async ({ ctx, next }) => {
@@ -171,27 +161,7 @@ export const posRouter = router({
     }),
 
   registers: router({
-    list: protectedProcedure
-      .input(
-        z
-          .object({
-            storeId: z.string().optional(),
-            status: z.enum(["active", "inactive", "all"]).optional(),
-          })
-          .optional(),
-      )
-      .query(async ({ ctx, input }) => {
-        try {
-          return await listPosRegisters({
-            organizationId: ctx.user.organizationId,
-            storeId: input?.storeId,
-            status: input?.status,
-            user: ctx.user,
-          });
-        } catch (error) {
-          throw toTRPCError(error);
-        }
-      }),
+    list: posRegisterListProcedure,
 
     create: adminProcedure
       .input(

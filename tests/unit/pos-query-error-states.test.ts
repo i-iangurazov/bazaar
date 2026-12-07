@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const routes = [
-  "src/app/(app)/pos/page.tsx",
+  "src/app/(app)/pos/pos-workspace.tsx",
   "src/app/(app)/pos/registers/page.tsx",
   "src/app/(app)/pos/shifts/page.tsx",
   "src/app/(app)/pos/history/page.tsx",

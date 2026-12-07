@@ -8,7 +8,7 @@ const readSource = (relativePath: string) =>
 
 describe("pos entry navigation", () => {
   it("does not auto-redirect away from the POS hub when a shift is already open", async () => {
-    const source = await readSource("src/app/(app)/pos/page.tsx");
+    const source = await readSource("src/app/(app)/pos/pos-workspace.tsx");
 
     expect(source).toContain("router.push(`/pos/sell?registerId=${shift.registerId}`)");
     expect(source).not.toContain("router.replace(`/pos/sell?registerId=${selectedRegister.id}`)");
@@ -17,7 +17,7 @@ describe("pos entry navigation", () => {
   });
 
   it("does not show a permanent entry spinner while no register is selected", async () => {
-    const source = await readSource("src/app/(app)/pos/page.tsx");
+    const source = await readSource("src/app/(app)/pos/pos-workspace.tsx");
 
     expect(source).toContain(
       "const entryLoading = Boolean(selectedRegister && entryQuery.isLoading);",
@@ -27,7 +27,7 @@ describe("pos entry navigation", () => {
   });
 
   it("shows a scoped close-shift path from the open-shift POS hub", async () => {
-    const source = await readSource("src/app/(app)/pos/page.tsx");
+    const source = await readSource("src/app/(app)/pos/pos-workspace.tsx");
 
     expect(source).toContain("const activeRegisterId =");
     expect(source).toContain("href={`/pos/shifts?registerId=${activeRegisterId}`}");
@@ -36,7 +36,7 @@ describe("pos entry navigation", () => {
   });
 
   it("links back to shifts below the register-creation action on mobile", async () => {
-    for (const file of ["src/app/(app)/pos/page.tsx", "src/app/(app)/pos/registers/page.tsx"]) {
+    for (const file of ["src/app/(app)/pos/pos-workspace.tsx", "src/app/(app)/pos/registers/page.tsx"]) {
       const source = await readSource(file);
       expect(source).toMatch(/t\("registers\.create"\)[\s\S]+href="\/pos\/shifts">\{t\("shifts\.returnToShifts"\)\}/);
     }
@@ -83,7 +83,7 @@ describe("pos entry navigation", () => {
   });
 
   it("keeps shift and receipt blocker state fresh across POS navigation", async () => {
-    const entrySource = await readSource("src/app/(app)/pos/page.tsx");
+    const entrySource = await readSource("src/app/(app)/pos/pos-workspace.tsx");
     const sellSource = await readSource("src/app/(app)/pos/sell/page.tsx");
     const shiftsSource = await readSource("src/app/(app)/pos/shifts/page.tsx");
 
@@ -98,7 +98,8 @@ describe("pos entry navigation", () => {
     expect(sellSource).toContain("const shiftStatePending =");
     expect(sellSource).toContain("const shiftStateError =");
     expect(shiftsSource).toContain('refetchOnMount: "always"');
-    expect(shiftsSource).toContain("await trpcUtils.pos.shifts.current.cancel({ registerId })");
+    expect(shiftsSource).toContain("trpcUtils.pos.shifts.current.cancel(input)");
+    expect(shiftsSource).toContain("trpcUtils.pos.shifts.currentHeader.cancel(input)");
     expect(shiftsSource).toContain("currentShiftQuery.refetch({ cancelRefetch: true })");
     expect(shiftsSource).toContain("const fresh = await refreshShift()");
     expect(shiftsSource).toContain('"shift.updated":');

@@ -8,7 +8,7 @@ const readSource = (relativePath: string) =>
 
 describe("dashboard source layout", () => {
   it("does not render a separate low-stock card because low stock is already in attention", async () => {
-    const source = await readSource("src/app/(app)/dashboard/page.tsx");
+    const source = await readSource("src/app/(app)/dashboard/dashboard-workspace.tsx");
 
     expect(source).toContain('key: "lowStock"');
     expect(source).toContain('label: t("lowStock")');
@@ -17,15 +17,15 @@ describe("dashboard source layout", () => {
   });
 
   it("uses compact responsive cards, real zero-height bars and visible empty states", async () => {
-    const dashboardSource = await readSource("src/app/(app)/dashboard/page.tsx");
+    const dashboardSource = await readSource("src/app/(app)/dashboard/dashboard-workspace.tsx");
     const mobileShellSource = await readSource("src/components/mobile-app-shell.tsx");
     const loadingSource = await readSource("src/components/page-loading.tsx");
 
     expect(dashboardSource).toContain(
-      "const salesSeries = dashboardQuery.data?.summary.salesSeries ?? [];",
+      "const salesSeries = dashboardData?.summary.salesSeries ?? [];",
     );
     expect(dashboardSource).toContain(
-      "const topProducts = dashboardQuery.data?.summary.topProducts ?? [];",
+      "const topProducts = dashboardData?.summary.topProducts ?? [];",
     );
     expect(dashboardSource).toContain("renderTrendBadge");
     expect(dashboardSource).not.toContain("const analyticsBars");
@@ -52,7 +52,7 @@ describe("dashboard source layout", () => {
 
   it("uses real business aggregates for dashboard charts and product insights", async () => {
     const serviceSource = await readSource("src/server/services/dashboard/summary.ts");
-    const dashboardSource = await readSource("src/app/(app)/dashboard/page.tsx");
+    const dashboardSource = await readSource("src/app/(app)/dashboard/dashboard-workspace.tsx");
 
     expect(serviceSource).toContain("yesterdayStart");
     expect(serviceSource).toContain("DashboardSalesSeriesRow");

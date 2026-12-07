@@ -9,7 +9,7 @@ const mobileShellSource = readFileSync(
 );
 const mediaHookSource = readFileSync(join(process.cwd(), "src/hooks/useIsMobile.ts"), "utf8");
 const dashboardSource = readFileSync(
-  join(process.cwd(), "src/app/(app)/dashboard/page.tsx"),
+  join(process.cwd(), "src/app/(app)/dashboard/dashboard-workspace.tsx"),
   "utf8",
 );
 const globalsSource = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");

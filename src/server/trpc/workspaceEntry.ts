@@ -1,0 +1,51 @@
+import { Role } from "@prisma/client";
+import { cookies, headers } from "next/headers";
+import superjson from "superjson";
+
+import type { WorkspaceEntry } from "@/lib/useWorkspaceEntry";
+import { canAccessAppRoute } from "@/lib/roleAccess";
+import { appReviewDestination } from "@/server/auth/appReviewRouting";
+import { getServerAuthToken } from "@/server/auth/token";
+import { prisma } from "@/server/db/prisma";
+import { getLogger } from "@/server/logging";
+import { ensureRequestId } from "@/server/middleware/requestContext";
+import type { Context } from "@/server/trpc/trpc";
+
+export async function readWorkspaceEntry(
+  pathname: "/dashboard" | "/pos",
+  read: (ctx: Context) => Promise<unknown>,
+): Promise<WorkspaceEntry | undefined> {
+  const [token, requestCookies, requestHeaders] = await Promise.all([
+    getServerAuthToken(), cookies(), headers(),
+  ]);
+  const role = token?.role as Role | undefined;
+  if (!token?.sub || !token.organizationId || !role || !Object.values(Role).includes(role) ||
+    requestCookies.has("impersonation_session") ||
+    /\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "") ||
+    appReviewDestination(token, requestHeaders, false)) {
+    return undefined;
+  }
+
+  const scope = {
+    id: token.sub,
+    organizationId: token.organizationId,
+    role,
+    isPlatformOwner: Boolean(token.isPlatformOwner),
+    isOrgOwner: Boolean(token.isOrgOwner),
+  };
+  if (!canAccessAppRoute(pathname, scope)) return undefined;
+
+  const requestId = ensureRequestId(requestHeaders.get("x-request-id"));
+  const logger = getLogger(requestId);
+  try {
+    const data = await read({
+      prisma, user: { ...scope, email: token.email ?? "" },
+      impersonator: null, impersonationSessionId: null, ip: null, requestId, logger,
+    });
+    return { scope, fetchedAt: Date.now(), payload: superjson.stringify(data) };
+  } catch (error) {
+    // The regular authenticated query still handles loading, errors and retry.
+    logger.warn({ pathname, code: error instanceof Error ? error.name : "UnknownError" }, "Workspace entry read failed");
+    return undefined;
+  }
+}
