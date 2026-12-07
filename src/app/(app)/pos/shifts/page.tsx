@@ -177,13 +177,20 @@ const PosShiftsPage = () => {
 
   const refreshShift = async () => {
     // Cancel an older in-flight response before reading the post-operation snapshot.
-    await trpcUtils.pos.shifts.current.cancel({ registerId });
+    const input = { registerId };
+    await Promise.all([
+      trpcUtils.pos.shifts.current.cancel(input),
+      trpcUtils.pos.shifts.currentHeader.cancel(input),
+    ]);
     const fresh = await currentShiftQuery.refetch({ cancelRefetch: true });
+    if (fresh.isSuccess) {
+      trpcUtils.pos.shifts.currentHeader.setData(input, fresh.data);
+    }
     await Promise.all([
       trpcUtils.pos.shifts.xReport.invalidate(),
       historyQuery.refetch(),
-      trpcUtils.pos.entry.invalidate({ registerId }),
-      trpcUtils.pos.sales.activeDraft.invalidate({ registerId }),
+      trpcUtils.pos.entry.invalidate(input),
+      trpcUtils.pos.sales.activeDraft.invalidate(input),
     ]);
     return fresh;
   };
