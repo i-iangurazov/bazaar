@@ -4,13 +4,14 @@ import { appRoutes } from "@/lib/appRoutes";
 import { getMobilePageTitle } from "@/lib/mobile-page-title";
 
 import { useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { usePathname, useRouter } from "next/navigation";
 
 import { GuidanceOverlay } from "@/components/guidance/guidance-overlay";
-import { BaamAssistant, BaamAssistantProvider } from "@/components/baam-assistant";
+import { BaamAssistantProvider } from "@/components/baam-assistant-context";
 import { BaamLauncher } from "@/components/baam-launcher";
 import { DisplayScaleProvider } from "@/components/display-scale";
 import { GuidanceProvider } from "@/components/guidance/guidance-provider";
@@ -92,6 +93,7 @@ import {
   GridViewIcon,
 } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { baamCopy } from "@/lib/baam/copy";
 import { normalizeLocale } from "@/lib/locales";
 import { translateError } from "@/lib/translateError";
 import {
@@ -134,6 +136,16 @@ type NavGroup = {
   orgOwnerOnly?: boolean;
   requiredPermission?: AppPermission;
 };
+
+function BaamDrawerLoading() {
+  const locale = useLocale();
+  return <p className="p-6 text-sm text-muted-foreground" role="status">{baamCopy(locale, "loading")}</p>;
+}
+
+const BaamDrawerAssistant = dynamic(
+  () => import("@/components/baam-assistant").then((module) => module.BaamAssistant),
+  { ssr: false, loading: BaamDrawerLoading },
+);
 
 const defaultGroupState: Record<NavGroupId, boolean> = {
   core: true,
@@ -1267,7 +1279,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
           </div>
         )}
         <BaamLauncher access={access} pathname={normalizedPath}>
-          <BaamAssistant compact />
+          <BaamDrawerAssistant compact />
         </BaamLauncher>
         </DisplayScaleProvider>
       </BaamAssistantProvider>

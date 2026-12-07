@@ -9,12 +9,14 @@ import { getServerAuthToken } from "@/server/auth/token";
 import { prisma } from "@/server/db/prisma";
 import { getLogger } from "@/server/logging";
 import { ensureRequestId } from "@/server/middleware/requestContext";
-import type { Context } from "@/server/trpc/trpc";
+import { logProfileSection } from "@/server/profiling/perf";
+import type { AuthUser, Context } from "@/server/trpc/trpc";
 
 export async function readWorkspaceEntry(
   pathname: "/dashboard" | "/pos",
-  read: (ctx: Context) => Promise<unknown>,
+  read: (ctx: Context & { user: AuthUser }) => Promise<unknown>,
 ): Promise<WorkspaceEntry | undefined> {
+  const startedAt = Date.now();
   const [token, requestCookies, requestHeaders] = await Promise.all([
     getServerAuthToken(), cookies(), headers(),
   ]);
@@ -37,12 +39,21 @@ export async function readWorkspaceEntry(
 
   const requestId = ensureRequestId(requestHeaders.get("x-request-id"));
   const logger = getLogger(requestId);
+  const readStartedAt = Date.now();
   try {
     const data = await read({
       prisma, user: { ...scope, email: token.email ?? "" },
       impersonator: null, impersonationSessionId: null, ip: null, requestId, logger,
     });
-    return { scope, fetchedAt: Date.now(), payload: superjson.stringify(data) };
+    const fetchedAt = Date.now();
+    const payload = superjson.stringify(data);
+    if (pathname === "/dashboard") {
+      logProfileSection({
+        logger, scope: "dashboard.bootstrap", section: "initialPageRead", startedAt,
+        details: { authWaitMs: readStartedAt - startedAt, readMs: fetchedAt - readStartedAt },
+      });
+    }
+    return { scope, fetchedAt, payload };
   } catch (error) {
     // The regular authenticated query still handles loading, errors and retry.
     logger.warn({ pathname, code: error instanceof Error ? error.name : "UnknownError" }, "Workspace entry read failed");
