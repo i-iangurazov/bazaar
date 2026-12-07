@@ -2704,11 +2704,18 @@
   }
 }
 
+.storyLinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1.25rem;
+  margin-top: 1.25rem;
+}
+
 .storyGuide {
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  margin-top: 1.25rem;
   max-width: 100%;
   color: inherit;
   font-size: 0.9375rem;

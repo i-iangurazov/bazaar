@@ -62,6 +62,7 @@ const Story = ({
   description,
   bullets,
   guide,
+  solution,
   visual,
   reverse = false,
   dark = false,
@@ -73,6 +74,7 @@ const Story = ({
   description: string;
   bullets: string[];
   guide: { href: string; label: string };
+  solution?: { href: string; label: string };
   visual: ReactNode;
   reverse?: boolean;
   dark?: boolean;
@@ -94,10 +96,18 @@ const Story = ({
             </li>
           ))}
         </ul>
-        <Link className={styles.storyGuide} href={guide.href}>
-          {guide.label}
-          <Arrow />
-        </Link>
+        <div className={styles.storyLinks}>
+          {solution ? (
+            <Link className={styles.storyGuide} href={solution.href}>
+              {solution.label}
+              <Arrow />
+            </Link>
+          ) : null}
+          <Link className={styles.storyGuide} href={guide.href}>
+            {guide.label}
+            <Arrow />
+          </Link>
+        </div>
       </div>
       <div className={styles.storyVisual} data-reveal>
         {visual}
@@ -271,6 +281,10 @@ export const MarketingLanding = async () => {
         id="pos"
         number="02"
         {...copy.stories.pos}
+        solution={{
+          href: marketingSolutionPath(locale, "pos"),
+          label: solutions.pages.pos.title,
+        }}
         visual={<MarketingPreview view="cashier" copy={copy.preview} data={previewData} />}
       />
 
@@ -278,6 +292,10 @@ export const MarketingLanding = async () => {
         id="inventory"
         number="03"
         {...copy.stories.inventory}
+        solution={{
+          href: marketingSolutionPath(locale, "inventory"),
+          label: solutions.pages.inventory.title,
+        }}
         visual={<MarketingPreview view="inventory" copy={copy.preview} data={previewData} />}
         reverse
       />

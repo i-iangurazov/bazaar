@@ -9,6 +9,7 @@ import kg from "../../messages/kg.json";
 import en from "../../messages/en.json";
 import { getMarketingCopy } from "@/content/marketing";
 import { getMarketingPreviewData } from "@/content/marketing/preview";
+import { getSolutionsCopy } from "@/content/solutions";
 import { getPlanCatalogEntries } from "@/server/billing/planCatalog";
 
 const state = vi.hoisted(() => ({
@@ -96,6 +97,11 @@ describe("localized public marketing", () => {
       expect(root.querySelector("h1")?.textContent).toBe(copy.hero.title);
       expect(root.querySelector("#pos h2")?.textContent).toBe(copy.stories.pos.title);
       expect(root.querySelector("#inventory h2")?.textContent).toBe(copy.stories.inventory.title);
+      const solutions = getSolutionsCopy(locale);
+      expect(root.querySelector(`#pos a[href="/${locale}/solutions/pos-for-retail"]`)?.textContent)
+        .toBe(solutions.pages.pos.title);
+      expect(root.querySelector(`#inventory a[href="/${locale}/solutions/inventory-management"]`)?.textContent)
+        .toBe(solutions.pages.inventory.title);
       expect(root.querySelector("nav[aria-label]")?.getAttribute("aria-label")).toBe(
         copy.nav.primary,
       );
