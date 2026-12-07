@@ -175,9 +175,11 @@ vi.mock("@/lib/trpc", () => {
           useQuery: () => query({ selectedStoreId: mock.sourceStoreId, stores, categories }),
         },
         bootstrap: {
-          useQuery: () =>
+          useQuery: (input: { storeId?: string }) =>
             query({
+              requestedStoreId: input.storeId ?? null,
               selectedStoreId: mock.sourceStoreId,
+              stores,
               list: {
                 items: catalog.products,
                 total: catalog.products.length,
@@ -236,7 +238,11 @@ vi.mock("@/lib/trpc", () => {
         setOnHand: { useMutation: idle },
         productStockIdentity: { useQuery: () => query([]) },
       },
-      productCategories: { create: { useMutation: idle }, remove: { useMutation: idle } },
+      productCategories: {
+        list: { useQuery: () => query(categories) },
+        create: { useMutation: idle },
+        remove: { useMutation: idle },
+      },
     },
   };
 });

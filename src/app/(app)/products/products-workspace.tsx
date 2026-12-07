@@ -21,14 +21,12 @@ import {
 import { useScopedListState } from "@/lib/useScopedListState";
 import {
   defaultProductsTableState,
-  defaultProductVisibleColumns,
   getProductsBootstrapInput,
   normalizeProductsTableState,
   parseProductsTableState,
   productListFields,
-  productReadinessFilterSchema,
   productSortKeySchema,
-  type ProductsTableState,
+  type productReadinessFilterSchema,
   type ProductVisibleColumnKey,
 } from "@/lib/products-table-state";
 import { cn } from "@/lib/utils";
