@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TRPCClientError, type TRPCLink } from "@trpc/client";
 import { observable } from "@trpc/server/observable";
+import superjson from "superjson";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SalesOrdersPage from "@/app/(app)/sales/orders/page";
@@ -46,7 +47,7 @@ const renderOrders = (readEmployees = vi.fn(async () => employees)) => {
     }).catch((error) => observer.error(TRPCClientError.from(error)));
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const client = trpc.createClient({ links: [link] });
+  const client = trpc.createClient({ links: [link], transformer: superjson });
   render(
     <trpc.Provider client={client} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>

@@ -98,7 +98,8 @@ describeDb("POS shift close resolution", () => {
         role: "ADMIN",
       },
     });
-    expect(await createTestCaller(otherAdmin).pos.shifts.currentHeader(input)).toBeNull();
+    const otherCaller = createTestCaller({ ...otherAdmin, organizationId: otherOrg.id });
+    expect(await otherCaller.pos.shifts.currentHeader(input)).toBeNull();
 
     await prisma.userStoreAccess.deleteMany({
       where: { userId: f.cashierUser.id, storeId: f.store.id },
