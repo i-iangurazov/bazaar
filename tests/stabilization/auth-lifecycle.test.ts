@@ -13,8 +13,7 @@ vi.mock("@/server/config/startupChecks", () => ({ assertStartupConfigured: vi.fn
 vi.mock("@/server/auth/rateLimiter", () => ({
   clearLoginFailures: vi.fn(),
   registerLoginFailure: vi.fn(),
-  assertLoginAttemptAllowed: vi.fn(),
-  loginRateLimiter: { consume: vi.fn() },
+  enforceLoginAttemptLimits: vi.fn(),
 }));
 
 import { prisma } from "@/server/db/prisma";

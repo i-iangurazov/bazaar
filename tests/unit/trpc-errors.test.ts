@@ -60,8 +60,7 @@ describe("nextauth credentials authorize", () => {
     const findUnique = vi.fn();
     const update = vi.fn();
     const count = vi.fn();
-    const consume = vi.fn().mockResolvedValue(undefined);
-    const assertLoginAttemptAllowed = vi.fn().mockResolvedValue(undefined);
+    const enforceLoginAttemptLimits = vi.fn().mockResolvedValue(undefined);
     const registerLoginFailure = vi.fn().mockResolvedValue(undefined);
     const clearLoginFailures = vi.fn().mockResolvedValue(undefined);
     const logger = { warn: vi.fn(), info: vi.fn() };
@@ -76,8 +75,7 @@ describe("nextauth credentials authorize", () => {
       assertStartupConfigured: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock("@/server/auth/rateLimiter", () => ({
-      loginRateLimiter: { consume },
-      assertLoginAttemptAllowed,
+      enforceLoginAttemptLimits,
       registerLoginFailure,
       clearLoginFailures,
     }));
@@ -104,8 +102,7 @@ describe("nextauth credentials authorize", () => {
       authorize: provider.options.authorize,
       findUnique,
       count,
-      consume,
-      assertLoginAttemptAllowed,
+      enforceLoginAttemptLimits,
       registerLoginFailure,
       clearLoginFailures,
     };
@@ -217,7 +214,7 @@ describe("nextauth credentials authorize", () => {
   });
 
   it("uses trusted proxy headers for login limiter keying", async () => {
-    const { authorize, findUnique, count, consume } = await createHarness();
+    const { authorize, findUnique, count, enforceLoginAttemptLimits } = await createHarness();
     const passwordHash = await bcrypt.hash("CorrectPass123", 10);
     findUnique.mockResolvedValue({
       id: "user-4",
@@ -244,12 +241,12 @@ describe("nextauth credentials authorize", () => {
       },
     );
 
-    expect(consume).toHaveBeenCalledWith("proxy@test.local:198.51.100.44");
+    expect(enforceLoginAttemptLimits).toHaveBeenCalledWith({ email: "proxy@test.local", ip: "198.51.100.44" });
   });
 
   it("blocks login when adaptive lockout is active", async () => {
-    const { authorize, assertLoginAttemptAllowed, findUnique } = await createHarness();
-    assertLoginAttemptAllowed.mockRejectedValue(new Error("loginLocked"));
+    const { authorize, enforceLoginAttemptLimits, findUnique } = await createHarness();
+    enforceLoginAttemptLimits.mockRejectedValue(new Error("loginLocked"));
 
     let thrown: unknown = null;
     try {

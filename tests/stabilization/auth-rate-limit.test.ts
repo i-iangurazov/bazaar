@@ -128,7 +128,11 @@ describe("production-branch authentication and rate limiting with disposable Pos
     const ttl = await redis().pttl(keys.backoff);
     expect(ttl).toBeGreaterThan(0); expect(ttl).toBeLessThanOrEqual(1000);
     await new Promise(resolve => setTimeout(resolve, Math.max(0, ttl) + 40));
+    const transactions = vi.spyOn(redis(), "multi");
+    const separateLockRead = vi.spyOn(redis(), "mget");
     await expect(authorize(input, fixture.password)).resolves.toMatchObject({ id: fixture.tenants.a.users.ADMIN.id });
+    expect(transactions).toHaveBeenCalledTimes(1);
+    expect(separateLockRead).not.toHaveBeenCalled();
     expect(await redis().mget(keys.fail, keys.pair, keys.lock, keys.backoff)).toEqual([null, null, null, null]);
   });
 
@@ -140,6 +144,7 @@ describe("production-branch authentication and rate limiting with disposable Pos
     const alternate = { email: ` ${input.email.toUpperCase()} `, ip: "192.0.2.99" };
     loginKeys(alternate.email, alternate.ip);
     await expect(assertLoginAttemptAllowed(alternate)).rejects.toThrow("loginLocked");
+    await expect(authorize(attempt("ADMIN", alternate.ip), fixture.password)).rejects.toThrow("loginLocked");
     await expect(assertLoginAttemptAllowed(attempt("MANAGER"))).resolves.toBeUndefined();
     const ttl = await redis().pttl(keys.lock);
     expect(ttl).toBeGreaterThan(898_000); expect(ttl).toBeLessThanOrEqual(900_000);
@@ -154,6 +159,7 @@ describe("production-branch authentication and rate limiting with disposable Pos
   it("denies the sixteenth real successful credential attempt within the minute", async () => {
     const input = attempt();
     for (let count = 0; count < 15; count++) await expect(authorize(input, fixture.password)).resolves.toMatchObject({ id: fixture.tenants.a.users.ADMIN.id });
+    await redis().set(loginKeys(input.email, input.ip).lock, String(Date.now() + 60_000), "PX", 60_000);
     await expect(authorize(input, fixture.password)).rejects.toThrow("loginRateLimited");
     await expect(authorize(attempt("MANAGER"), fixture.password)).resolves.toMatchObject({ id: fixture.tenants.a.users.MANAGER.id });
   });
@@ -169,6 +175,12 @@ describe("production-branch authentication and rate limiting with disposable Pos
     const keys = loginKeys(input.email, input.ip);
     await redis().set(keys.fail, "not-an-integer");
     await expect(registerLoginFailure(input)).rejects.toThrow("redisUnavailable");
+  });
+
+  it("fails closed when an actual credential-attempt counter is corrupt", async () => {
+    const input = attempt();
+    await redis().set(loginKeys(input.email, input.ip).attempts, "not-an-integer");
+    await expect(authorize(input, fixture.password)).rejects.toThrow("loginRateLimited");
   });
 
   it("maps an actual Redis counter failure to a tRPC error before the protected handler executes", async () => {

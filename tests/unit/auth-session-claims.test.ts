@@ -18,9 +18,8 @@ vi.mock("@/server/config/runtime", () => ({
 }));
 vi.mock("@/server/auth/rateLimiter", () => ({
   clearLoginFailures: vi.fn(),
-  loginRateLimiter: { consume: vi.fn() },
+  enforceLoginAttemptLimits: vi.fn(),
   registerLoginFailure: vi.fn(),
-  assertLoginAttemptAllowed: vi.fn(),
 }));
 
 import { authOptions } from "@/server/auth/nextauth";

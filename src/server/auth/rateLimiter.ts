@@ -4,11 +4,12 @@ import { createRateLimiter, readRedisCounterResults } from "@/server/middleware/
 import { isProductionRuntime } from "@/server/config/runtime";
 import { getRedisPublisher } from "@/server/redis";
 
-export const loginRateLimiter = createRateLimiter({
+const loginAttemptLimit = {
   windowMs: 60_000,
   max: 15,
   prefix: "login",
-});
+};
+const loginRateLimiter = createRateLimiter(loginAttemptLimit);
 
 const phoneLookupRateLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -90,18 +91,24 @@ const resolveBackoffMs = (attempts: number) => {
   return Math.min(LOGIN_BACKOFF_MAX_MS, LOGIN_BACKOFF_BASE_MS * 2 ** exponent);
 };
 
-export const assertLoginAttemptAllowed = async (input: { email: string; ip: string }) => {
+type LoginAttempt = { email: string; ip: string };
+
+const assertLoginWindowOpen = (lockedUntil: string | null, backoffUntil: string | null, now: number) => {
+  if (Number(lockedUntil) > now) {
+    throw new Error("loginLocked");
+  }
+  if (Number(backoffUntil) > now) {
+    throw new Error("loginBackoff");
+  }
+};
+
+export const assertLoginAttemptAllowed = async (input: LoginAttempt) => {
   const redis = getRedisPublisher();
   const { lockKey, backoffKey } = keyParts(input.email, input.ip);
   const now = Date.now();
   if (redis) {
-    const [lockedUntilRaw, backoffUntilRaw] = await redis.mget(lockKey, backoffKey);
-    if (lockedUntilRaw && Number(lockedUntilRaw) > now) {
-      throw new Error("loginLocked");
-    }
-    if (backoffUntilRaw && Number(backoffUntilRaw) > now) {
-      throw new Error("loginBackoff");
-    }
+    const [lockedUntil, backoffUntil] = await redis.mget(lockKey, backoffKey);
+    assertLoginWindowOpen(lockedUntil, backoffUntil, now);
     return;
   }
 
@@ -109,14 +116,50 @@ export const assertLoginAttemptAllowed = async (input: { email: string; ip: stri
     throw new Error("redisUnavailable");
   }
 
-  const lockedUntil = Number(readMemory(lockKey) ?? "0");
-  if (lockedUntil > now) {
-    throw new Error("loginLocked");
+  assertLoginWindowOpen(readMemory(lockKey), readMemory(backoffKey), now);
+};
+
+export const enforceLoginAttemptLimits = async (input: LoginAttempt) => {
+  const attemptKey = `${input.email}:${input.ip}`;
+  if (!isProductionRuntime()) {
+    await loginRateLimiter.consume(attemptKey);
+    return assertLoginAttemptAllowed(input);
   }
-  const backoffUntil = Number(readMemory(backoffKey) ?? "0");
-  if (backoffUntil > now) {
-    throw new Error("loginBackoff");
+
+  const redis = getRedisPublisher();
+  if (!redis) {
+    throw new Error("redisUnavailable");
   }
+
+  const bucketKey = `${loginAttemptLimit.prefix}:${attemptKey}`;
+  const { lockKey, backoffKey } = keyParts(input.email, input.ip);
+  const now = Date.now();
+  // Charge the attempt and read the account gates in one Redis round trip.
+  const result = await redis
+    .multi()
+    .incr(bucketKey)
+    .pexpire(bucketKey, loginAttemptLimit.windowMs, "NX")
+    .mget(lockKey, backoffKey)
+    .exec();
+
+  if (!result || result.length !== 3) {
+    throw new Error("redisUnavailable");
+  }
+  const [count] = readRedisCounterResults(result.slice(0, 2), 1);
+  if (count > loginAttemptLimit.max) {
+    throw new Error("rateLimited");
+  }
+
+  const [error, gateValues] = result[2];
+  if (error || !Array.isArray(gateValues) || gateValues.length !== 2) {
+    throw new Error("redisUnavailable");
+  }
+  const [lockedUntil, backoffUntil] = gateValues;
+  if ((lockedUntil !== null && typeof lockedUntil !== "string") ||
+      (backoffUntil !== null && typeof backoffUntil !== "string")) {
+    throw new Error("redisUnavailable");
+  }
+  assertLoginWindowOpen(lockedUntil, backoffUntil, now);
 };
 
 export const registerLoginFailure = async (input: { email: string; ip: string }) => {

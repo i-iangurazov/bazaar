@@ -9,9 +9,8 @@ import { prisma } from "@/server/db/prisma";
 import { assertStartupConfigured } from "@/server/config/startupChecks";
 import {
   clearLoginFailures,
-  loginRateLimiter,
+  enforceLoginAttemptLimits,
   registerLoginFailure,
-  assertLoginAttemptAllowed,
   consumePhoneLoginLookup,
   unknownPhoneLoginIdentity,
 } from "@/server/auth/rateLimiter";
@@ -237,8 +236,7 @@ export const authOptions: NextAuthOptions = {
         // Both sign-in identifiers must use the original account's lock and attempt counters.
         const loginAttempt = { email: email ?? alias?.user.email ?? unknownPhoneLoginIdentity(identifier), ip };
         try {
-          await loginRateLimiter.consume(`${loginAttempt.email}:${ip}`);
-          await assertLoginAttemptAllowed(loginAttempt);
+          await enforceLoginAttemptLimits(loginAttempt);
         } catch (error) {
           logger.warn({ ip }, "login rate limit hit");
           if (error instanceof Error && (error.message === "loginLocked" || error.message === "loginBackoff")) {
