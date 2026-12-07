@@ -1,402 +1,477 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { ArrowLeft, Camera, Check, Crop, ImageOff, Info, ScanLine, Upload, X } from "lucide-react";
+import { ArrowLeft, Camera, Check, Crop, ImageOff, ImagePlus, ScanLine, ScanText, X } from "lucide-react";
 import { ViewIcon } from "@/components/icons";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
-import { Spinner } from "@/components/ui/spinner";
-import { Skeleton } from "@/components/ui/skeleton";
-import styles from "./product-photo-search.module.css";
-import { Alert } from "@/components/ui/alert";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { prepareManagedProductImageForUpload } from "@/lib/productImageClientUpload";
-import { productPhotoAccept } from "@/lib/productImageUpload";
-import { productPhotoSearchMaxBytes, type ProductPhotoProgress, type ProductPhotoSearchResult, type ProductPhotoRegion } from "@/lib/productPhotoSearch";
-const ProductPhotoRegionEditor = dynamic(() => import("./product-photo-region-editor").then((module) => module.ProductPhotoRegionEditor), { ssr: false });
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { convertFromKgs, normalizeCurrencyCode } from "@/lib/currency";
 import { formatCurrency, formatNumber } from "@/lib/i18nFormat";
+import { prepareManagedProductImageForUpload } from "@/lib/productImageClientUpload";
+import { productPhotoAccept } from "@/lib/productImageUpload";
+import {
+  productPhotoSearchMaxBytes, type ProductPhotoProgress, type ProductPhotoRegion, type ProductPhotoSearchResult,
+} from "@/lib/productPhotoSearch";
 import { cn } from "@/lib/utils";
+import styles from "./product-photo-search.module.css";
 
-type Props = { identityKey: string; storeId: string; stores: { id: string; name: string }[]; disabled?: boolean; selectionMode?: "card" | "preview";
-  iconOnly?: boolean; iconOnMobile?: boolean; loadingStores?: boolean; storeError?: boolean; onRetryStores?: () => void;
-  onSelectProduct?: (productId: string) => void };
+const ProductPhotoRegionEditor = dynamic(
+  () => import("./product-photo-region-editor").then((module) => module.ProductPhotoRegionEditor), { ssr: false },
+);
 
-function Photo({ src, alt, className, onDimensions }: { src: string | null; alt: string; className: string; onDimensions?: (size: { width: number; height: number }) => void }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  return src && !failed ? <img src={src} alt={alt} className={className} referrerPolicy="no-referrer" onError={() => setFailed(true)}
+type Props = {
+  identityKey: string; storeId: string; stores: { id: string; name: string }[];
+  disabled?: boolean; selectionMode?: "card" | "preview"; iconOnly?: boolean; iconOnMobile?: boolean;
+  loadingStores?: boolean; storeError?: boolean; onRetryStores?: () => void; onSelectProduct?: (productId: string) => void;
+};
+
+type View = { region: ProductPhotoRegion | null; automatic: boolean };
+const automaticView: View = { region: null, automatic: true };
+type Phase = "photo" | "catalog" | "search" | "text";
+
+function Photo({ src, fallback, alt, className, onDimensions }: {
+  src: string | null; fallback?: string | null; alt: string; className: string;
+  onDimensions?: (size: { width: number; height: number }) => void;
+}) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const active = [src, fallback].find((url): url is string => !!url && !failed.includes(url));
+  return active ? <img src={active} alt={alt} className={className} referrerPolicy="no-referrer" decoding="async"
+    onError={() => setFailed((urls) => [...urls, active])}
     onLoad={(event) => onDimensions?.({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} /> :
-    <div className={`${className} flex items-center justify-center bg-secondary`} role="img" aria-label={alt}><ImageOff className="h-6 w-6 text-muted-foreground" aria-hidden /></div>;
+    <div className={cn(className, "grid place-items-center bg-secondary")} role="img" aria-label={alt}>
+      <ImageOff className="h-6 w-6 text-muted-foreground" aria-hidden />
+    </div>;
 }
 
-async function requestJson(url: string, init: RequestInit, signal: AbortSignal, timeoutMs = 30_000) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
+async function requestJson<T>(url: string, init: RequestInit, signal: AbortSignal, timeoutMs = 25_000): Promise<T> {
+  const request = new AbortController();
+  const abort = () => request.abort();
   signal.addEventListener("abort", abort, { once: true });
   let timedOut = false;
-  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  const timeout = setTimeout(() => { timedOut = true; request.abort(); }, timeoutMs);
   try {
-    if (signal.aborted) controller.abort();
-    const response = await fetch(url, { ...init, cache: "no-store", signal: controller.signal });
+    if (signal.aborted) request.abort();
+    const response = await fetch(url, { ...init, cache: "no-store", signal: request.signal });
     const body = await response.json();
     if (!response.ok) throw new Error(body.message ?? "photoSearchUnavailable");
-    return body;
+    return body as T;
   } catch (error) {
     if (timedOut) throw new Error("photoSearchTimeout");
+    if (error instanceof SyntaxError) throw new Error("photoSearchUnavailable");
     throw error;
   } finally { clearTimeout(timeout); signal.removeEventListener("abort", abort); }
 }
 
 function pause(signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
-    const abort = () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); };
+    if (signal.aborted) return reject(signal.reason);
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
     const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 2000);
     signal.addEventListener("abort", abort, { once: true });
   });
 }
 
 export function ProductPhotoSearchButton(props: Props) {
-  // An organization/user/store switch destroys photos, results and pending responses.
   return <Workspace key={`${props.identityKey}:${props.storeId}`} {...props} />;
 }
 
-function Workspace({ storeId, stores, disabled, selectionMode = "card", iconOnly, iconOnMobile, loadingStores, storeError, onRetryStores, onSelectProduct }: Props) {
+function Workspace({
+  storeId, stores, disabled, selectionMode = "card", iconOnly, iconOnMobile,
+  loadingStores, storeError, onRetryStores, onSelectProduct,
+}: Props) {
   const t = useTranslations("productPhotoSearch");
   const common = useTranslations("common");
   const errors = useTranslations("errors");
   const locale = useLocale();
   const router = useRouter();
+  const storeField = useId();
   const [open, setOpen] = useState(false);
   const [selectedStore, setSelectedStore] = useState(storeId);
   const [file, setFile] = useState<File | null>(null);
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [previewDimensions, setPreviewDimensions] = useState<{ width: number; height: number } | null>(null);
-  const [manualRegion, setManualRegion] = useState<ProductPhotoRegion | null>(null);
-  const [automaticRegion, setAutomaticRegion] = useState(true);
+  const [view, setView] = useState<View>(automaticView);
   const [editingRegion, setEditingRegion] = useState(false);
-  const [status, setStatus] = useState<"loading" | "ready" | "unconfigured" | null>(null);
+  const [unconfigured, setUnconfigured] = useState(false);
   const [reload, setReload] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [phase, setPhase] = useState<"photo" | "catalog" | "search" | null>(null);
+  const [phase, setPhase] = useState<Phase | null>(null);
+  const [readLabel, setReadLabel] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProductPhotoProgress | null>(null);
-  const [result, setResult] = useState<ProductPhotoSearchResult | null>(null);
+  const [searchResult, setResult] = useState<ProductPhotoSearchResult | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const epoch = useRef(0);
-  const currentStore = stores.find((store) => store.id === selectedStore);
-  const canSearch = !!file && !!selectedStore && !busy && status !== "unconfigured";
-  const cancel = () => { epoch.current += 1; controller.current?.abort(); setBusy(false); setPhase(null); };
+  const statusController = useRef<AbortController | null>(null);
+  const preparedFile = useRef<{ source: File; value: File } | null>(null);
+  const lastSearchReadText = useRef(false);
+  const currentStore = stores.find((store) => store.id === selectedStore) ?? (stores.length === 1 ? stores[0] : undefined);
+  const scope = currentStore?.id ?? "";
+  const result = scope && searchResult?.storeId === scope ? searchResult : null;
+  const busy = phase !== null;
+  const chosen = result?.items.find(({ id }) => id === selectedId);
+  const shownRegion = view.region ?? result?.recognition?.region ?? null;
+  const singleCandidate = result?.items.length === 1 && !chosen;
+  const statusUrl = (id: string) => `/api/products/photo-search?storeId=${encodeURIComponent(id)}`;
 
-  useEffect(() => () => { epoch.current += 1; controller.current?.abort(); }, []);
+  const cancel = () => {
+    controller.current?.abort();
+    controller.current = null;
+    setPhase(null);
+  };
+  useEffect(() => () => {
+    controller.current?.abort();
+    statusController.current?.abort();
+  }, []);
   useEffect(() => {
     setPreviewDimensions(null);
-    if (!file) { setPreview(null); return; }
-    const url = URL.createObjectURL(file);
+    if (!previewFile) { setPreview(null); return; }
+    const url = URL.createObjectURL(previewFile);
     setPreview(url);
     return () => URL.revokeObjectURL(url);
-  }, [file]);
+  }, [previewFile]);
   useEffect(() => {
-    epoch.current += 1;
-    controller.current?.abort();
-    setBusy(false); setPhase(null);
+    if (!open || !scope || file) return;
+    const active = new AbortController();
+    statusController.current = active;
+    setUnconfigured(false);
     setError(null);
-    setProgress(null);
-    setResult(null); setSelectedId(null);
-    if (!open || !selectedStore) { setStatus(null); return; }
-    const active = new AbortController();
-    controller.current = active;
-    const sequence = epoch.current;
-    setStatus("loading");
-    void requestJson(`/api/products/photo-search?storeId=${encodeURIComponent(selectedStore)}&availability=1`, {}, active.signal)
-      .then((body) => {
-        if (active.signal.aborted || sequence !== epoch.current) return;
-        setStatus(body.configured ? "ready" : "unconfigured");
-        setProgress(body.progress ?? null);
-      }).catch((cause) => {
-        if (!active.signal.aborted && sequence === epoch.current) {
-          if (cause instanceof Error && cause.message === "photoSearchNotConfigured") setStatus("unconfigured");
-          else { setStatus(null); setError(cause instanceof Error ? cause.message : "photoSearchUnavailable"); }
-        }
-      });
+    void requestJson<{ configured: boolean }>(`/api/products/photo-search?storeId=${encodeURIComponent(scope)}&availability=1`, {}, active.signal)
+      .then((body) => { if (!active.signal.aborted) setUnconfigured(!body.configured); })
+      .catch(() => { if (!active.signal.aborted) setError("photoSearchUnavailable"); });
     return () => active.abort();
-  }, [open, selectedStore, reload]);
+  }, [open, scope, file, reload]);
 
-  const changeOpen = (value: boolean) => {
-    if (!value) { cancel(); setFile(null); setResult(null); setSelectedId(null); setProgress(null); setError(null); setManualRegion(null); setAutomaticRegion(true); setEditingRegion(false); }
-    setOpen(value);
-  };
-  const chooseFile = (value?: File) => {
-    if (!value) return;
-    setFile(value); setResult(null); setSelectedId(null); setError(null); setManualRegion(null); setAutomaticRegion(true); setEditingRegion(false);
-  };
-  const search = async (retryFailed = false) => {
-    if (!canSearch || !file) return;
+  function resetPhoto() {
     cancel();
-    if (status === "loading") setStatus(null);
+    preparedFile.current = null;
+    setFile(null);
+    setPreviewFile(null);
+    setResult(null);
+    setSelectedId(null);
+    setProgress(null);
+    setError(null);
+    setReadLabel(false);
+    setView(automaticView);
+    setEditingRegion(false);
+  }
+
+  function changeOpen(value: boolean) {
+    if (!value) { resetPhoto(); statusController.current?.abort(); }
+    setOpen(value);
+  }
+
+  type Search = { input: File; store: string; regionView?: View; text?: boolean; retryImages?: boolean };
+  async function search({ input, store, regionView = view, text = false, retryImages = false }: Search) {
+    if (!store) return;
+    cancel();
+    statusController.current?.abort();
     const active = new AbortController();
     controller.current = active;
-    const sequence = epoch.current;
-    const valid = () => !active.signal.aborted && sequence === epoch.current;
-    setBusy(true); setPhase("photo"); setError(null); setResult(null); setSelectedId(null);
+    const { signal } = active;
+    lastSearchReadText.current = text;
+    setPhase("photo");
+    setError(null);
+    setUnconfigured(false);
+    setSelectedId(null);
+    if (!text) setResult(null);
     try {
-      const prepared = await prepareManagedProductImageForUpload({ file, maxImageBytes: productPhotoSearchMaxBytes,
-        maxInputImageBytes: 32 * 1024 * 1024, serverConversionMaxBytes: productPhotoSearchMaxBytes });
-      if (!prepared.ok) throw new Error(prepared.code);
-      if (!valid()) return;
-      let prepare = retryFailed;
-      for (let changed = 0; changed < 3; changed += 1) {
-        if (prepare) {
-          setPhase("catalog");
-          const body = await requestJson("/api/products/photo-search/prepare", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ storeId: selectedStore, retryFailed: retryFailed && changed === 0 }),
-          }, active.signal);
-          if (!valid()) return;
-          setProgress(body.progress);
-          if (body.progress.pending > 0 && body.progress.ready === 0) return;
-        }
-        prepare = true;
-        if (!valid()) return;
-        setPhase("search");
-        const form = new FormData();
-        form.append("file", prepared.file);
-        form.append("storeId", selectedStore);
-        form.append("allowPartial", "1");
-        if (manualRegion) form.append("region", JSON.stringify(manualRegion));
-        if (!automaticRegion) form.append("autoRegion", "0");
-        let body: ProductPhotoSearchResult | undefined;
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          try { body = await requestJson("/api/products/photo-search", { method: "POST", body: form }, active.signal, 56_000); break; }
-          catch (cause) {
-            if (cause instanceof Error && cause.message === "photoSearchBusy" && attempt < 2) { await pause(active.signal); continue; }
-            if (cause instanceof Error && cause.message === "photoSearchPreparing") break;
-            throw cause;
-          }
-        }
-        if (!body) continue;
-        if (!valid()) return;
-        if (body.storeId !== selectedStore || !Array.isArray(body.items)) throw new Error("photoSearchUnavailable");
-        setResult(body); setProgress(body.progress); setStatus("ready");
-        return;
+      let normalized = preparedFile.current?.source === input ? preparedFile.current.value : null;
+      if (!normalized) {
+        const converted = await prepareManagedProductImageForUpload({ file: input, maxImageBytes: productPhotoSearchMaxBytes,
+          maxInputImageBytes: 32 * 1024 * 1024, serverConversionMaxBytes: productPhotoSearchMaxBytes });
+        signal.throwIfAborted();
+        if (!converted.ok) throw new Error(converted.code);
+        normalized = converted.file;
+        preparedFile.current = { source: input, value: normalized };
+        setPreviewFile(normalized);
       }
-      throw new Error("photoSearchPreparingLong");
+      const form = new FormData();
+      form.append("file", normalized);
+      form.append("storeId", store);
+      form.append("allowPartial", "1");
+      form.append("includeSimilar", "1");
+      form.append("readText", text ? "1" : "0");
+      if (regionView.region) form.append("region", JSON.stringify(regionView.region));
+      if (!regionView.automatic) form.append("autoRegion", "0");
+
+      const prepareCatalog = async (retryFailed: boolean) => {
+        setPhase("catalog");
+        const initial = await requestJson<{ progress: ProductPhotoProgress }>("/api/products/photo-search/prepare", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ storeId: store, retryFailed }),
+        }, signal);
+        signal.throwIfAborted();
+        let next = initial.progress;
+        setProgress(next);
+        for (let poll = 0; !next.ready && next.pending > 0 && poll < 3; poll += 1) {
+          await pause(signal);
+          const status = await requestJson<{ progress: ProductPhotoProgress }>(statusUrl(store), {}, signal);
+          signal.throwIfAborted();
+          next = status.progress;
+          setProgress(next);
+        }
+        return next.ready > 0 || next.pending === 0;
+      };
+
+      if (retryImages && !await prepareCatalog(true)) return;
+      let catalogRequested = retryImages;
+      let busyRetries = 0;
+      while (!signal.aborted) {
+        setPhase(text ? "text" : "search");
+        try {
+          const body = await requestJson<ProductPhotoSearchResult>("/api/products/photo-search", { method: "POST", body: form }, signal, 56_000);
+          signal.throwIfAborted();
+          if (body.storeId !== store || !Array.isArray(body.items)) throw new Error("photoSearchUnavailable");
+          if (!body.progress.ready && body.progress.pending > 0 && !catalogRequested) {
+            catalogRequested = true;
+            if (!await prepareCatalog(false)) return;
+            continue;
+          }
+          setResult(body);
+          setProgress(body.progress);
+          setReadLabel(text);
+          return;
+        } catch (cause) {
+          if (cause instanceof Error && cause.message === "photoSearchBusy" && busyRetries < 2) {
+            busyRetries += 1;
+            await pause(signal);
+            continue;
+          }
+          if (cause instanceof Error && cause.message === "photoSearchPreparing" && !catalogRequested) {
+            catalogRequested = true;
+            if (!await prepareCatalog(false)) return;
+            continue;
+          }
+          throw cause;
+        }
+      }
     } catch (cause) {
-      if (valid()) {
-        if (cause instanceof Error && cause.message === "photoSearchNotConfigured") setStatus("unconfigured");
+      if (!signal.aborted) {
+        if (cause instanceof Error && cause.message === "photoSearchNotConfigured") setUnconfigured(true);
         else setError(cause instanceof Error ? cause.message : "photoSearchUnavailable");
       }
-    } finally { if (valid()) { setBusy(false); setPhase(null); } }
-  };
-  const errorText = error ? errors.has(error) ? errors(error) : errors("genericMessage") : null;
+    } finally {
+      if (!signal.aborted) { controller.current = null; setPhase(null); }
+    }
+  }
 
-  const stageText = phase === "photo" ? t("readingPhoto") : t("searching");
-  const waitingForPhotos = file && !busy && !result && !error &&
-    status !== "unconfigured" && progress?.ready === 0 && progress.pending > 0;
-  const shownRegion = manualRegion ?? result?.recognition?.region ?? null;
+  function chooseFile(value?: File) {
+    if (!value) return;
+    resetPhoto();
+    setFile(value);
+    setPreviewFile(value);
+    if (scope) void search({ input: value, store: scope, regionView: automaticView });
+  }
+
+  const searchAgain = (options: Pick<Search, "regionView" | "text" | "retryImages"> = {}) => {
+    if (file && scope) void search({ input: file, store: scope, ...options });
+  };
+  const changeView = (next: View) => {
+    setView(next);
+    setEditingRegion(false);
+    searchAgain({ regionView: next });
+  };
+
+  const errorText = error ? errors.has(error) ? errors(error) : errors("genericMessage") : null;
+  const stageText = phase === "photo" ? t("readingPhoto") : phase === "text" ? t("readingLabel") :
+    phase === "catalog" && progress?.pending ? t("preparing", { ready: progress.ready, total: progress.total }) : t("searching");
+  const waiting = !busy && !result && !!progress?.pending && !progress.ready && !error;
 
   return <>
     <Button type="button" variant="secondary" size={iconOnly ? "icon" : "default"}
-      className={cn(
-        iconOnly && "h-11 w-11 shrink-0 md:h-9 md:w-9",
-        iconOnMobile && "max-md:h-11 max-md:w-11 max-md:shrink-0 max-md:p-0",
-      )}
+      className={cn(iconOnly && "h-11 w-11 shrink-0 md:h-9 md:w-9", iconOnMobile && "max-md:h-11 max-md:w-11 max-md:shrink-0 max-md:p-0")}
       aria-label={t("open")} title={t("open")} aria-haspopup="dialog" aria-expanded={open}
       disabled={disabled || (!stores.length && !loadingStores && !storeError)} onClick={() => setOpen(true)}>
       <Camera className="h-4 w-4" aria-hidden />
       {!iconOnly ? <span className={cn(iconOnMobile && "hidden md:inline")}>{t("open")}</span> : null}
     </Button>
-    <Modal open={open} onOpenChange={changeOpen} title={t("title")} subtitle={t("subtitle")}
-      className="sm:max-w-4xl sm:data-[state=open]:-translate-y-1/2 sm:data-[state=closed]:-translate-y-1/2" bodyClassName="p-0 sm:p-0" animated mobileSheet>
+    <Modal open={open} onOpenChange={changeOpen} title={t("open")} bodyClassName="p-0 sm:p-0"
+      headerClassName="items-center max-sm:pt-[max(1rem,env(safe-area-inset-top))]"
+      className={cn(
+        "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:border-0 sm:rounded-2xl sm:data-[state=open]:-translate-y-1/2 sm:data-[state=closed]:-translate-y-1/2",
+        file && !chosen && !editingRegion ? "sm:max-w-5xl" : "sm:max-w-xl",
+      )}
+      animated mobileSheet>
       {editingRegion && preview && previewDimensions ? <ProductPhotoRegionEditor image={preview} dimensions={previewDimensions} initial={shownRegion}
-        onCancel={() => setEditingRegion(false)} onApply={(region) => { cancel(); setManualRegion(region); setAutomaticRegion(true); setEditingRegion(false); setResult(null); setError(null); }} /> :
-      <div className={selectedId ? "" : "grid md:grid-cols-[280px_minmax(0,1fr)]"}>
-        {!selectedId ? <section className="min-w-0 space-y-4 border-b border-border bg-secondary/25 p-4 sm:p-5 md:border-b-0 md:border-r" aria-label={t("queryPhoto")}>
-          <div className="space-y-1.5">
-            <label htmlFor="photo-search-store" className="text-xs font-medium text-muted-foreground">{common("store")}</label>
-            <Select value={selectedStore} onValueChange={setSelectedStore}>
-              <SelectTrigger id="photo-search-store" className="bg-card"><SelectValue placeholder={common("selectStore")} /></SelectTrigger>
+        onCancel={() => setEditingRegion(false)} onApply={(region) => changeView({ region, automatic: true })} /> :
+      <div className={cn("grid pb-[env(safe-area-inset-bottom)]", file && !chosen && "md:grid-cols-[280px_minmax(0,1fr)]")}>
+        {!chosen ? <section className={cn("min-w-0 space-y-3 p-4 sm:p-5", file ? "border-b bg-muted/40 md:border-b-0 md:border-r" : "mx-auto w-full max-w-lg sm:py-8")}
+          aria-label={t("queryPhoto")}>
+          {stores.length > 1 || !scope ? <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3">
+            <label htmlFor={storeField} className="text-sm font-medium">{common("store")}</label>
+            <Select value={scope} onValueChange={(id) => {
+              setSelectedStore(id);
+              setProgress(null);
+              setUnconfigured(false);
+              if (file) void search({ input: file, store: id });
+            }}>
+              <SelectTrigger id={storeField} className="min-w-0 bg-card"><SelectValue placeholder={common("selectStore")} /></SelectTrigger>
               <SelectContent>{stores.map((store) => <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>)}</SelectContent>
             </Select>
-          </div>
+          </div> : <p className="text-sm font-medium">{currentStore?.name}</p>}
           {loadingStores ? <p className="flex items-center gap-2 text-sm" role="status"><Spinner className="h-4 w-4" />{common("loading")}</p> : null}
           {storeError ? <Alert variant="destructive" role="alert"><p>{errors("genericMessage")}</p>
             <Button type="button" variant="secondary" className="mt-2" onClick={onRetryStores}>{common("tryAgain")}</Button>
           </Alert> : null}
-          <div className={file ? "flex items-start gap-3 md:block md:space-y-3" : "space-y-3"}>
-            <div className={(file ? "h-28 w-28 shrink-0 md:h-auto md:w-full md:aspect-square " : "min-h-36 ") +
-              "relative flex items-center justify-center overflow-hidden rounded-xl border border-border bg-card p-3"}>
-              {file ? <>
-                {shownRegion && previewDimensions && preview ? <svg className="h-full w-full" viewBox={`0 0 ${previewDimensions.width} ${previewDimensions.height}`} role="img" aria-label={t("preview")}>
-                  <image href={preview} width={previewDimensions.width} height={previewDimensions.height} />
-                  <rect x={shownRegion.x * previewDimensions.width} y={shownRegion.y * previewDimensions.height}
-                    width={shownRegion.width * previewDimensions.width} height={shownRegion.height * previewDimensions.height}
-                    fill="none" stroke="currentColor" strokeWidth={2} vectorEffect="non-scaling-stroke" className="text-primary" />
-                </svg> : <Photo src={preview} alt={t("preview")} className="h-full w-full object-contain" onDimensions={setPreviewDimensions} />}
-                {busy && phase === "search" ? <div className={styles.scan} aria-hidden /> : null}
-              </> : <div className="space-y-2 px-3 py-5 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary"><ScanLine className="h-6 w-6" aria-hidden /></div>
-                <p className="text-sm font-medium">{t("choosePhoto")}</p>
-                <p className="text-xs text-muted-foreground">{t("oneProduct")}</p>
-              </div>}
-            </div>
-            <div className="min-w-0 flex-1 space-y-2">
-              {file ? <div className="flex items-start justify-between gap-1">
-                <p className="min-w-0 break-all text-xs text-muted-foreground">{file.name}</p>
-                <Button type="button" variant="ghost" size="icon" className="-mt-2 h-8 w-8 shrink-0" disabled={busy}
-                  aria-label={t("remove")} title={t("remove")} onClick={() => { setFile(null); setResult(null); setSelectedId(null); setManualRegion(null); setAutomaticRegion(true); }}>
-                  <X className="h-4 w-4" aria-hidden />
-                </Button>
-              </div> : null}
-              <div className={file ? "grid gap-2" : "grid grid-cols-2 gap-2 md:grid-cols-1"}>
-                <Button type="button" variant="secondary" className="h-11 w-full bg-card" disabled={busy} onClick={() => camera.current?.click()}>
-                  <Camera className="h-4 w-4" aria-hidden />{t("camera")}
-                </Button>
-                <Button type="button" variant="outline" className="h-11 w-full bg-card" disabled={busy} onClick={() => upload.current?.click()}>
-                  <Upload className="h-4 w-4" aria-hidden />{t("upload")}
-                </Button>
-              </div>
-              <input hidden ref={camera} type="file" accept={productPhotoAccept} capture="environment" aria-label={t("camera")} disabled={busy}
-                onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
-              <input hidden ref={upload} type="file" accept={productPhotoAccept} aria-label={t("upload")} disabled={busy}
-                onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
-            </div>
-          </div>
-          {file ? <div className="space-y-2">
-            <Button type="button" variant="outline" className="h-11 w-full" disabled={busy || !previewDimensions} title={!previewDimensions ? t("cropNeedsPreview") : undefined} onClick={() => setEditingRegion(true)}>
-              <Crop className="h-4 w-4" aria-hidden />{t("editRegion")}
-            </Button>
-            {shownRegion ? <p className="text-xs text-muted-foreground">{t(manualRegion ? "regionManual" : "regionAuto")}</p> : null}
-            <Button type="button" variant="ghost" className="h-auto min-h-9 w-full whitespace-normal text-xs" disabled={busy}
-              onClick={() => { setManualRegion(null); setAutomaticRegion(!automaticRegion); setResult(null); }}>
-              {t(automaticRegion ? "wholePhoto" : "automaticRegion")}
-            </Button>
-          </div> : null}
-          <p className="text-xs leading-relaxed text-muted-foreground">{t("photoHelp")}</p>
-          {status === "loading" ? <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status"><Spinner className="h-3.5 w-3.5 motion-reduce:animate-none" />{common("loading")}</p> : null}
-          <div className="space-y-2">
-            <Button type="button" className="h-11 w-full" disabled={!canSearch} onClick={() => void search()}>
-              {busy ? <Spinner className="h-4 w-4 text-current motion-reduce:animate-none" /> : <ScanLine className="h-4 w-4" aria-hidden />}
-              {busy ? t("searchingShort") : t("search")}
-            </Button>
-            {busy ? <Button type="button" variant="outline" className="h-11 w-full" onClick={cancel}>{common("cancel")}</Button> : null}
 
-          </div>
-          {progress?.withoutPhoto ? <p className="text-xs leading-relaxed text-muted-foreground">{t("withoutPhoto", { count: progress.withoutPhoto })}</p> : null}
+          <input hidden ref={camera} type="file" accept={productPhotoAccept} capture="environment" aria-label={t("camera")}
+            disabled={!scope} onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
+          <input hidden ref={upload} type="file" accept={productPhotoAccept} aria-label={t("upload")}
+            disabled={!scope} onChange={(event) => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
+          {file ? <>
+            <div className="relative grid h-40 place-items-center overflow-hidden rounded-xl border bg-card px-3 py-2 sm:h-48">
+              {shownRegion && previewDimensions && preview ? <svg className="h-full w-full" viewBox={`0 0 ${previewDimensions.width} ${previewDimensions.height}`} role="img" aria-label={t("preview")}>
+                <image href={preview} width={previewDimensions.width} height={previewDimensions.height} />
+                <rect x={shownRegion.x * previewDimensions.width} y={shownRegion.y * previewDimensions.height}
+                  width={shownRegion.width * previewDimensions.width} height={shownRegion.height * previewDimensions.height}
+                  fill="none" stroke="currentColor" strokeWidth={2} vectorEffect="non-scaling-stroke" className="text-primary" />
+              </svg> : <Photo key={preview} src={preview} alt={t("preview")} className="h-full max-h-full w-full min-h-0 object-contain" onDimensions={setPreviewDimensions} />}
+              {busy && phase === "search" ? <div className={styles.scan} aria-hidden /> : null}
+              <Button type="button" variant="secondary" size="icon" className="absolute right-2 top-2 h-10 w-10 bg-card shadow-sm"
+                aria-label={t("remove")} title={t("remove")} onClick={resetPhoto}><X className="h-4 w-4" aria-hidden /></Button>
+            </div>
+            <p title={file.name} className="truncate text-sm text-muted-foreground">{file.name}</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal px-2" disabled={!previewDimensions}
+                title={!previewDimensions ? t("cropNeedsPreview") : undefined} onClick={() => { cancel(); setEditingRegion(true); }}>
+                <Crop className="h-4 w-4" aria-hidden />{t("editRegion")}
+              </Button>
+              <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal px-2" disabled={!scope} onClick={() => upload.current?.click()}>
+                <ImagePlus className="h-4 w-4" aria-hidden />{t("replacePhoto")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              <Button type="button" variant="ghost" className="h-auto min-h-9 px-0 text-sm" onClick={() => camera.current?.click()} disabled={!scope}>{t("camera")}</Button>
+              <Button type="button" variant="ghost" className="h-auto min-h-9 px-0 text-sm"
+                onClick={() => changeView({ region: null, automatic: !view.automatic })}>
+                {view.automatic ? t("wholePhoto") : t("automaticRegion")}
+              </Button>
+            </div>
+          </> : <div className="space-y-4 rounded-2xl border border-primary/20 bg-primary/5 p-4 sm:p-6">
+            <div className="flex items-center gap-4">
+              <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
+                <ScanLine className="h-7 w-7" aria-hidden />
+              </span>
+              <div><h2 className="text-lg font-semibold">{t("choosePhoto")}</h2>
+                <p className="text-sm leading-5 text-muted-foreground">{t("oneProduct")}</p></div>
+            </div>
+            <div className="grid gap-2 min-[380px]:grid-cols-2">
+              <Button type="button" className="min-h-11" disabled={!scope || unconfigured} onClick={() => camera.current?.click()}>
+                <Camera className="h-4 w-4" aria-hidden />{t("camera")}
+              </Button>
+              <Button type="button" variant="outline" className="min-h-11 bg-card" disabled={!scope || unconfigured}
+                onClick={() => upload.current?.click()}><ImagePlus className="h-4 w-4" aria-hidden />{t("upload")}</Button>
+            </div>
+          </div>}
         </section> : null}
 
-        <section className="min-w-0 space-y-4 p-4 sm:p-5" aria-label={t("results")} aria-busy={busy}>
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-1">
-              <h3 className="flex items-center gap-2 font-semibold">{selectedId ? t("selected") : t("results")}
-                {result && !selectedId ? <span className="rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">{result.items.length}</span> : null}
-              </h3>
-              {currentStore ? <p className="text-xs leading-relaxed text-muted-foreground">{t("scope", { store: currentStore.name })}</p> : null}
-            </div>
-            {selectedId ? <Button type="button" variant="secondary" size="sm" onClick={() => setSelectedId(null)}>
+        {file || unconfigured || errorText ? <section className={cn("min-w-0 space-y-4 p-4 sm:p-5", !file && "mx-auto w-full max-w-lg")}
+          aria-label={t("results")} aria-busy={busy}>
+          {file ? <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold tracking-tight">{chosen ? t("selected") : t("results")}</h2>
+            {chosen ? <Button type="button" variant="secondary" size="sm" onClick={() => setSelectedId(null)}>
               <ArrowLeft className="h-4 w-4" aria-hidden />{t("backToResults")}
-            </Button> : null}
-          </div>
-
-          {status === "unconfigured" ? <Alert variant="warning"><p>{t("notConnected")}</p>
-            <Button type="button" variant="secondary" className="mt-2" onClick={() => setReload((value) => value + 1)}>{common("tryAgain")}</Button>
-          </Alert> : null}
-          {errorText ? <Alert variant="destructive" role="alert"><p>{errorText}</p>
-            <Button type="button" variant="secondary" className="mt-2" onClick={() => canSearch ? void search(error === "photoSearchImagesFailed") : setReload((value) => value + 1)}>{common("tryAgain")}</Button>
-          </Alert> : null}
-
-          {waitingForPhotos ? <Alert variant="warning" role="status">
-            <p>{t("backgroundPreparation")}</p>
-          </Alert> : null}
-
-          {busy ? <div className={styles.enter + " space-y-4"}>
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-4" role="status" aria-live="polite">
-              <p className="flex items-center gap-2 text-sm font-medium"><Spinner className="h-4 w-4 text-primary motion-reduce:animate-none" />{stageText}</p>
-
-            </div>
-            <div className="grid grid-cols-2 gap-3" aria-hidden>
-              {[0, 1, 2, 3].map((number) => <div key={number} className="space-y-3 rounded-xl border border-border p-3">
-                <Skeleton className="aspect-[4/3] motion-reduce:animate-none" />
-                <Skeleton className="h-3 w-3/4 motion-reduce:animate-none" /><Skeleton className="h-3 w-1/2 motion-reduce:animate-none" />
-              </div>)}
-            </div>
+            </Button> : result?.items.length ? <span className="rounded-full bg-secondary px-3 py-1 text-sm tabular-nums">{result.items.length}</span> : null}
           </div> : null}
-
-          {result ? <div className="space-y-3">
-            {result.recognition ? <Alert variant={["unmatched", "ambiguous"].includes(result.recognition.labelStatus) ? "warning" : "default"}>
+          {unconfigured || errorText ? <Alert variant={errorText ? "destructive" : "warning"} role="alert">
+            <p>{errorText ?? t("notConnected")}</p>
+            <Button type="button" variant="secondary" className="mt-2" onClick={() => {
+              if (file) searchAgain({ text: lastSearchReadText.current, retryImages: error === "photoSearchImagesFailed" });
+              else setReload((value) => value + 1);
+            }}>{common("tryAgain")}</Button>
+          </Alert> : null}
+          {busy ? <>
+            <div className="space-y-2 rounded-xl border border-primary/20 bg-primary/5 p-3" role="status">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <Spinner className="h-4 w-4 shrink-0 motion-reduce:animate-none" />{stageText}
+                </span>
+                <Button type="button" variant="ghost" size="sm" onClick={cancel}>{common("cancel")}</Button>
+              </div>
+              {phase === "catalog" && progress && progress.total > 0 && progress.pending > 0 ?
+                <progress className="h-1.5 w-full accent-primary" aria-label={t("catalogProgress")}
+                  value={progress.ready + progress.failed} max={progress.total} /> : null}
+            </div>
+            {!result ? <div className="grid grid-cols-2 gap-3 lg:grid-cols-3" aria-hidden>
+              {[0, 1, 2, 3].map((index) => <div key={index} className="space-y-3">
+                <Skeleton className="aspect-square rounded-xl motion-reduce:animate-none" />
+                <Skeleton className="h-4 w-3/4 motion-reduce:animate-none" /></div>)}
+            </div> : null}
+          </> : null}
+          {waiting ? <Alert variant="warning">
+            <p>{t("preparing", { ready: progress.ready, total: progress.total })}</p>
+            <Button type="button" variant="secondary" className="mt-2" onClick={() => searchAgain()}>{common("tryAgain")}</Button>
+          </Alert> : null}
+          {result ? <div className={cn("space-y-3", styles.enter)}>
+            {!chosen && result.weakSimilarity ? <p className="text-sm text-muted-foreground">{t("weakSimilarity")}</p> : null}
+            {!chosen && result.partial ? <Alert variant="warning">
+              <p>{t("partial", { ready: result.progress.ready, total: result.progress.total, failed: result.progress.failed })}</p>
+              {result.progress.failed > 0 ? <Button type="button" variant="secondary" className="mt-2" disabled={busy}
+                onClick={() => searchAgain({ retryImages: true })}>{t("retryImages")}</Button> : null}
+            </Alert> : null}
+            {!chosen && readLabel && result.recognition ? <Alert>
               <p>{t(`label_${result.recognition.labelStatus}`)}</p>
               {result.recognition.text ? <p className="mt-1 break-words text-sm font-medium">{t("readLabel", { text: result.recognition.text })}</p> : null}
-              {result.items.some((item) => item.matchSource === "text") ? <p className="mt-1 text-xs">{t("textOnlyHelp")}</p> : null}
+              {result.items.some((item) => item.matchSource === "text") ? <p className="mt-1 text-sm">{t("textOnlyHelp")}</p> : null}
             </Alert> : null}
-            {result.partial ? <Alert variant="warning"><p>{t("partial", { ready: result.progress.ready, total: result.progress.total, failed: result.progress.failed })}</p>
-              {result.progress.failed > 0 ? <Button type="button" variant="secondary" className="mt-2" disabled={busy} onClick={() => void search(true)}>{t("retryImages")}</Button> : null}
-            </Alert> : null}
-            {!selectedId && result.items.length ? <div className="flex items-start gap-2 rounded-lg bg-secondary/60 p-3 text-xs leading-relaxed text-muted-foreground">
-              <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-              <p>{result.items.length > 1 ? t("compareVariants") : t("candidatesHelp")}</p>
-            </div> : null}
             {result.items.length ? <TooltipProvider>
-              <ul className={selectedId ? "mx-auto grid max-w-sm grid-cols-1 gap-3" : "grid grid-cols-2 gap-3"}>
-                {result.items.filter((item) => !selectedId || item.id === selectedId).map((item, index) =>
-                  <li key={item.id} className={styles.card + " flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card"}
-                    style={{ animationDelay: Math.min(index, 7) * 25 + "ms" }}>
-                    <div className="relative aspect-[4/3] shrink-0 border-b border-border/60 bg-secondary/20">
-                      <Photo src={item.imageUrl} alt={item.name} className="absolute inset-0 h-full w-full object-contain p-3" />
-                      {selectedId ? <span className="absolute right-2 top-2 rounded-full bg-primary p-1 text-primary-foreground"><Check className="h-4 w-4" aria-hidden /></span> : null}
-                    </div>
-                    <div className="flex flex-1 flex-col gap-2 p-3">
-                      <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium leading-snug">{item.name}</p>
-                        {item.labelMatched ? <p className="mt-1 flex items-center gap-1 text-xs font-medium text-primary"><Check className="h-3.5 w-3.5 shrink-0" aria-hidden />{t(item.matchSource === "text" ? "textOnlyBadge" : "labelBadge")}</p> : null}
-                        {item.sku ? <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">{item.sku}</p> : null}
+              <ul className={cn("grid gap-3", chosen ? "mx-auto max-w-sm" : singleCandidate ? "max-w-lg" : "grid-cols-2 lg:grid-cols-3")}>
+                {(chosen ? [chosen] : result.items).map((item) => <li key={item.id} className={cn(
+                  "min-w-0 overflow-hidden rounded-xl border bg-card",
+                  singleCandidate ? "grid grid-cols-[minmax(6rem,36%)_minmax(0,1fr)]" : "flex flex-col",
+                )}>
+                  <div className={cn("relative aspect-square overflow-hidden bg-muted/40", singleCandidate ? "border-r" : "border-b")}>
+                    <Photo src={(chosen ? item.previewImageUrl : item.thumbnailUrl) ?? item.imageUrl} fallback={item.imageUrl}
+                      alt={item.name} className="absolute inset-0 h-full w-full object-contain p-2" />
+                  </div>
+                  <div className="flex flex-1 flex-col gap-2 p-3">
+                    <p className="break-words text-sm font-semibold leading-5">{item.name}</p>
+                    {item.sku ? <p className="break-all text-xs text-muted-foreground">{item.sku}</p> : null}
+                    {item.labelMatched ? <p className="flex items-center gap-1 text-xs font-medium text-primary">
+                      <Check className="h-3 w-3 shrink-0" aria-hidden />{t(item.matchSource === "text" ? "textOnlyBadge" : "labelBadge")}
+                    </p> : null}
+                    <div className="mt-auto flex items-end justify-between gap-1">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-semibold">{item.priceKgs === null ? t("noPrice") : formatCurrency(convertFromKgs(item.priceKgs, result.currencyRateKgsPerUnit, normalizeCurrencyCode(result.currencyCode)), locale, normalizeCurrencyCode(result.currencyCode))}</p>
+                        <p className="text-xs text-muted-foreground">{t("onHand", { count: formatNumber(item.onHand, locale) })}</p>
                       </div>
-                      <div className="flex items-end justify-between gap-1">
-                        <div className="min-w-0">
-                          <p className="break-words text-sm font-semibold">{item.priceKgs === null ? t("noPrice") : formatCurrency(convertFromKgs(item.priceKgs, result.currencyRateKgsPerUnit, normalizeCurrencyCode(result.currencyCode)), locale, normalizeCurrencyCode(result.currencyCode))}</p>
-                          <p className="mt-0.5 text-[11px] text-muted-foreground">{t("onHand", { count: formatNumber(item.onHand, locale) })}</p>
-                        </div>
-                        {!selectedId ? <Tooltip><TooltipTrigger asChild><Button type="button" variant="outline" size="icon" className="h-10 w-10 shrink-0" aria-label={t("choose", { name: item.name })}
-                          onClick={() => {
-                            if (onSelectProduct) {
-                              changeOpen(false);
-                              onSelectProduct(item.id);
-                              return;
-                            }
-                            if (selectionMode === "preview") {
-                              setSelectedId(item.id);
-                              return;
-                            }
+                      {!chosen ? <Tooltip><TooltipTrigger asChild>
+                        <Button type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0"
+                          aria-label={t("choose", { name: item.name })} onClick={() => {
+                            if (onSelectProduct) { changeOpen(false); onSelectProduct(item.id); return; }
+                            if (selectionMode === "preview") { setSelectedId(item.id); return; }
                             const returnTo = window.location.pathname + window.location.search;
                             changeOpen(false);
-                            router.push("/products/" + encodeURIComponent(item.id) + "?" + new URLSearchParams({ storeId: selectedStore, returnTo }));
-                          }}>
-                          <ViewIcon className="h-4 w-4" aria-hidden />
-                        </Button></TooltipTrigger><TooltipContent>{t("choose", { name: item.name })}</TooltipContent></Tooltip> : null}
-                      </div>
+                            router.push(`/products/${encodeURIComponent(item.id)}?${new URLSearchParams({ storeId: scope, returnTo })}`);
+                          }}><ViewIcon aria-hidden className="h-4 w-4" /></Button>
+                      </TooltipTrigger><TooltipContent>{t("choose", { name: item.name })}</TooltipContent></Tooltip> : null}
                     </div>
-                  </li>)}
+                  </div>
+                </li>)}
               </ul>
-            </TooltipProvider> : <div className={styles.enter + " flex min-h-56 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-6 py-8 text-center"} role="status">
-              <ImageOff className="h-8 w-8 text-muted-foreground/60" aria-hidden />
-              <p className="text-sm font-medium">{result.progress.total ? t("noMatchesTitle") : t("noPhotosTitle")}</p>
-              <p className="max-w-xs text-sm leading-relaxed text-muted-foreground">{result.progress.total ? t("empty") : t("noPhotos")}</p>
-            </div>}
+            </TooltipProvider> : !busy ? <div className="flex min-h-36 flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-4 py-5 text-center" role="status">
+              <ImageOff className="h-6 w-6 text-muted-foreground" aria-hidden />
+              <p className="font-medium">{result.progress.total ? t("noMatchesTitle") : t("noPhotosTitle")}</p>
+              <p className="text-sm leading-5 text-muted-foreground">{result.progress.total ? t("empty") : t("noPhotos")}</p>
+            </div> : null}
+            {!chosen && result.progress.ready > 0 ? <Button type="button" variant="outline" disabled={busy} onClick={() => searchAgain({ text: true })}>
+              <ScanText className="h-4 w-4" aria-hidden />{t("refineByLabel")}
+            </Button> : null}
           </div> : null}
-
-          {!result && !busy && !error && !waitingForPhotos && status !== "unconfigured" ? <div className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-6 py-8 text-center md:min-h-80">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-secondary"><ScanLine className="h-6 w-6 text-muted-foreground" aria-hidden /></div>
-            <p className="max-w-xs text-sm font-medium">{t("readyToSearch")}</p>
-            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">{t("resultsHelp")}</p>
-          </div> : null}
-        </section>
+          {file && !busy && !result && !errorText && !unconfigured && !waiting ?
+            <Button type="button" disabled={!scope} onClick={() => searchAgain()}>{t("search")}</Button> : null}
+        </section> : null}
       </div>}
     </Modal>
   </>;

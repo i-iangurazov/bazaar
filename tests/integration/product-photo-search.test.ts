@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encode } from "next-auth/jwt";
 import sharp from "sharp";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { GET, POST } from "@/app/api/products/photo-search/route";
 import { POST as PREPARE } from "@/app/api/products/photo-search/prepare/route";
 import { prisma } from "@/server/db/prisma";
 import { getRedisPublisher } from "@/server/redis";
 import { productPhotoSearchModel as modelVersion } from "@/lib/productPhotoSearch";
 import { productPhotoIndexRevision } from "@/server/services/productPhotoIndexRevision";
+import { enqueueRecentlyChangedPhotos, recoverLegacyPhotoPage } from "@/server/services/productPhotoBackground";
+import { refreshProductPhotoIndex } from "@/server/services/productPhotoIndexSnapshot";
 import { presentPreparedPhotoCandidates } from "@/server/services/productPhotoSearch";
 import { photoSourceKey, preparePhotoSearch, loadPhotoSearchScope } from "@/server/services/productPhotoSearchScope";
 import { processNextProductPhoto } from "@/server/services/productPhotoSearchWorker";
@@ -62,6 +66,40 @@ suite("internal photo search: isolated PostgreSQL, Redis and authentication", ()
     vi.stubGlobal("fetch", transport);
   });
   afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); await rm(uploadPath, { force: true }); });
+
+  it("discovers uploaded photos before the first search and publishes an index while a photo needs recovery", async () => {
+    await ready();
+    vi.stubEnv("PRODUCT_PHOTO_SEARCH_STREAMING", "1");
+    vi.stubEnv("R2_PUBLIC_BASE_URL", "https://public-bazaar-test.r2.dev");
+    vi.stubEnv("R2_MEDIA_BASE_URL", "https://media.bazaar.kg");
+    const url = "https://public-bazaar-test.r2.dev/retails/qa/products/fixture/label.png";
+    await prisma.productImage.create({ data: { organizationId: f.org.id, productId: f.product.id, url } });
+    await enqueueRecentlyChangedPhotos(new Date(0));
+    const feature = await prisma.productPhotoFeature.findFirstOrThrow({ where: { sourceUrl: url, productId: f.product.id } });
+    expect(feature.status).toBe("PENDING");
+    await prisma.productPhotoFeature.update({ where: { id: feature.id }, data: { status: "FAILED", errorCode: "photoSearchUnavailable", attempts: 3 } });
+    const indexRoot = await mkdtemp(join(tmpdir(), "bazaar-photo-index-test-"));
+    try {
+      const scope = { organizationId: f.org.id, storeId: f.store.id, root: indexRoot };
+      expect(await refreshProductPhotoIndex(scope)).toMatchObject({ photos: 1 });
+      const [indexFile] = await readdir(indexRoot);
+      const metadata = async () => {
+        const bytes = await readFile(join(indexRoot, indexFile));
+        return JSON.parse(bytes.toString("utf8", 4, 4 + bytes.readUInt32LE(0)));
+      };
+      const first = await metadata();
+      expect(first).toMatchObject({ storeId: f.store.id, count: 1, failed: 1, pending: 0 });
+      expect(await refreshProductPhotoIndex(scope)).toBeNull();
+      await recoverLegacyPhotoPage("");
+      expect(await prisma.productPhotoFeature.findUnique({ where: { id: feature.id } })).toMatchObject({ status: "PENDING", attempts: 0, sourceUrl: url });
+      await prisma.productPhotoFeature.update({ where: { id: feature.id }, data: { status: "READY", embedding: vector } });
+      expect(await refreshProductPhotoIndex(scope)).toMatchObject({ photos: 2 });
+      const second = await metadata();
+      expect(second).toMatchObject({ count: 2, failed: 0, pending: 0 });
+      expect(second.revision).not.toBe(first.revision);
+      expect(await readdir(indexRoot)).toEqual([indexFile]);
+    } finally { await rm(indexRoot, { force: true, recursive: true }); }
+  });
 
   it("is free for all roles and plans, including modern starter and expired read access", async () => {
     await ready();
@@ -329,6 +367,25 @@ suite("internal photo search: isolated PostgreSQL, Redis and authentication", ()
     });
     await processNextProductPhoto(); expect(await prisma.productPhotoFeature.count()).toBe(0);
     expect(await prisma.productImage.count()).toBe(0);
+  });
+  it("worker gives another organization a turn and falls back when it has no job", async () => {
+    await mkdir("public/uploads", { recursive: true }); await writeFile(uploadPath, image);
+    const photoUrl = "/uploads/product-photo-integration-only.jpg";
+    await prisma.product.update({ where: { id: f.product.id }, data: { photoUrl } });
+    await preparePhotoSearch({ ...f.adminUser, organizationId: f.org.id }, f.store.id, false);
+    const foreign = await prisma.organization.create({ data: { name: "Other queue" } });
+    const unit = await prisma.unit.create({ data: { organizationId: foreign.id, code: "each", labelRu: "each", labelKg: "each" } });
+    const source = await prisma.product.create({ data: {
+      organizationId: foreign.id, name: "Other product", sku: "OTHER", unit: "each", baseUnitId: unit.id, photoUrl,
+    } });
+    const job = await prisma.productPhotoFeature.create({ data: {
+      organizationId: foreign.id, productId: source.id, sourceKey: photoSourceKey(source.id, photoUrl, source.updatedAt), sourceUrl: photoUrl, modelVersion,
+      retryAfter: new Date(0),
+    } });
+    expect(await processNextProductPhoto({ skipOrganizationId: f.org.id })).toBe(foreign.id);
+    expect(await prisma.productPhotoFeature.findUnique({ where: { id: job.id } })).toMatchObject({ status: "READY" });
+    expect(await prisma.productPhotoFeature.findFirst({ where: { organizationId: f.org.id } })).toMatchObject({ status: "PENDING" });
+    expect(await processNextProductPhoto({ skipOrganizationId: f.org.id })).toBe(f.org.id);
   });
   it("worker recovers expired leases and bounds retries; explicit retry never mutates a ready feature", async () => {
     await mkdir("public/uploads", { recursive: true }); await writeFile(uploadPath, image); await ready();

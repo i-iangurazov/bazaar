@@ -35,6 +35,6 @@ class PreparedPhotoIndexTests(unittest.TestCase):
                     self.fail('another scope or revision could read the index')
 
             file.write_bytes(header + b'x' + payload[1:])
-            indexes.verified = None
+            indexes.verified.clear()
             with self.assertRaisesRegex(RuntimeError, 'invalidSnapshotHash'), indexes.open(request) as (data, _, identity):
                 indexes.verify(data, identity)

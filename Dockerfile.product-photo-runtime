@@ -28,6 +28,7 @@ COPY scripts/product-photo-worker.ts scripts/product-photo-runtime-worker.mjs ./
 ENV NODE_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MALLOC_ARENA_MAX=2 PORT=10000 \
     XDG_CONFIG_HOME=/tmp/caddy-config XDG_DATA_HOME=/tmp/caddy-data \
+    PRODUCT_PHOTO_SEARCH_STREAMING=1 PRODUCT_PHOTO_SEARCH_PACKED=1 PRODUCT_PHOTO_SNAPSHOT_ROOT=/app/indexes \
     PRODUCT_PHOTO_WORKER_ENABLED=0 PRODUCT_PHOTO_WORKER_HEALTH_FILE=/tmp/product-photo-worker.json
 USER bazaar
 RUN test -r /app/models/encoder.onnx && test -r /app/models/vision/ocr/PP-OCRv6_rec_medium.onnx

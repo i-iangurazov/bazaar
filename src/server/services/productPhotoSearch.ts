@@ -1,11 +1,12 @@
 import sharp from "sharp";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { productPhotoSearchMaxBytes, productPhotoSearchMinScore, productPhotoSearchModel,
+import { resolveProductMediaUrls } from "@/lib/productMedia";
+import { productPhotoSearchMaxBytes, productPhotoSearchModel,
   type ProductPhotoSearchResult, type ProductPhotoAnalysis, type ProductPhotoRegion, type ProductPhotoProgress } from "@/lib/productPhotoSearch";
 import { AppError } from "./errors";
 import { prepareProductStudioSource } from "./productImageSourceUpload";
-import { checkPreparedPhotoIndex, photoSearchConfigured, photoSearchIndexEnabled, photoSearchStreamingEnabled, photoSearchVectorPage,
+import { checkPreparedPhotoIndex, photoCandidateHits, photoSearchConfigured, photoSearchIndexEnabled, photoSearchStreamingEnabled, photoSearchVectorPage,
   queryPreparedProductPhoto, queryProductPhoto, queryProductPhotoStream, type PreparedPhotoIndex } from "./productPhotoSearchEngine";
 import { productPhotoIndexRevision } from "./productPhotoIndexRevision";
 import { matchProductPhotoLabel } from "./productPhotoLabel";
@@ -25,10 +26,11 @@ export async function canonicalPhoto(file: File, maxBytes = productPhotoSearchMa
   } catch { throw new AppError("imageInvalidType", "BAD_REQUEST", 400); }
 }
 
-type PhotoQueryInput = { user: StoreAccessUser; storeId: string; file: File; allowPartial: boolean; signal?: AbortSignal; region?: ProductPhotoRegion; autoRegion?: boolean };
+type PhotoQueryInput = { user: StoreAccessUser; storeId: string; file: File; allowPartial: boolean; signal?: AbortSignal;
+  region?: ProductPhotoRegion; autoRegion?: boolean; readText?: boolean; includeSimilar?: boolean };
 type SourceRef = { id: string; productId: string; sourceKey: string };
 
-export async function* readyVectorPages(input: Pick<PhotoQueryInput, "user" | "storeId" | "signal">, features: SourceRef[]) {
+export async function* readyVectorPages(input: { user: { organizationId: string }; storeId: string; signal?: AbortSignal }, features: SourceRef[]) {
   for (let offset = 0; offset < features.length; offset += photoSearchVectorPage) {
     input.signal?.throwIfAborted();
     const page = features.slice(offset, offset + photoSearchVectorPage);
@@ -64,10 +66,11 @@ async function photoQuery(input: PhotoQueryInput) {
     if (!width || !height || input.region.width * width < 4 || input.region.height * height < 4)
       throw new AppError("invalidInput", "BAD_REQUEST", 400);
   }
-  return { jpeg, options: { region: input.region, autoRegion: input.autoRegion } };
+  return { jpeg, options: { region: input.region, autoRegion: input.autoRegion, readText: input.readText, includeSimilar: input.includeSimilar } };
 }
 
-const preparedProgress = ({ count, withoutPhoto }: PreparedPhotoIndex) => ({ total: count, ready: count, pending: 0, failed: 0, withoutPhoto });
+const preparedProgress = ({ count, withoutPhoto, pending = 0, failed = 0 }: PreparedPhotoIndex) =>
+  ({ total: count + pending + failed, ready: count, pending, failed, withoutPhoto });
 
 export async function preparedPhotoSearchProgress(user: StoreAccessUser, storeId: string, signal?: AbortSignal) {
   if (!photoSearchIndexEnabled()) return null;
@@ -87,22 +90,27 @@ export async function findPhotoCandidates(input: PhotoQueryInput) {
   if (photoSearchIndexEnabled()) {
     await assertPhotoStore(input.user, input.storeId);
     const { user: { organizationId }, storeId } = input;
-    query = await photoQuery(input);
-    const [revision, prepared] = await Promise.all([
-      productPhotoIndexRevision(prisma, organizationId, storeId),
-      queryPreparedProductPhoto(query.jpeg, { organizationId, storeId }, input.signal, query.options),
+    const [revision, photo] = await Promise.all([
+      productPhotoIndexRevision(prisma, organizationId, storeId), photoQuery(input),
     ]);
-    if (prepared && prepared.index.revision === revision) return { prepared };
+    query = photo;
+    if (revision) {
+      const prepared = await queryPreparedProductPhoto(photo.jpeg, { organizationId, storeId, revision }, input.signal, photo.options);
+      if (prepared?.index.revision === revision && (input.allowPartial || !prepared.index.pending)) return { prepared };
+    }
   }
   const scope = await loadPhotoSearchScope(input.user, input.storeId);
-  if (scope.progress.pending && (!input.allowPartial || !scope.progress.ready)) throw new AppError("photoSearchPreparing", "CONFLICT", 409);
-  if (!scope.progress.ready && scope.progress.failed) throw new AppError("photoSearchImagesFailed", "INTERNAL_SERVER_ERROR", 503);
+  if (scope.progress.pending && (!input.allowPartial || !scope.progress.ready))
+    throw new AppError("photoSearchPreparing", "CONFLICT", 409);
+  if (!scope.progress.ready && scope.progress.failed && !scope.progress.pending)
+    throw new AppError("photoSearchImagesFailed", "INTERNAL_SERVER_ERROR", 503);
   const current = new Map(scope.sources.map((source) => [source.sourceKey, source]));
   const features = scope.features.filter((feature) => feature.status === "READY");
   const { jpeg, options } = query ?? await photoQuery(input);
   if (photoSearchStreamingEnabled()) {
     const { matches, analysis } = await queryProductPhotoStream(jpeg, features.length, readyVectorPages(input, features), input.signal, options);
-    return { candidates: matches.filter((match) => match.score >= productPhotoSearchMinScore).map((match) => features[match.index]), progress: scope.progress, analysis };
+    const selected = photoCandidateHits(matches, input.includeSimilar);
+    return { candidates: selected.hits.map((match) => features[match.index]), progress: scope.progress, analysis, weakSimilarity: selected.weakSimilarity };
   }
   const rows = features.length ? await prisma.productPhotoFeature.findMany({ where: {
     organizationId: input.user.organizationId, id: { in: features.map((feature) => feature.id) }, status: "READY",
@@ -110,17 +118,19 @@ export async function findPhotoCandidates(input: PhotoQueryInput) {
   const scopedRows = rows.filter((row) => current.get(row.sourceKey)?.productId === row.productId);
   const { matches, analysis } = await queryProductPhoto(jpeg, scopedRows, input.signal, options);
   // Experimental laboratory calibration. This ranks candidates, never proves SKU identity.
-  return { candidates: matches.filter((match) => match.score >= productPhotoSearchMinScore).map((match) => scopedRows[match.index]), progress: scope.progress, analysis };
+  const selected = photoCandidateHits(matches, input.includeSimilar);
+  return { candidates: selected.hits.map((match) => scopedRows[match.index]), progress: scope.progress, analysis, weakSimilarity: selected.weakSimilarity };
 }
 
 /** Called after revalidating the session again, after inference. No stale prices or grants. */
-export async function presentPhotoCandidates(user: StoreAccessUser, storeId: string, candidates: { productId: string; sourceKey: string }[], allowPartial: boolean, progress: ProductPhotoProgress, analysis?: ProductPhotoAnalysis): Promise<ProductPhotoSearchResult> {
+export async function presentPhotoCandidates(user: StoreAccessUser, storeId: string, candidates: { productId: string; sourceKey: string }[],
+  allowPartial: boolean, progress: ProductPhotoProgress, analysis?: ProductPhotoAnalysis, weakSimilarity?: boolean): Promise<ProductPhotoSearchResult> {
   const scope = await loadPhotoSearchScope(user, storeId);
   if (scope.progress.pending && (!allowPartial || !scope.progress.ready)) throw new AppError("photoSearchPreparing", "CONFLICT", 409);
   return presentPhotoItems(prisma, user, storeId, { ...scope, progress }, candidates, (productId) => {
     const ready = new Set(scope.features.filter((feature) => feature.status === "READY").map((feature) => feature.sourceKey));
     return scope.sources.find((source) => source.productId === productId && ready.has(source.sourceKey));
-  }, analysis);
+  }, analysis, weakSimilarity);
 }
 
 type PreparedSearchResult = NonNullable<Awaited<ReturnType<typeof queryPreparedProductPhoto>>>;
@@ -156,7 +166,7 @@ export async function presentPreparedPhotoCandidates(user: StoreAccessUser, stor
         const scope = await loadPhotoSearchScope(user, storeId, db, productId);
         const ready = new Set(scope.features.filter((feature) => feature.status === "READY").map((feature) => feature.sourceKey));
         return scope.sources.find(({ sourceKey }) => ready.has(sourceKey));
-      }, result.analysis);
+      }, result.analysis, result.weakSimilarity);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }
 
@@ -166,7 +176,7 @@ type PhotoPresentationScope = Pick<Awaited<ReturnType<typeof loadPhotoSearchScop
 
 async function presentPhotoItems(db: Prisma.TransactionClient, user: StoreAccessUser, storeId: string, scope: PhotoPresentationScope,
   candidates: { productId: string; sourceKey: string }[], textSource: (productId: string) => PhotoSource | undefined | Promise<PhotoSource | undefined>,
-  analysis?: ProductPhotoAnalysis): Promise<ProductPhotoSearchResult> {
+  analysis?: ProductPhotoAnalysis, weakSimilarity?: boolean): Promise<ProductPhotoSearchResult> {
   const current = new Map(scope.sources.map((source) => [source.sourceKey, source]));
   const selected = candidates.filter((candidate) => current.get(candidate.sourceKey)?.productId === candidate.productId);
   const visualIds = new Set(selected.map((candidate) => candidate.productId));
@@ -206,7 +216,8 @@ async function presentPhotoItems(db: Prisma.TransactionClient, user: StoreAccess
     const source = current.get(candidate.sourceKey)!;
     const imageUrl = source.sourceUrl.startsWith("/uploads/") || /^https?:\/\//i.test(source.sourceUrl) ? source.sourceUrl : null;
     return [{ id: product.id, name: product.name, sku: scope.store.enableSku ? product.sku : null,
-      imageUrl, priceKgs: effective, onHand: product.inventorySnapshots.reduce((sum, snapshot) => sum + snapshot.onHand, 0) }];
+      imageUrl, ...resolveProductMediaUrls(imageUrl), priceKgs: effective,
+      onHand: product.inventorySnapshots.reduce((sum, snapshot) => sum + snapshot.onHand, 0) }];
   });
   const checkedLabel = analysis ? matchProductPhotoLabel(analysis, scope.products.map((product) => ({ id: product.id, name: byId.get(product.id)?.name ?? product.name })), items.filter((item) => visualIds.has(item.id)).map((item) => item.id)) : undefined;
   // Recheck independent brand/model context too: adding a text candidate must not
@@ -219,5 +230,6 @@ async function presentPhotoItems(db: Prisma.TransactionClient, user: StoreAccess
     .sort((a, b) => Number(b.labelMatched) - Number(a.labelMatched)) : items;
   return { storeId, currencyCode: scope.store.currencyCode, currencyRateKgsPerUnit: Number(scope.store.currencyRateKgsPerUnit),
     items: ranked.slice(0, 8), progress: scope.progress, partial: scope.progress.pending > 0 || scope.progress.failed > 0,
+    ...(weakSimilarity && ranked.length > 0 && !ranked.some((item) => "labelMatched" in item && item.labelMatched) ? { weakSimilarity: true } : {}),
     ...(analysis && label ? { recognition: { regionSource: analysis.regionSource, region: analysis.region, labelStatus: label.status, text: label.text } } : {}) };
 }

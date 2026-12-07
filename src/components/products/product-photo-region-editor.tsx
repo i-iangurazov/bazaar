@@ -21,7 +21,8 @@ export function ProductPhotoRegionEditor({ image, dimensions, initial, onApply, 
   return <section className="space-y-4 p-4 sm:p-5" aria-label={t("cropTitle")}>
     <div><h3 className="font-semibold">{t("cropTitle")}</h3><p className="mt-1 text-sm text-muted-foreground">{t("cropHelp")}</p></div>
     <div className="relative h-[38vh] min-h-60 overflow-hidden rounded-xl bg-black/80">
-      <Cropper image={image} crop={crop} zoom={zoom} aspect={aspect} minZoom={1} maxZoom={5} objectFit="contain"
+      <Cropper image={image} crop={crop} zoom={zoom} aspect={aspect} minZoom={1} maxZoom={5}
+        objectFit={dimensions.width >= dimensions.height ? "horizontal-cover" : "vertical-cover"}
         cropperProps={{ "aria-label": t("cropTitle") }}
         onCropChange={setCrop} onZoomChange={setZoom} onCropComplete={complete}
         initialCroppedAreaPercentages={initial ? { x: initial.x * 100, y: initial.y * 100, width: initial.width * 100, height: initial.height * 100 } : undefined} />

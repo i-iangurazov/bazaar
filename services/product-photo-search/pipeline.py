@@ -38,10 +38,13 @@ def select_views(regions, batches, region, min_score):
     return sorted(grouped.values(), key=lambda match: (-match['score'], match['index']))[:8], box, source
 
 
-def search_views(rgb, encoder, searcher, matrix, groups, vision=None, region=None, automatic=True, min_score=0.68):
+def search_views(rgb, encoder, searcher, matrix, groups, vision=None, region=None, automatic=True, min_score=0.68, read_text=True):
     regions, queries = describe_views(rgb, encoder, vision.propose if vision else None, region, automatic)
     batches = searcher.search_many(matrix, groups, queries)
     hits = [[{**match, 'group': groups[match['index']]} for match in batch] for batch in batches]
     matches, box, source = select_views(regions, hits, region, min_score)
-    analysis = vision.read(rgb, box, source) if vision else fallback_analysis(region)
+    if not read_text:
+        analysis = {'regionSource': source, 'region': box, 'ocrStatus': 'unavailable', 'lines': []}
+    else:
+        analysis = vision.read(rgb, box, source) if vision else fallback_analysis(region)
     return {'matches': matches, 'analysis': analysis}
