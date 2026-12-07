@@ -57,6 +57,7 @@ import {
   productPhotoAccept,
   supportedProductImageUploadMimeTypes,
 } from "@/lib/productImageUpload";
+import { createStudioPhotoUploadQueue } from "@/lib/studioPhotoUploadQueue";
 import { trpc } from "@/lib/trpc";
 import { translateError } from "@/lib/translateError";
 
@@ -200,15 +201,16 @@ const ProductImageStudioPage = () => {
   const [productSearch, setProductSearch] = useState("");
   const [startingBatch, setStartingBatch] = useState(false);
   const nextPhotoId = useRef(0);
-  const uploading = useRef(false);
-  const pendingUploads = useRef<Array<{ id: string; file: File; actor: string }>>([]);
+  const [uploadQueue] = useState(createStudioPhotoUploadQueue);
   const studioActor = session?.user ? `${session.user.organizationId}:${session.user.id}` : "";
   const actorRef = useRef(studioActor);
+
+  useEffect(() => () => uploadQueue.clear(), [uploadQueue]);
 
   useEffect(() => {
     if (actorRef.current === studioActor) return;
     actorRef.current = studioActor;
-    pendingUploads.current = [];
+    uploadQueue.clear();
     setPhotos([]);
     setActivePhotoId(null);
     setHistoryJobId(null);
@@ -216,7 +218,7 @@ const ProductImageStudioPage = () => {
     setDraftTarget(null);
     setProductCreation(null);
     setProductSearch("");
-  }, [studioActor]);
+  }, [studioActor, uploadQueue]);
 
   const activePhoto = photos.find((photo) => photo.id === activePhotoId) ?? null;
   const sourceImage = activePhoto?.source ?? null;
@@ -328,10 +330,6 @@ const ProductImageStudioPage = () => {
   };
 
   const prepareSourceForProxyUpload = async (file: File) => {
-    if (file.size <= studioMaxProxyImageBytes) {
-      return file;
-    }
-
     const prepared = await prepareManagedProductImageForUpload({
       file,
       maxImageBytes: studioMaxProxyImageBytes,
@@ -343,7 +341,7 @@ const ProductImageStudioPage = () => {
     return prepared.file;
   };
 
-  const uploadSourceImageDirectly = async (file: File) => {
+  const uploadSourceImageDirectly = async (file: File, isCurrent: () => boolean) => {
     let targetResponse: Response;
     try {
       targetResponse = await fetchProductImageDirectUploadTarget({ file });
@@ -357,6 +355,8 @@ const ProductImageStudioPage = () => {
     const targetBody = (await targetResponse.json().catch(() => null)) as
       | (Partial<ProductImageDirectUploadTarget> & { message?: string })
       | null;
+
+    if (!isCurrent()) return { attempted: false, source: null };
 
     if (!targetResponse.ok) {
       const code = targetBody?.message ?? (targetResponse.status === 413 ? "imageTooLarge" : null);
@@ -427,9 +427,8 @@ const ProductImageStudioPage = () => {
   };
 
   const uploadSourceImageViaProxy = async (file: File) => {
-    const uploadFile = await prepareSourceForProxyUpload(file);
     const payload = new FormData();
-    payload.set("file", uploadFile);
+    payload.set("file", file);
 
     let response: Response;
     try {
@@ -460,7 +459,7 @@ const ProductImageStudioPage = () => {
     return {
       url: body.url,
       fileName: body.fileName,
-      size: body.size ?? uploadFile.size,
+      size: body.size ?? file.size,
       mimeType: body.mimeType,
     } satisfies UploadedSource;
   };
@@ -469,49 +468,51 @@ const ProductImageStudioPage = () => {
     setPhotos((current) => current.map((photo) => photo.id === id ? { ...photo, ...change } : photo));
   };
 
-  const uploadNextPhotos = async () => {
-    if (uploading.current) return;
-    uploading.current = true;
-    try {
-      let pending = pendingUploads.current.shift();
-      while (pending) {
-        const { id, file, actor } = pending;
-        if (actor === actorRef.current) {
+  const enqueuePhotoUpload = (id: string, file: File) => {
+    uploadQueue.enqueue(id, {
+      run: async (prepare, isQueued) => {
+        const isCurrent = () => isQueued() && studioActor === actorRef.current;
+        const preparedFile = await prepare(async () => {
+          if (!isCurrent()) return null;
           updatePhoto(id, { uploadStage: "preparing", error: undefined });
-          try {
-            const prepared = await prepareManagedProductImageForUpload({
-              file,
-              maxImageBytes: studioMaxImageBytes,
-              maxInputImageBytes: studioMaxInputImageBytes,
-              serverConversionMaxBytes: studioMaxProxyImageBytes,
-            });
-            if (!prepared.ok) throw new Error(resolveSourceUploadErrorMessage(prepared.code));
-            if (actor === actorRef.current) {
-              updatePhoto(id, { uploadStage: "uploading" });
-              const direct = supportedProductImageUploadMimeTypes.has(prepared.file.type)
-                ? await uploadSourceImageDirectly(prepared.file)
-                : { source: null };
-              if (actor === actorRef.current) {
-                const source = direct.source ?? await uploadSourceImageViaProxy(prepared.file);
-                if (actor === actorRef.current) {
-                  updatePhoto(id, { source, uploadStage: "ready", file: null });
-                }
-              }
-            }
-          } catch (error) {
-            if (actor === actorRef.current) {
-              updatePhoto(id, {
-                uploadStage: "failed",
-                error: error instanceof Error ? error.message : tErrors("genericMessage"),
+          const prepared = await prepareManagedProductImageForUpload({
+            file,
+            maxImageBytes: studioMaxImageBytes,
+            maxInputImageBytes: studioMaxInputImageBytes,
+            serverConversionMaxBytes: studioMaxProxyImageBytes,
+          });
+          if (!prepared.ok) throw new Error(resolveSourceUploadErrorMessage(prepared.code));
+          return prepared.file;
+        });
+        if (!preparedFile || !isCurrent()) return;
+
+        updatePhoto(id, { uploadStage: "uploading" });
+        const direct = supportedProductImageUploadMimeTypes.has(preparedFile.type)
+          ? await uploadSourceImageDirectly(preparedFile, isCurrent)
+          : { source: null };
+        if (!isCurrent()) return;
+
+        let source = direct.source;
+        if (!source) {
+          const proxyFile = preparedFile.size <= studioMaxProxyImageBytes
+            ? preparedFile
+            : await prepare(async () => {
+                if (!isCurrent()) return null;
+                return prepareSourceForProxyUpload(preparedFile);
               });
-            }
-          }
+          if (!proxyFile || !isCurrent()) return;
+          source = await uploadSourceImageViaProxy(proxyFile);
         }
-        pending = pendingUploads.current.shift();
-      }
-    } finally {
-      uploading.current = false;
-    }
+        if (isCurrent()) updatePhoto(id, { source, uploadStage: "ready", file: null });
+      },
+      onError: (error) => {
+        if (studioActor !== actorRef.current) return;
+        updatePhoto(id, {
+          uploadStage: "failed",
+          error: error instanceof Error ? error.message : tErrors("genericMessage"),
+        });
+      },
+    });
   };
 
   const addPhotos = (files: File[]) => {
@@ -531,21 +532,19 @@ const ProductImageStudioPage = () => {
     setPhotos((current) => [...current, ...next]);
     if (!activePhoto) setActivePhotoId(next[0]!.id);
     for (const photo of next) {
-      if (photo.file) pendingUploads.current.push({ id: photo.id, file: photo.file, actor: studioActor });
+      if (photo.file) enqueuePhotoUpload(photo.id, photo.file);
     }
     setProductSearch("");
-    void uploadNextPhotos();
   };
 
   const retryUpload = (photo: StudioPhoto) => {
     if (!photo.file || photo.uploadStage !== "failed") return;
     updatePhoto(photo.id, { uploadStage: "waiting", error: undefined });
-    pendingUploads.current.push({ id: photo.id, file: photo.file, actor: studioActor });
-    void uploadNextPhotos();
+    enqueuePhotoUpload(photo.id, photo.file);
   };
 
   const removePhoto = (photoId: string) => {
-    pendingUploads.current = pendingUploads.current.filter(({ id }) => id !== photoId);
+    uploadQueue.remove(photoId);
     setPhotos((current) => current.filter((photo) => photo.id !== photoId));
     if (activePhotoId === photoId) {
       setActivePhotoId(photos.find((photo) => photo.id !== photoId)?.id ?? null);
