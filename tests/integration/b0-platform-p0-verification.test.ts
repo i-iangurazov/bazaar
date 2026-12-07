@@ -370,6 +370,40 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
           },
         },
       });
+      await prisma.customerOrder.create({
+        data: {
+          organizationId: org.id,
+          storeId: store.id,
+          number: "BISHKEK-DAY-000",
+          status: "COMPLETED",
+          source: "MANUAL",
+          subtotalKgs: new Prisma.Decimal("125.25"),
+          totalKgs: new Prisma.Decimal("125.25"),
+          completedAt: new Date("2026-07-21T17:59:59.999Z"),
+          createdById: adminUser.id,
+          lines: {
+            create: [{ productId: product.id, qty: 1, unitPriceKgs: 125.25, lineTotalKgs: 125.25 }],
+          },
+        },
+      });
+      const supplier = await prisma.supplier.create({ data: { organizationId: org.id, name: "Test supplier" } });
+      const purchase = await prisma.purchaseOrder.create({
+        data: {
+          organizationId: org.id,
+          storeId: store.id,
+          supplierId: supplier.id,
+          status: "APPROVED",
+          createdAt: new Date("2026-07-21T18:15:00.000Z"),
+        },
+      });
+      const purchaseWithoutSupplier = await prisma.purchaseOrder.create({
+        data: {
+          organizationId: org.id,
+          storeId: store.id,
+          status: "SUBMITTED",
+          createdAt: new Date("2026-07-21T18:00:00.000Z"),
+        },
+      });
       await prisma.stockMovement.create({
         data: {
           storeId: store.id,
@@ -404,7 +438,19 @@ describeDb("B0 Agent 4 P0 runtime verification", () => {
         hasCompleteCostData: false,
         grossProfitKgs: null,
         grossMarginPercent: null,
+        pendingPurchaseOrdersCount: 2,
       });
+      expect(result.comparison).toMatchObject({
+        yesterdaySalesKgs: 125.25, yesterdayReceiptsCount: 1, yesterdayAverageReceiptKgs: 125.25,
+      });
+      expect(result.topProducts).toMatchObject([
+        { productId: product.id, quantity: 2, revenueKgs: 625.25 },
+        { productId: secondProduct.id, quantity: 1, revenueKgs: 400 },
+      ]);
+      expect(result.pendingPurchaseOrders).toMatchObject([
+        { id: purchase.id, status: "APPROVED", createdAt: purchase.createdAt, supplier: { name: supplier.name } },
+        { id: purchaseWithoutSupplier.id, status: "SUBMITTED", createdAt: purchaseWithoutSupplier.createdAt, supplier: null },
+      ]);
       expect(result.salesSeries.map((row) => row.date)).toEqual([
         "2026-07-16",
         "2026-07-17",

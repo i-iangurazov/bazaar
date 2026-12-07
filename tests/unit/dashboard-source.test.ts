@@ -54,7 +54,7 @@ describe("dashboard source layout", () => {
     const serviceSource = await readSource("src/server/services/dashboard/summary.ts");
     const dashboardSource = await readSource("src/app/(app)/dashboard/dashboard-workspace.tsx");
 
-    expect(serviceSource).toContain("yesterdayStart");
+    expect(serviceSource).toContain("addBusinessDays(today, -1)");
     expect(serviceSource).toContain("DashboardSalesSeriesRow");
     expect(serviceSource).toContain("DashboardTopProductRow");
     expect(serviceSource).toContain("AT TIME ZONE");

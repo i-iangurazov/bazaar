@@ -8,14 +8,12 @@ import type {
   ReorderPolicy,
 } from "@prisma/client";
 import type { Logger } from "pino";
-import { TRPCError } from "@trpc/server";
 
 import { logProfileSection } from "@/server/profiling/perf";
-import { enrichRecentActivity } from "@/server/services/activity";
+import type { enrichRecentActivity } from "@/server/services/activity";
 import { buildReorderSuggestion } from "@/server/services/reorderSuggestions";
 import {
   addBusinessDays,
-  businessDateKey,
   defaultTimeZone,
   resolveBusinessDayBounds,
 } from "@/lib/timezone";
@@ -59,7 +57,7 @@ type RecentMovement = {
   createdBy: { name: string | null; email: string } | null;
 };
 
-type DashboardMetricRow = {
+type DashboardOverviewRow = {
   todaySalesKgs: Prisma.Decimal | number | string | null;
   receiptsCount: bigint | number | string | null;
   todayCostKgs: Prisma.Decimal | number | string | null;
@@ -71,25 +69,23 @@ type DashboardMetricRow = {
   missingPriceCount: bigint | number | string | null;
   pendingPurchaseOrdersCount: bigint | number | string | null;
   failedReceiptsCount: bigint | number | string | null;
-};
-
-type DashboardComparisonRow = {
-  yesterdaySalesKgs: Prisma.Decimal | number | string | null;
-  yesterdayReceiptsCount: bigint | number | string | null;
+  salesSeries: DashboardSalesSeriesRow[];
+  topProducts: DashboardTopProductRow[];
+  pendingPurchaseOrders: Array<Omit<PendingPurchaseOrder, "createdAt"> & { createdAt: string }>;
 };
 
 type DashboardSalesSeriesRow = {
-  date: Date | string;
-  salesKgs: Prisma.Decimal | number | string | null;
-  receiptsCount: bigint | number | string | null;
+  date: string;
+  salesKgs: string;
+  receiptsCount: string;
 };
 
 type DashboardTopProductRow = {
   productId: string;
   sku: string | null;
   name: string;
-  quantity: bigint | number | string | null;
-  revenueKgs: Prisma.Decimal | number | string | null;
+  quantity: string;
+  revenueKgs: string;
 };
 
 export type DashboardSummaryResult = {
@@ -251,6 +247,7 @@ const assertDashboardStoreAccess = async ({
   });
 
   if (!allowed || user.organizationId !== organizationId) {
+    const { TRPCError } = await import("@trpc/server");
     throw new TRPCError({ code: "FORBIDDEN", message: "storeAccessDenied" });
   }
 };
@@ -335,6 +332,7 @@ const loadDashboardRecentActivity = async ({
     .slice(0, 8);
 
   const recentActivityStartedAt = Date.now();
+  const { enrichRecentActivity } = await import("@/server/services/activity");
   const recentActivity = await enrichRecentActivity(
     prisma,
     recentActivityLogs as Parameters<typeof enrichRecentActivity>[1],
@@ -518,82 +516,25 @@ export const getDashboardSummary = async ({
       scope: "dashboard.summary",
     });
   }
-  const { today, todayStart, tomorrowStart, yesterdayStart, sevenDaysStart } =
-    resolveBusinessDayBounds();
+  const { today, todayStart, tomorrowStart, sevenDaysStart } = resolveBusinessDayBounds();
 
   const secondaryReadsStartedAt = Date.now();
-  const [
-    lowStock,
-    recentMovements,
-    pendingPurchaseOrders,
-    dashboardMetricsRows,
-    comparisonRows,
-    salesSeriesRows,
-    topProductRows,
-    recentActivity,
-  ] = await Promise.all([
-    loadDashboardLowStock({ prisma, logger, storeId }),
-    options.includeRecentMovements
-      ? prisma.stockMovement.findMany({
-          where: { storeId },
-          select: {
-            id: true,
-            type: true,
-            qtyDelta: true,
-            note: true,
-            createdAt: true,
-            product: {
-              select: {
-                id: true,
-                name: true,
-                sku: true,
-              },
-            },
-            variant: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-            createdBy: {
-              select: {
-                name: true,
-                email: true,
-              },
-            },
-          },
-          orderBy: { createdAt: "desc" },
-          take: 8,
-        })
-      : Promise.resolve([] as RecentMovement[]),
-    prisma.purchaseOrder.findMany({
-      where: {
-        organizationId,
-        storeId,
-        status: { in: ["SUBMITTED", "APPROVED"] },
-      },
-      select: {
-        id: true,
-        status: true,
-        createdAt: true,
-        supplier: {
-          select: {
-            name: true,
-          },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-    }),
-    prisma.$queryRaw<DashboardMetricRow[]>`
-      WITH today_orders AS (
-        SELECT o.id, o."totalKgs"
+  // The order metrics share one bounded scan. Returning the small detail lists
+  // in the same read avoids queueing separate queries on a cold connection pool.
+  const [dashboardRows, lowStock, recentMovements, recentActivity] = await Promise.all([
+    prisma.$queryRaw<DashboardOverviewRow[]>`
+      WITH week_orders AS (
+        SELECT o.id, o."completedAt", o."totalKgs"
         FROM "CustomerOrder" o
         WHERE o."organizationId" = ${organizationId}
           AND o."storeId" = ${storeId}
           AND o.status = 'COMPLETED'
-          AND o."completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
+          AND o."completedAt" >= (${sevenDaysStart} AT TIME ZONE 'UTC')
           AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
+      ), today_orders AS (
+        SELECT id, "totalKgs"
+        FROM week_orders
+        WHERE "completedAt" >= (${todayStart} AT TIME ZONE 'UTC')
       ), order_totals AS (
         SELECT COALESCE(SUM("totalKgs"), 0) AS "todaySalesKgs", COUNT(*) AS "receiptsCount"
         FROM today_orders
@@ -604,6 +545,41 @@ export const getDashboardSummary = async ({
           COUNT(l."lineCostTotalKgs") AS "todayCostedLineCount"
         FROM "CustomerOrderLine" l
         INNER JOIN today_orders o ON o.id = l."customerOrderId"
+      ), sales_series AS (
+        SELECT
+          to_char(
+            (o."completedAt" AT TIME ZONE 'UTC' AT TIME ZONE ${defaultTimeZone})::date,
+            'YYYY-MM-DD'
+          ) AS "date",
+          COALESCE(SUM(o."totalKgs"), 0) AS "salesKgs",
+          COUNT(*) AS "receiptsCount"
+        FROM week_orders o
+        GROUP BY 1
+      ), top_products AS (
+        SELECT
+          l."productId" AS "productId",
+          p.sku AS "sku",
+          p.name AS "name",
+          COALESCE(SUM(l.qty), 0) AS "quantity",
+          COALESCE(SUM(l."lineTotalKgs"), 0) AS "revenueKgs"
+        FROM "CustomerOrderLine" l
+        INNER JOIN week_orders o ON o.id = l."customerOrderId"
+        INNER JOIN "Product" p ON p.id = l."productId"
+        WHERE p."isDeleted" = false
+        GROUP BY l."productId", p.sku, p.name
+        ORDER BY "revenueKgs" DESC, l."productId"
+        LIMIT 5
+      ), pending_orders AS (
+        SELECT po.id, po.status, po."createdAt", supplier.name AS "supplierName",
+          supplier.id IS NOT NULL AS "hasSupplier"
+        FROM "PurchaseOrder" po
+        LEFT JOIN "Supplier" supplier ON supplier.id = po."supplierId"
+          AND supplier."organizationId" = po."organizationId"
+        WHERE po."organizationId" = ${organizationId}
+          AND po."storeId" = ${storeId}
+          AND po.status IN ('SUBMITTED', 'APPROVED')
+        ORDER BY po."createdAt" DESC, po.id
+        LIMIT 5
       )
       SELECT
         order_totals.*,
@@ -677,64 +653,70 @@ export const getDashboardSummary = async ({
           WHERE receipt."organizationId" = ${organizationId}
             AND receipt."storeId" = ${storeId}
             AND receipt.status = 'FAILED'
-        ) AS "failedReceiptsCount"
+        ) AS "failedReceiptsCount",
+        (
+          SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'date', s."date",
+            'salesKgs', s."salesKgs"::text,
+            'receiptsCount', s."receiptsCount"::text
+          ) ORDER BY s."date"), '[]'::jsonb)
+          FROM sales_series s
+        ) AS "salesSeries",
+        (
+          SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'productId', p."productId",
+            'sku', p."sku",
+            'name', p."name",
+            'quantity', p."quantity"::text,
+            'revenueKgs', p."revenueKgs"::text
+          ) ORDER BY p."revenueKgs" DESC, p."productId"), '[]'::jsonb)
+          FROM top_products p
+        ) AS "topProducts",
+        (
+          SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'id', po.id,
+            'status', po.status,
+            'createdAt', po."createdAt" AT TIME ZONE 'UTC',
+            'supplier', CASE WHEN po."hasSupplier" THEN jsonb_build_object('name', po."supplierName") END
+          ) ORDER BY po."createdAt" DESC, po.id), '[]'::jsonb)
+          FROM pending_orders po
+        ) AS "pendingPurchaseOrders"
       FROM order_totals CROSS JOIN line_totals
     `,
-    prisma.$queryRaw<DashboardComparisonRow[]>`
-      SELECT
-        COALESCE(SUM(o."totalKgs"), 0) AS "yesterdaySalesKgs",
-        COUNT(*) AS "yesterdayReceiptsCount"
-      FROM "CustomerOrder" o
-      WHERE o."organizationId" = ${organizationId}
-        AND o."storeId" = ${storeId}
-        AND o.status = 'COMPLETED'
-        AND o."completedAt" >= (${yesterdayStart} AT TIME ZONE 'UTC')
-        AND o."completedAt" < (${todayStart} AT TIME ZONE 'UTC')
-    `,
-    prisma.$queryRaw<DashboardSalesSeriesRow[]>`
-      SELECT
-        series."date" AS "date",
-        COALESCE(SUM(series."totalKgs"), 0) AS "salesKgs",
-        COUNT(*) AS "receiptsCount"
-      FROM (
-        SELECT
-          to_char(
-            (o."completedAt" AT TIME ZONE 'UTC' AT TIME ZONE ${defaultTimeZone})::date,
-            'YYYY-MM-DD'
-          ) AS "date",
-          o."totalKgs" AS "totalKgs"
-        FROM "CustomerOrder" o
-        WHERE o."organizationId" = ${organizationId}
-          AND o."storeId" = ${storeId}
-          AND o.status = 'COMPLETED'
-          AND o."completedAt" >= (${sevenDaysStart} AT TIME ZONE 'UTC')
-          AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-      ) series
-      GROUP BY series."date"
-      ORDER BY series."date" ASC
-    `,
-    prisma.$queryRaw<DashboardTopProductRow[]>`
-      SELECT
-        l."productId" AS "productId",
-        p.sku AS "sku",
-        p.name AS "name",
-        COALESCE(SUM(l.qty), 0) AS "quantity",
-        COALESCE(SUM(l."lineTotalKgs"), 0) AS "revenueKgs"
-      FROM "CustomerOrderLine" l
-      INNER JOIN "CustomerOrder" o
-        ON o.id = l."customerOrderId"
-      INNER JOIN "Product" p
-        ON p.id = l."productId"
-      WHERE o."organizationId" = ${organizationId}
-        AND o."storeId" = ${storeId}
-        AND o.status = 'COMPLETED'
-        AND o."completedAt" >= (${sevenDaysStart} AT TIME ZONE 'UTC')
-        AND o."completedAt" < (${tomorrowStart} AT TIME ZONE 'UTC')
-        AND p."isDeleted" = false
-      GROUP BY l."productId", p.sku, p.name
-      ORDER BY COALESCE(SUM(l."lineTotalKgs"), 0) DESC
-      LIMIT 5
-    `,
+    loadDashboardLowStock({ prisma, logger, storeId }),
+    options.includeRecentMovements
+      ? prisma.stockMovement.findMany({
+          where: { storeId },
+          select: {
+            id: true,
+            type: true,
+            qtyDelta: true,
+            note: true,
+            createdAt: true,
+            product: {
+              select: {
+                id: true,
+                name: true,
+                sku: true,
+              },
+            },
+            variant: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+            createdBy: {
+              select: {
+                name: true,
+                email: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 8,
+        })
+      : Promise.resolve([] as RecentMovement[]),
     options.includeRecentActivity
       ? loadDashboardRecentActivity({
           prisma,
@@ -745,6 +727,14 @@ export const getDashboardSummary = async ({
         })
       : Promise.resolve([]),
   ]);
+  const dashboardMetrics = dashboardRows[0];
+  const pendingPurchaseOrders = (dashboardMetrics?.pendingPurchaseOrders ?? []).map((order) => ({
+    ...order,
+    createdAt: new Date(order.createdAt),
+  }));
+  const salesSeriesRows = dashboardMetrics?.salesSeries ?? [];
+  const topProductRows = dashboardMetrics?.topProducts ?? [];
+
   logProfileSection({
     logger,
     scope: "dashboard.summary",
@@ -755,7 +745,7 @@ export const getDashboardSummary = async ({
       lowStockItems: lowStock.items.length,
       recentMovements: recentMovements.length,
       pendingPurchaseOrders: pendingPurchaseOrders.length,
-      receiptsCount: toNumber(dashboardMetricsRows[0]?.receiptsCount),
+      receiptsCount: toNumber(dashboardMetrics?.receiptsCount),
       salesSeriesDays: salesSeriesRows.length,
       topProducts: topProductRows.length,
       includeRecentActivity: options.includeRecentActivity,
@@ -763,8 +753,6 @@ export const getDashboardSummary = async ({
     },
   });
 
-  const dashboardMetrics = dashboardMetricsRows[0];
-  const comparison = comparisonRows[0];
   const todaySalesKgs = toNumber(dashboardMetrics?.todaySalesKgs);
   const receiptsCount = toNumber(dashboardMetrics?.receiptsCount);
   const todayCostKgs = toNumber(dashboardMetrics?.todayCostKgs);
@@ -772,19 +760,20 @@ export const getDashboardSummary = async ({
   const todayCostedLineCount = toNumber(dashboardMetrics?.todayCostedLineCount);
   const hasCompleteCostData = todayLineCount > 0 && todayCostedLineCount === todayLineCount;
   const grossProfitKgs = hasCompleteCostData ? todaySalesKgs - todayCostKgs : null;
-  const yesterdaySalesKgs = toNumber(comparison?.yesterdaySalesKgs);
-  const yesterdayReceiptsCount = toNumber(comparison?.yesterdayReceiptsCount);
-  const yesterdayAverageReceiptKgs =
-    yesterdayReceiptsCount > 0 ? yesterdaySalesKgs / yesterdayReceiptsCount : 0;
   const salesSeriesMap = new Map(
     salesSeriesRows.map((row) => [
-      typeof row.date === "string" ? row.date : businessDateKey(row.date),
+      row.date,
       {
         salesKgs: toNumber(row.salesKgs),
         receiptsCount: toNumber(row.receiptsCount),
       },
     ]),
   );
+  const previousDay = salesSeriesMap.get(addBusinessDays(today, -1));
+  const yesterdaySalesKgs = previousDay?.salesKgs ?? 0;
+  const yesterdayReceiptsCount = previousDay?.receiptsCount ?? 0;
+  const yesterdayAverageReceiptKgs =
+    yesterdayReceiptsCount > 0 ? yesterdaySalesKgs / yesterdayReceiptsCount : 0;
   const salesSeries = Array.from({ length: 7 }, (_, index) => {
     const key = addBusinessDays(today, index - 6);
     const row = salesSeriesMap.get(key);
