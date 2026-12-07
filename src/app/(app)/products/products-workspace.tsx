@@ -48,9 +48,6 @@ import {
 } from "@/components/product-description-generation-progress";
 import { ProductDuplicateDialog } from "@/components/products/product-duplicate-dialog";
 import { useQuickProductDuplicate } from "@/components/products/use-quick-product-duplicate";
-import { CatalogDiscountDialog } from "@/components/products/catalog-discount-dialog";
-import { BranchPriceDialog } from "@/components/products/branch-price-dialog";
-import { WarehousePriceLinksDialog } from "@/components/products/warehouse-price-links-dialog";
 import { SavedTableViews } from "@/components/saved-table-views";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -122,7 +119,7 @@ import {
   type BarcodePrintProduct,
 } from "@/lib/barcodePrint";
 import { downloadPdfBlob, fetchPdfBlob, printPdfBlob } from "@/lib/pdfClient";
-import { getQzTrayBinding, printPdfBlobViaQzTray, qzTrayErrorMessageKey } from "@/lib/qzTrayPrint";
+import { qzTrayErrorMessageKey } from "@/lib/qzTrayError";
 import {
   PRICE_TAG_ROLL_DEFAULTS,
   PRICE_TAG_ROLL_LIMITS,
@@ -179,6 +176,18 @@ const ProductDeletionDialog = dynamic(
 );
 const ProductStorePreparationDialog = dynamic(
   () => import("@/components/products/product-store-preparation-dialog").then((module) => module.ProductStorePreparationDialog),
+  { loading: ProductDialogLoading },
+);
+const CatalogDiscountDialog = dynamic(
+  () => import("@/components/products/catalog-discount-dialog").then((module) => module.CatalogDiscountDialog),
+  { loading: ProductDialogLoading },
+);
+const BranchPriceDialog = dynamic(
+  () => import("@/components/products/branch-price-dialog").then((module) => module.BranchPriceDialog),
+  { loading: ProductDialogLoading },
+);
+const WarehousePriceLinksDialog = dynamic(
+  () => import("@/components/products/warehouse-price-links-dialog").then((module) => module.WarehousePriceLinksDialog),
   { loading: ProductDialogLoading },
 );
 
@@ -2379,6 +2388,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
         if (mode === "print") {
           const printStoreId = values.storeId || defaultPrintStoreId;
           if (dispatch === "qzTray" && printStoreId) {
+            const { getQzTrayBinding, printPdfBlobViaQzTray } = await import("@/lib/qzTrayPrint");
             const binding = getQzTrayBinding(printStoreId);
             await printPdfBlobViaQzTray({
               blob,
@@ -6288,9 +6298,9 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
           returnFocusRef={warehousePriceFocusRef}
         />
       ) : null}
-      <CatalogDiscountDialog
-        open={catalogDiscountMode !== null}
-        mode={catalogDiscountMode ?? "APPLY"}
+      {catalogDiscountMode ? <CatalogDiscountDialog
+        open
+        mode={catalogDiscountMode}
         productIds={selectedList}
         stores={stores.map((store) => ({ id: store.id, name: store.name }))}
         variants={catalogDiscountVariantsQuery.data ?? []}
@@ -6337,7 +6347,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
             description: t("catalogDiscountSuccess", { count: result.affectedPriceRowCount }),
           });
         }}
-      />
+      /> : null}
       <ProductDuplicateDialog
         open={Boolean(duplicateTarget)}
         onOpenChange={(open) => {

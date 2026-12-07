@@ -15,8 +15,8 @@ const requestKey = "96b98a6c-7a54-4cf4-a216-2e179adc501c";
 const identity = { id: "test-user", organizationId: "test-org" };
 const scopeKey = "products-table-state:test-org:test-user";
 
-function tap({ href = productsMobileEntryHref, raw, unavailable = false, metaKey = false }: {
-  href?: string; raw?: string; unavailable?: boolean; metaKey?: boolean;
+function tap({ href = productsMobileEntryHref, raw, unavailable = false, metaKey = false, pathname = "/products/new" }: {
+  href?: string; raw?: string; unavailable?: boolean; metaKey?: boolean; pathname?: string;
 } = {}) {
   const assign = vi.fn();
   const testDocument = document.implementation.createHTMLDocument();
@@ -24,7 +24,7 @@ function tap({ href = productsMobileEntryHref, raw, unavailable = false, metaKey
   Object.defineProperty(testDocument, "cookie", { set: cookie });
   runInNewContext(productsMobileEntryScript, {
     window: {
-      location: { protocol: "https:", origin: "https://example.test", assign },
+      location: { protocol: "https:", origin: "https://example.test", pathname, assign },
       crypto: { randomUUID: () => requestKey },
       localStorage: {
         getItem(key: string) {
@@ -43,9 +43,12 @@ function tap({ href = productsMobileEntryHref, raw, unavailable = false, metaKey
   const label = testDocument.createElement("span");
   link.append(label);
   testDocument.body.append(link);
-  const click = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey });
-  label.dispatchEvent(click);
-  return { cookie, assign, click };
+  const dispatchClick = () => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey });
+    label.dispatchEvent(event);
+    return event;
+  };
+  return { cookie, assign, click: dispatchClick(), dispatchClick };
 }
 
 describe("early Products navigation", () => {
@@ -65,8 +68,20 @@ describe("early Products navigation", () => {
     expect(readProductsMobileEntry(decodeURIComponent(encoded), requestKey, identity)).toEqual(savedState);
   });
 
+  it("opens the saved URL in one document request and leaves later client navigation alone", () => {
+    const href = "/products?list=1&storeId=test-store&sortBy=onHandQty&sortDirection=desc";
+    const { assign, cookie, click, dispatchClick } = tap({ href });
+    expect(click.defaultPrevented).toBe(true);
+    expect(assign).toHaveBeenCalledWith(`https://example.test${href}`);
+    expect(cookie).not.toHaveBeenCalled();
+    expect(dispatchClick().defaultPrevented).toBe(false);
+    expect(assign).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    { href: "/products?list=1&storeId=test-store" },
+    { href: "/products?list=1&storeId=test-store", pathname: "/products" },
+    { href: "/products" },
+    { href: "https://outside.test/products?list=1" },
     { unavailable: true },
     { metaKey: true },
     { raw: JSON.stringify({ ...defaultProductsTableState, search: "X".repeat(4000) }) },
