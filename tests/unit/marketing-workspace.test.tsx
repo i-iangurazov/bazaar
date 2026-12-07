@@ -100,6 +100,13 @@ describe("localized public marketing", () => {
         copy.nav.primary,
       );
       expect(root.querySelector('a[href="/privacy"]')?.textContent).toBe(copy.footer.privacy);
+      const languages = [...root.querySelectorAll<HTMLAnchorElement>("footer a[hreflang]")];
+      expect(languages.map((link) => link.getAttribute("href"))).toEqual([
+        locale === "ru" ? "/" : "/ru", "/kg", "/en",
+      ]);
+      expect(languages.map((link) => link.hreflang)).toEqual(["ru", "ky", "en"]);
+      expect(languages.find((link) => link.getAttribute("aria-current") === "page")?.textContent)
+        .toBe(locale.toUpperCase());
       expect(root.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe(
         copy.platform.tabs,
       );
@@ -292,12 +299,20 @@ describe("marketing mobile menu", () => {
 });
 
 describe("marketing language recovery", () => {
+  it("keeps the language menu on pages without localized URLs", () => {
+    render(
+      <NextIntlClientProvider locale="ru" messages={{ common: ru.common, errors: ru.errors }}>
+        <MarketingLocaleSwitcher />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByRole("combobox", { name: ru.common.language })).toBeTruthy();
+  });
+
   it.each(["http", "network"])(
     "shows and recovers from a %s failure without a false refresh",
     async (mode) => {
       // Other public pages retain the existing in-place cookie refresh.
       history.replaceState(null, "", "/privacy");
-      Element.prototype.scrollIntoView = vi.fn();
       let failed = true;
       state.fetch.mockImplementation(async () => {
         if (failed && mode === "network") throw new TypeError("network");
@@ -305,18 +320,17 @@ describe("marketing language recovery", () => {
       });
       render(
         <NextIntlClientProvider locale="ru" messages={{ common: ru.common, errors: ru.errors }}>
-          <MarketingLocaleSwitcher />
+          <MarketingLocaleSwitcher pathname="/privacy" />
         </NextIntlClientProvider>,
       );
-      const select = screen.getByRole("combobox", { name: ru.common.language });
-      fireEvent.keyDown(select, { key: "Enter" });
-      await act(async () => fireEvent.click(await screen.findByRole("option", { name: "KG" })));
+      const group = screen.getByRole("group", { name: ru.common.language });
+      const link = screen.getByRole("link", { name: "KG" });
+      await act(async () => fireEvent.click(link));
       expect(screen.getByRole("alert").textContent).toBe(ru.errors.genericMessage);
       expect(state.refresh).not.toHaveBeenCalled();
-      expect(select.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+      expect(group.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
       failed = false;
-      fireEvent.keyDown(select, { key: "Enter" });
-      await act(async () => fireEvent.click(await screen.findByRole("option", { name: "KG" })));
+      await act(async () => fireEvent.click(link));
       expect(state.refresh).toHaveBeenCalledOnce();
       expect(screen.queryByRole("alert")).toBeNull();
     },

@@ -1321,6 +1321,31 @@
   color: var(--ink-soft);
   font-size: 10px;
 }
+.localeLinks {
+  display: inline-flex;
+  gap: 2px;
+}
+.localeLinks a {
+  display: inline-flex;
+  min-width: 34px;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.localeLinks a:hover,
+.localeLinks a[aria-current="page"] {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.localeLinks[aria-busy="true"] {
+  opacity: 0.65;
+}
 .localeError {
   max-width: 240px;
   color: hsl(var(--danger));

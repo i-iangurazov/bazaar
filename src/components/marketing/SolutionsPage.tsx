@@ -35,7 +35,8 @@ export const SolutionsPage = async ({ locale, id }: { locale: Locale; id?: Solut
   const presentation = solutionPresentation[contentId];
   const home = marketingHomePath(locale);
   const hub = marketingSolutionPath(locale);
-  const url = `${marketingSiteUrl}${marketingSolutionPath(locale, id)}`;
+  const pathname = marketingSolutionPath(locale, id);
+  const url = `${marketingSiteUrl}${pathname}`;
   const plans = getPlanCatalogEntries();
   const planName = (plan: (typeof plans)[number]) => t(`plans.${plan.code.toLowerCase()}.name`);
   const number = (value: number) => formatNumber(value, locale);
@@ -312,7 +313,7 @@ export const SolutionsPage = async ({ locale, id }: { locale: Locale; id?: Solut
           <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
           <a href="https://wa.me/996509911300">+996 509 911 300</a>
         </nav>
-        <MarketingLocaleSwitcher />
+        <MarketingLocaleSwitcher pathname={pathname} />
       </footer>
     </main>
   );

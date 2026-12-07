@@ -485,7 +485,7 @@ export const MarketingLanding = async () => {
         </div>
         <div className={styles.footerBottom}>
           <span>© {new Date().getFullYear()} Bazaar</span>
-          <MarketingLocaleSwitcher />
+          <MarketingLocaleSwitcher pathname="/" />
           <span>{copy.footer.made}</span>
         </div>
       </footer>

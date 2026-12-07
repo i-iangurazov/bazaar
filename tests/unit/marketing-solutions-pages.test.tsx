@@ -77,6 +77,8 @@ describe("public solution pages", () => {
       expect(root.querySelector('a[href="/signup"]')).not.toBeNull();
       const pricingPath = locale === "ru" ? "/#pricing" : `/${locale}#pricing`;
       expect(root.querySelector(`a[href="${pricingPath}"]`)).not.toBeNull();
+      expect([...root.querySelectorAll("footer a[hreflang]")].map((link) => link.getAttribute("href")))
+        .toEqual(locales.map((item) => marketingSolutionPath(item, id)));
       // Public copy is present in initial HTML, not loaded after a tab click.
       for (const section of copy.pages[id ?? "retail"].sections)
         expect(root.textContent).toContain(section.body);

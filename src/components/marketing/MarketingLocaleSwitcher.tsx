@@ -1,14 +1,14 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useState, useTransition, type MouseEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { defaultLocale, locales, normalizeLocale } from "@/lib/locales";
-import { marketingLanguageDestination } from "@/lib/marketingSeo";
+import { defaultLocale, locales, normalizeLocale, type Locale } from "@/lib/locales";
+import { marketingLanguageDestination, marketingSiteUrl } from "@/lib/marketingSeo";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import styles from "./marketing.module.css";
 
-export function MarketingLocaleSwitcher() {
+export function MarketingLocaleSwitcher({ pathname }: { pathname?: string }) {
   const locale = normalizeLocale(useLocale()) ?? defaultLocale;
   const t = useTranslations("common");
   const tErrors = useTranslations("errors");
@@ -17,9 +17,10 @@ export function MarketingLocaleSwitcher() {
   const [pending, setPending] = useState(false);
   const [refreshing, startTransition] = useTransition();
   const [failed, setFailed] = useState(false);
+  const busy = pending || refreshing;
   const change = async (value: string) => {
     const next = normalizeLocale(value);
-    if (!next || next === locale || pending || refreshing) return;
+    if (!next || next === locale || busy) return;
     setPending(true);
     setFailed(false);
     try {
@@ -44,27 +45,58 @@ export function MarketingLocaleSwitcher() {
       setPending(false);
     }
   };
+  const followLink = (event: MouseEvent<HTMLAnchorElement>, next: Locale) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void change(next);
+  };
   return (
     <div className={styles.localeControl}>
       <div className={styles.localeLabel}>
         <span id={`${errorId}-label`}>{t("language")}</span>
-        <Select
-          value={locale}
-          disabled={pending || refreshing}
-          onValueChange={(value) => void change(value)}
-        >
-          <SelectTrigger className="w-24" aria-labelledby={`${errorId}-label`}
-            aria-busy={pending || refreshing} aria-describedby={failed ? errorId : undefined}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-          {locales.map((item) => (
-            <SelectItem key={item} value={item}>
-              {item.toUpperCase()}
-            </SelectItem>
-          ))}
-          </SelectContent>
-        </Select>
+        {pathname ? (
+          <div
+            className={styles.localeLinks}
+            role="group"
+            aria-labelledby={`${errorId}-label`}
+            aria-busy={busy}
+            aria-describedby={failed ? errorId : undefined}
+          >
+            {locales.map((item) => {
+              const destination = marketingLanguageDestination(item, `${marketingSiteUrl}${pathname}`);
+              // The explicit Russian route also works when the existing cookie selects another language.
+              const href = destination === "/" && locale !== "ru" ? "/ru" : destination ?? pathname;
+              return (
+                <a
+                  key={item}
+                  href={href}
+                  hrefLang={item === "kg" ? "ky" : item}
+                  aria-current={locale === item ? "page" : undefined}
+                  aria-disabled={busy || undefined}
+                  onClick={(event) => followLink(event, item)}
+                >
+                  {item.toUpperCase()}
+                </a>
+              );
+            })}
+          </div>
+        ) : (
+          <Select value={locale} disabled={busy} onValueChange={(value) => void change(value)}>
+            <SelectTrigger
+              className="w-24"
+              aria-labelledby={`${errorId}-label`}
+              aria-busy={busy}
+              aria-describedby={failed ? errorId : undefined}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {locales.map((item) => (
+                <SelectItem key={item} value={item}>{item.toUpperCase()}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
       {failed ? (
         <p role="alert" id={errorId} className={styles.localeError}>
