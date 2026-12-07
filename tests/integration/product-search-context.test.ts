@@ -149,6 +149,9 @@ describeDb("product search context and result isolation", () => {
       const all = await caller.products.bootstrap({ storeId: "all", includeContext: false });
       expect(all.selectedStoreId).toBeNull();
       expect(all.list.items.map((p) => p.id)).toEqual([f.product.id]);
+      const allWithContext = await caller.products.bootstrap({ storeId: "all" });
+      expect(allWithContext.selectedStoreId).toBeNull();
+      expect(allWithContext.list.items.map((p) => p.id)).toEqual([f.product.id]);
       await expect(
         caller.products.bootstrap({ storeId: hidden.id, includeContext: false }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });

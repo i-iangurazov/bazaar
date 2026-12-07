@@ -1,0 +1,60 @@
+import { encode } from "next-auth/jwt";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { prisma } from "@/server/db/prisma";
+import type { InitialProducts } from "@/app/(app)/products/products-workspace";
+import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
+
+const request = vi.hoisted(() => ({ cookies: new Map<string, string>() }));
+
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (name: string) => ({ value: request.cookies.get(name) }),
+    has: (name: string) => request.cookies.has(name),
+  }),
+  headers: async () => new Headers(),
+}));
+vi.mock("@/app/(app)/products/products-workspace", () => ({ default: () => null }));
+
+import ProductsPage from "@/app/(app)/products/page";
+
+const describeDb = shouldRunDbTests ? describe : describe.skip;
+
+const initial = async (params: Record<string, string>): Promise<InitialProducts | undefined> => {
+  const result = await ProductsPage({ searchParams: Promise.resolve(params) });
+  return result.props.initialProducts;
+};
+
+describeDb("server-rendered initial products", () => {
+  beforeEach(async () => {
+    request.cookies.clear();
+    await resetDatabase();
+  });
+
+  it("prepares only products authorized for current claims and respects URL filters", async () => {
+    const f = await seedBase({ plan: "ENTERPRISE" });
+    const otherOrg = await prisma.organization.create({ data: { name: "Other synthetic retailer" } });
+    const otherStore = await prisma.store.create({
+      data: { organizationId: otherOrg.id, name: "Other synthetic store", code: "OTHER" },
+    });
+    expect(await initial({ storeId: f.store.id })).toBeUndefined();
+    const token = await encode({
+      secret: process.env.NEXTAUTH_SECRET!,
+      token: { sub: f.adminUser.id, sessionVersion: f.adminUser.sessionVersion },
+    });
+    request.cookies.set("next-auth.session-token", token);
+    const snapshot = await initial({ storeId: otherStore.id, q: f.product.sku!, sortBy: "name", sortDirection: "asc" });
+    expect(snapshot?.scope).toMatchObject({ id: f.adminUser.id, organizationId: f.org.id, role: "ADMIN" });
+    expect(snapshot?.input).toMatchObject({ storeId: otherStore.id, search: f.product.sku, sortKey: "name", sortDirection: "asc" });
+    expect(snapshot?.data.stores.map((store) => store.id)).toEqual([f.store.id]);
+    expect(snapshot?.data.selectedStoreId).toBe(f.store.id);
+    expect(snapshot?.data.list.items.map((item) => item.id)).toEqual([f.product.id]);
+    expect((await initial({ storeId: f.store.id, q: "absent-synthetic-sku" }))?.data.list.items).toEqual([]);
+
+    request.cookies.set("impersonation_session", "synthetic-support-session");
+    expect(await initial({ storeId: f.store.id })).toBeUndefined();
+    request.cookies.delete("impersonation_session");
+    await prisma.user.update({ where: { id: f.adminUser.id }, data: { sessionVersion: { increment: 1 } } });
+    expect(await initial({ storeId: f.store.id })).toBeUndefined();
+  });
+});

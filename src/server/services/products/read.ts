@@ -1050,19 +1050,16 @@ export const searchQuickProducts = async ({
   }));
 };
 
-export const listProducts = async ({
-  prisma,
-  organizationId,
-  user,
-  input,
-  logger,
-}: {
+type ListProductsOptions = {
   prisma: PrismaDbClient;
   organizationId: string;
   user?: StoreAccessUser;
   input: ProductListInput;
   logger?: Logger;
-}) => {
+};
+
+export const listProducts = async (options: ListProductsOptions) => {
+  const { prisma, organizationId, user, input, logger } = options;
   const accessibleStoreIds = input?.storeId
     ? undefined
     : await resolveProductStoreScopeIds(prisma, user);
@@ -1094,6 +1091,13 @@ export const listProducts = async ({
     }
   }
 
+  return readAuthorizedProductList(options, accessibleStoreIds);
+};
+
+async function readAuthorizedProductList(
+  { prisma, organizationId, user, input, logger }: ListProductsOptions,
+  accessibleStoreIds: string[] | undefined,
+) {
   if (input?.readiness === "missingCost" && user && !["ADMIN", "MANAGER"].includes(user.role))
     throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
   const page = input?.page ?? 1;
@@ -1335,7 +1339,7 @@ export const listProducts = async ({
     pageSize,
     priceTypesEnabled,
   };
-};
+}
 
 type ProductsContextOptions = {
   prisma: PrismaDbClient;
@@ -1431,27 +1435,32 @@ export const getProductsListContext = async (options: ProductsContextOptions) =>
 
 export const getProductsBootstrap = async (options: ProductsContextOptions) => {
   const { prisma, organizationId, user, input, logger } = options;
-  const context = input?.includeContext === false
+  const includeContext = input?.includeContext !== false;
+  const context = !includeContext
     ? {
         stores: [],
         categories: [] as string[],
         selectedStoreId: input.storeId === "all" ? null : (input.storeId ?? null),
       }
     : await readProductsContext(options);
+  const listOptions = {
+    prisma,
+    organizationId,
+    user,
+    input: { ...input, storeId: context.selectedStoreId ?? undefined },
+    logger,
+  };
+  // The context query has already scoped these stores by organization and
+  // assigned access. A context-free request still checks its input store.
+  const listRead = includeContext && (!user || user.organizationId === organizationId)
+    ? readAuthorizedProductList(
+        listOptions,
+        user && !userHasAllStoreAccess(user) ? context.stores.map((store) => store.id) : undefined,
+      )
+    : listProducts(listOptions);
   const [list, activeStoreCardCount] = await Promise.all([
-    listProducts({
-      prisma,
-      organizationId,
-      user,
-      input: {
-        ...input,
-        storeId: context.selectedStoreId ?? undefined,
-      },
-      logger,
-    }),
-    input?.includeContext === false
-      ? null
-      : readActiveStoreCardCount(prisma, organizationId, context.selectedStoreId),
+    listRead,
+    includeContext ? readActiveStoreCardCount(prisma, organizationId, context.selectedStoreId) : null,
   ]);
 
   return {

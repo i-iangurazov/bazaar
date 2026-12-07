@@ -17,8 +17,10 @@ import ProductsWorkspace, { type InitialProducts } from "./products-workspace";
 type ProductsPageParams = Record<string, string | string[] | undefined>;
 
 async function readInitialProducts(params: Promise<ProductsPageParams>): Promise<InitialProducts | undefined> {
-  const [token, cookieStore, requestHeaders, searchParams] = await Promise.all([
-    getServerAuthToken(), cookies(), headers(), params,
+  const authStartedAt = Date.now();
+  const auth = getServerAuthToken().then((token) => ({ token, authWaitMs: Date.now() - authStartedAt }));
+  const [{ token, authWaitMs }, cookieStore, requestHeaders, searchParams] = await Promise.all([
+    auth, cookies(), headers(), params,
   ]);
   const role = token?.role as Role | undefined;
   // Support and App Review have their own routing/identity rules. The ordinary
@@ -49,7 +51,8 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
     }).products.bootstrap(input);
     logProfileSection({
       logger, scope: "products.bootstrap", section: "initialPageRead", startedAt,
-      details: { items: data.list.items.length },
+      details: { items: data.list.items.length, authWaitMs },
+      slowThresholdMs: authWaitMs >= 150 ? 0 : 150,
     });
     return { scope, input, data, fetchedAt: Date.now() };
   } catch (error) {

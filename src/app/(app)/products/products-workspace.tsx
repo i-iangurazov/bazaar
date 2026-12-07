@@ -296,8 +296,28 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const locale = useLocale();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { data: session } = useSession();
-  const role = session?.user?.role;
+  const { data: session, status: sessionStatus } = useSession();
+  const sessionUser = session?.user;
+  const [checkedInitialProducts, setCheckedInitialProducts] = useState<InitialProducts>();
+  const initialScope = initialProducts?.scope;
+  const sessionMatchesInitialScope = Boolean(
+    initialScope && sessionUser && initialScope.id === sessionUser.id &&
+    initialScope.organizationId === sessionUser.organizationId && initialScope.role === sessionUser.role &&
+    initialScope.isOrgOwner === Boolean(sessionUser.isOrgOwner) &&
+    initialScope.isPlatformOwner === Boolean(sessionUser.isPlatformOwner),
+  );
+  const serverList = initialProducts && checkedInitialProducts !== initialProducts &&
+    ((!sessionUser && sessionStatus === "loading") || sessionMatchesInitialScope)
+    ? initialProducts
+    : undefined;
+  const listUser = sessionUser ?? serverList?.scope;
+  // The canonical URL supplies these preferences, so restoring local settings
+  // cannot replace the server's store, filters, ordering or page size.
+  const serverSearch = serverList && searchParams?.get("list") === "1" &&
+    ["storeId", "sortBy", "sortDirection", "pageSize", "view"].every((param) => searchParams.has(param))
+    ? searchParams.toString()
+    : undefined;
+  const role = sessionUser?.role;
   const isAdmin = role === "ADMIN";
   const canManageProducts = role === "ADMIN" || role === "MANAGER";
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
@@ -431,10 +451,10 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     () =>
       buildScopedStorageKey({
         prefix: "products-table-state",
-        organizationId: session?.user?.organizationId,
-        userId: session?.user?.id,
+        organizationId: listUser?.organizationId,
+        userId: listUser?.id,
       }),
-    [session?.user?.id, session?.user?.organizationId],
+    [listUser?.id, listUser?.organizationId],
   );
   const {
     value: productsTableState,
@@ -447,6 +467,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     storageKey: productsTableStorageKey,
     defaultValue: defaultProductsTableState,
     parse: parseProductsTableState,
+    serverSearch,
   });
   const defaultProductsSavedViewsState = useMemo(
     () => ({ views: [], defaultViewId: null, activeViewId: null }),
@@ -608,6 +629,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     ],
     [t, tInventory],
   );
+  const listRole = listUser?.role;
   const productsBootstrapInput = useMemo(
     () => getProductsBootstrapInput({
       search,
@@ -619,10 +641,10 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
       page: productsPage,
       pageSize: productsPageSize,
       sort: { key: productSort.key, direction: productSort.direction },
-    }, canManageProducts),
+    }, listRole === "ADMIN" || listRole === "MANAGER"),
     [
       category,
-      canManageProducts,
+      listRole,
       productSort.direction,
       productSort.key,
       productType,
@@ -634,44 +656,39 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
       rawStoreId,
     ],
   );
-  const [checkedInitialProducts, setCheckedInitialProducts] = useState<InitialProducts>();
-  const initialScope = initialProducts?.scope;
-  const sessionUser = session?.user;
-  // Stored list preferences can differ from the URL the server read. Only use
-  // the result for the first matching query and the same authenticated account.
-  const initialMatch = productsTableStateReady && initialProducts && checkedInitialProducts !== initialProducts &&
-    sessionUser && initialScope?.id === sessionUser.id && initialScope.organizationId === sessionUser.organizationId &&
-    initialScope.role === sessionUser.role && initialScope.isOrgOwner === Boolean(sessionUser.isOrgOwner) &&
-    initialScope.isPlatformOwner === Boolean(sessionUser.isPlatformOwner) &&
-    JSON.stringify(initialProducts.input) === JSON.stringify(productsBootstrapInput) &&
-    productsBootstrapUtils.getData(productsBootstrapInput) === undefined
-    ? initialProducts
+  const canQueryProducts = Boolean(sessionUser && productsTableStateReady);
+  const initialMatch = serverList && (productsTableStateReady || serverSearch !== undefined) &&
+    JSON.stringify(serverList.input) === JSON.stringify(productsBootstrapInput) &&
+    (!canQueryProducts || productsBootstrapUtils.getData(productsBootstrapInput) === undefined)
+    ? serverList
     : undefined;
   const productsBootstrapQuery = trpc.products.bootstrap.useQuery(productsBootstrapInput, {
-    enabled: productsTableStateReady && !initialMatch,
+    enabled: canQueryProducts && !initialMatch,
     keepPreviousData: true,
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     trpc: { abortOnUnmount: true },
   });
   useEffect(() => {
-    if (!productsTableStateReady || !initialProducts || checkedInitialProducts === initialProducts) return;
-    if (initialMatch && productsBootstrapUtils.getData(productsBootstrapInput) === undefined) {
+    // The server result may paint the list while NextAuth is loading, but
+    // only an authenticated, matching session can put it into the query cache.
+    if (!canQueryProducts || !initialProducts || checkedInitialProducts === initialProducts) return;
+    if (sessionMatchesInitialScope && initialMatch && productsBootstrapUtils.getData(productsBootstrapInput) === undefined) {
       productsBootstrapUtils.setData(productsBootstrapInput, initialMatch.data, { updatedAt: initialMatch.fetchedAt });
     }
     setCheckedInitialProducts(initialProducts);
-  }, [checkedInitialProducts, initialMatch, initialProducts, productsBootstrapInput, productsBootstrapUtils, productsTableStateReady]);
+  }, [canQueryProducts, checkedInitialProducts, initialMatch, initialProducts, productsBootstrapInput, productsBootstrapUtils, sessionMatchesInitialScope]);
   // React Query can retain the previous page during pagination. Store changes
   // require a response authorized for the new selection before showing rows.
-  const bootstrapResult = productsBootstrapQuery.data ?? initialMatch?.data;
+  const bootstrapResult = (canQueryProducts ? productsBootstrapQuery.data : undefined) ?? initialMatch?.data;
   const productsData = bootstrapResult?.requestedStoreId === (rawStoreId || null)
     ? bootstrapResult
     : undefined;
   const storeId = productsData?.selectedStoreId ?? "";
-  const productsError = productsBootstrapQuery.error;
+  const productsError = canQueryProducts ? productsBootstrapQuery.error : null;
   const productsLoading = !productsError && !productsData;
   const productsCategoriesQuery = trpc.productCategories.list.useQuery(undefined, {
-    enabled: productsTableStateReady && !productsLoading,
+    enabled: canQueryProducts && !productsLoading,
     staleTime: 60_000,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
@@ -839,7 +856,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
     : t("rollPreviewPriceUnavailable");
   const printProfileQuery = trpc.stores.hardware.useQuery(
     { storeId: defaultPrintStoreId },
-    { enabled: Boolean(defaultPrintStoreId) },
+    { enabled: Boolean(sessionUser && defaultPrintStoreId) },
   );
   const printProfileSettings = printProfileQuery.data?.settings;
   const products = useMemo(

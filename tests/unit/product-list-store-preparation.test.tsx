@@ -12,6 +12,10 @@ import ru from "../../messages/ru.json";
 
 const mock = vi.hoisted(() => ({
   role: "ADMIN",
+  sessionLoading: false,
+  sessionOrg: "org",
+  bootstrapEnabled: vi.fn(),
+  seedCatalogCache: vi.fn(),
   mobile: false,
   sourceStoreId: "source-store" as string | null,
   inlineSaving: false,
@@ -79,10 +83,9 @@ const categories: string[] = [];
 const catalog = { products };
 
 vi.mock("next-auth/react", () => ({
-  useSession: () => ({
-    status: "authenticated",
-    data: { user: { id: "user", organizationId: "org", role: mock.role } },
-  }),
+  useSession: () => mock.sessionLoading
+    ? { status: "loading", data: undefined }
+    : { status: "authenticated", data: { user: { id: "user", organizationId: mock.sessionOrg, role: mock.role } } },
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mock.push }),
@@ -143,7 +146,7 @@ vi.mock("@/lib/trpc", () => {
     invalidate: mock.invalidate,
     cancel: vi.fn(),
     getData: vi.fn(),
-    setData: vi.fn(),
+    setData: mock.seedCatalogCache,
   };
   const utils = {
     products: {
@@ -175,8 +178,9 @@ vi.mock("@/lib/trpc", () => {
           useQuery: () => query({ selectedStoreId: mock.sourceStoreId, stores, categories }),
         },
         bootstrap: {
-          useQuery: (input: { storeId?: string }) =>
-            query({
+          useQuery: (input: { storeId?: string }, options: { enabled: boolean }) => {
+            mock.bootstrapEnabled(options.enabled);
+            return query(options.enabled ? {
               requestedStoreId: input.storeId ?? null,
               selectedStoreId: mock.sourceStoreId,
               stores,
@@ -185,7 +189,8 @@ vi.mock("@/lib/trpc", () => {
                 total: catalog.products.length,
                 priceTypesEnabled: false,
               },
-            }),
+            } : undefined);
+          },
         },
         list: { useQuery: () => query({ items: [], total: 0 }) },
         byIds: { useQuery: () => query([]) },
@@ -247,8 +252,9 @@ vi.mock("@/lib/trpc", () => {
   };
 });
 
-import ProductsPage from "@/app/(app)/products/products-workspace";
+import ProductsPage, { type InitialProducts } from "@/app/(app)/products/products-workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { defaultProductsTableState, getProductsBootstrapInput } from "@/lib/products-table-state";
 
 const messages = { en, ru, kg };
 type Locale = keyof typeof messages;
@@ -257,7 +263,8 @@ const originalScrollIntoView = Element.prototype.scrollIntoView;
 function mount({
   locale = "en",
   view = "table",
-}: { locale?: Locale; view?: "table" | "grid" } = {}) {
+  initialProducts,
+}: { locale?: Locale; view?: "table" | "grid"; initialProducts?: InitialProducts } = {}) {
   const updateStoreLocation = () => {
     history.replaceState(
       null,
@@ -269,13 +276,14 @@ function mount({
   const page = () => (
     <NextIntlClientProvider locale={locale} messages={messages[locale]}>
       <TooltipProvider>
-        <ProductsPage />
+        <ProductsPage initialProducts={initialProducts} />
       </TooltipProvider>
     </NextIntlClientProvider>
   );
   const result = render(page());
   return {
     ...result,
+    rerenderPage: () => result.rerender(page()),
     switchStore: (storeId: string, storeProducts: typeof products) => {
       act(() => {
         mock.sourceStoreId = storeId;
@@ -335,6 +343,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mock.role = "ADMIN";
+  mock.sessionLoading = false;
+  mock.sessionOrg = "org";
   mock.mobile = false;
   mock.sourceStoreId = "source-store";
   mock.inlineSaving = false;
@@ -385,6 +395,39 @@ afterEach(() => {
 });
 
 describe("product list store preparation", () => {
+  it("displays matching server products before NextAuth finishes and discards them on a scope change", async () => {
+    mock.mobile = true;
+    mock.sessionLoading = true;
+    const initialProducts: InitialProducts = {
+      scope: { id: "user", organizationId: "org", role: "ADMIN", isOrgOwner: false, isPlatformOwner: false },
+      input: getProductsBootstrapInput({
+        ...defaultProductsTableState,
+        storeId: "source-store",
+        showArchived: true,
+      }, true),
+      fetchedAt: Date.now(),
+      data: {
+        stores,
+        categories: [],
+        activeStoreCardCount: 1,
+        requestedStoreId: "source-store",
+        selectedStoreId: "source-store",
+        list: { items: [product("server-row", "Server catalog row", "SSR-01")], total: 1, page: 1, pageSize: 25, priceTypesEnabled: false },
+      } as unknown as InitialProducts["data"],
+    };
+    const page = mount({ initialProducts });
+    expect(await screen.findByText("Server catalog row")).toBeTruthy();
+    expect(mock.bootstrapEnabled).not.toHaveBeenCalledWith(true);
+    expect(mock.seedCatalogCache).not.toHaveBeenCalled();
+
+    mock.sessionLoading = false;
+    mock.sessionOrg = "new-org";
+    page.rerenderPage();
+    expect(screen.queryByText("Server catalog row")).toBeNull();
+    expect(mock.seedCatalogCache).not.toHaveBeenCalled();
+    expect(await screen.findByText(beta.name)).toBeTruthy();
+  });
+
   it("links prices only after an administrator saves a selected store", async () => {
     mock.storePricesEnabled = true;
     const user = userEvent.setup();

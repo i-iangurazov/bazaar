@@ -17,7 +17,6 @@ const subscribe = (listener: () => void) => {
   };
 };
 const snapshot = () => window.location.search;
-const serverSnapshot = () => "";
 
 /** Native history preserves list state on refresh/back without a server navigation per keystroke. */
 export function useScopedListState<T>(options: {
@@ -26,13 +25,16 @@ export function useScopedListState<T>(options: {
   defaultValue: T;
   parse: (raw: string) => T | null;
   fields: readonly ListUrlField[];
+  serverSearch?: string;
 }) {
   const stored = useScopedLocalStorageState(options);
   const { isReady, setValue: setStoredValue } = stored;
-  const search = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const search = useSyncExternalStore(subscribe, snapshot, () => options.serverSearch ?? "");
   // Next can mount the destination before committing window.location. The list
   // owns its declared route, never the previous page observed during that render.
-  const ownsRoute = typeof window !== "undefined" && options.pathname === window.location.pathname;
+  const ownsRoute = typeof window === "undefined"
+    ? options.serverSearch !== undefined
+    : options.pathname === window.location.pathname;
   const scope = useRef(options.storageKey);
   const scopeChanged = scope.current !== null && scope.current !== options.storageKey;
   const params = new URLSearchParams(scopeChanged || !ownsRoute ? "" : search);
