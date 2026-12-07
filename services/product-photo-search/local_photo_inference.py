@@ -48,9 +48,10 @@ class LocalPhotoInference:
         self.release_unused_memory()
         return {'regions': regions, 'queries': queries}
 
-    def rank(self, reader, count, queries):
-        # The descriptors are complete. Release visual weights before reading the gallery.
-        self.close()
+    def rank(self, reader, count, queries, keep_visual=False):
+        # Small visual-only searches can reuse warm weights without loading OCR.
+        if not keep_visual:
+            self.close()
         # The small Faiss blocks need less workspace when ranked by one thread.
         faiss.omp_set_num_threads(1)
         result = rank_stream(reader, count, queries)

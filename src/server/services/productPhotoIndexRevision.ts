@@ -19,10 +19,12 @@ export async function productPhotoIndexRevision(
       WHERE i."organizationId" = ${organizationId} AND i.url <> ''
       LIMIT ${limit}
     ), features AS MATERIALIZED (
-      SELECT f.id, f."productId", f."sourceKey", f."updatedAt", f.xmin::text AS version
+      SELECT f.id, f."productId", f."sourceKey", f.status,
+        CASE WHEN f.status = 'READY' THEN f."updatedAt" END AS revision,
+        CASE WHEN f.status = 'READY' THEN f.xmin::text END AS version
       FROM "ProductPhotoFeature" f JOIN assortment p ON p.id = f."productId"
       WHERE f."organizationId" = ${organizationId} AND f."modelVersion" = ${productPhotoSearchModel}
-        AND f.status = 'READY'
+        AND f.status IN ('READY', 'FAILED')
       LIMIT ${limit}
     )
     SELECT CASE WHEN EXISTS (SELECT 1 FROM assortment OFFSET ${limit - 1})
@@ -31,7 +33,7 @@ export async function productPhotoIndexRevision(
     ELSE encode(sha256(convert_to(concat(
       (SELECT string_agg(json_build_array(id, "photoUrl", revision)::text, chr(10) ORDER BY id COLLATE "C") FROM assortment), chr(10) || chr(10),
       (SELECT string_agg(json_build_array(id, "productId", url, position, "updatedAt")::text, chr(10) ORDER BY id COLLATE "C") FROM photos), chr(10) || chr(10),
-      (SELECT string_agg(json_build_array(id, "productId", "sourceKey", "updatedAt", version)::text, chr(10) ORDER BY id COLLATE "C") FROM features)
+      (SELECT string_agg(json_build_array(id, "productId", "sourceKey", status, revision, version)::text, chr(10) ORDER BY id COLLATE "C") FROM features)
     ), 'UTF8')), 'hex') END AS revision
   `;
   return row?.revision ?? null;

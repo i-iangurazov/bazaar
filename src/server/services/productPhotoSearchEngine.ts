@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { productPhotoSearchDimension, productPhotoSearchMaxImages, productPhotoSearchStreamMaxImages,
-  productPhotoSearchGalleryProtocol, productPhotoSearchModel, productPhotoSearchMinScore, validProductPhotoRegion,
+  productPhotoSearchGalleryProtocol, productPhotoSearchModel, productPhotoSearchMinScore, productPhotoSearchSimilarMinScore, validProductPhotoRegion,
   type ProductPhotoAnalysis, type ProductPhotoRegion } from "@/lib/productPhotoSearch";
 import { AppError } from "./errors";
 
@@ -91,19 +91,21 @@ function readAnalysis(value: unknown): ProductPhotoAnalysis {
     lines: data.lines.map((line) => ({ text: line.text.replace(/[\u0000-\u001f\u007f]/g, " "), confidence: line.confidence, box: line.box })) };
 }
 
-type QueryOptions = { region?: ProductPhotoRegion; autoRegion?: boolean };
+type QueryOptions = { region?: ProductPhotoRegion; autoRegion?: boolean; readText?: boolean; includeSimilar?: boolean };
 type FeatureVector = { productId: string; embedding: number[] };
 type PhotoHit = { index: number; score: number };
 type EngineSearchReply = { matches?: unknown; analysis?: unknown };
 
-type PhotoIndexScope = { organizationId: string; storeId: string };
-export type PreparedPhotoIndex = { revision: string; count: number; withoutPhoto: number };
+type PhotoIndexScope = { organizationId: string; storeId: string; revision?: string };
+export type PreparedPhotoIndex = { revision: string; count: number; withoutPhoto: number; pending?: number; failed?: number };
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 function readPreparedIndex(value: unknown): PreparedPhotoIndex {
   const index = value as PreparedPhotoIndex | null;
   if (!index || !isDigest(index.revision) || !Number.isInteger(index.count) || index.count < 1 || index.count > productPhotoSearchStreamMaxImages ||
-    !Number.isInteger(index.withoutPhoto) || index.withoutPhoto < 0 || index.withoutPhoto > productPhotoSearchStreamMaxImages)
+    !Number.isInteger(index.withoutPhoto) || index.withoutPhoto < 0 || index.withoutPhoto > productPhotoSearchStreamMaxImages ||
+    ![index.pending ?? 0, index.failed ?? 0].every((value) => Number.isInteger(value) && value >= 0) ||
+    index.count + (index.pending ?? 0) + (index.failed ?? 0) > productPhotoSearchStreamMaxImages)
     throw new AppError("photoSearchUnavailable", "INTERNAL_SERVER_ERROR", 503);
   return index;
 }
@@ -113,10 +115,18 @@ export async function checkPreparedPhotoIndex(scope: PhotoIndexScope, signal?: A
   return result === null ? null : readPreparedIndex(result.snapshot);
 }
 
-function queryBody(jpeg: Buffer, { region, autoRegion }: QueryOptions) {
+function queryBody(jpeg: Buffer, { region, autoRegion, readText }: QueryOptions) {
   if (region && !validProductPhotoRegion(region)) throw new AppError("invalidInput", "BAD_REQUEST", 400);
   return { imageBase64: jpeg.toString("base64"), minScore: productPhotoSearchMinScore,
-    ...(region ? { region } : {}), ...(autoRegion === false ? { autoRegion: false } : {}) };
+    ...(region ? { region } : {}), ...(autoRegion === false ? { autoRegion: false } : {}),
+    ...(readText === false ? { readText: false } : {}) };
+}
+
+export function photoCandidateHits(hits: PhotoHit[], includeSimilar = false) {
+  const strong = hits.filter(({ score }) => score >= productPhotoSearchMinScore);
+  if (strong.length || !includeSimilar) return { hits: strong, weakSimilarity: false };
+  const similar = hits.filter(({ score }) => score >= productPhotoSearchSimilarMinScore).slice(0, 4);
+  return { hits: similar, weakSimilarity: similar.length > 0 };
 }
 
 function readQueryResult(result: EngineSearchReply, count: number, { region, autoRegion }: QueryOptions) {
@@ -142,7 +152,10 @@ export async function queryPreparedProductPhoto(jpeg: Buffer, scope: PhotoIndexS
   const { matches, analysis } = readQueryResult(result, index.count, options);
   const sourceKeys = result.matches.map((hit: { sourceKey?: unknown }) => hit.sourceKey) as unknown[];
   if (!sourceKeys.every(isDigest)) throw new AppError("photoSearchUnavailable", "INTERNAL_SERVER_ERROR", 503);
-  return { index, sourceKeys: sourceKeys.filter((_, i) => matches[i].score >= productPhotoSearchMinScore), analysis };
+  const byIndex = new Map(matches.map(({ index: matchIndex }, i) => [matchIndex, sourceKeys[i]]));
+  const selected = photoCandidateHits(matches, options.includeSimilar);
+  return { index, sourceKeys: selected.hits.map(({ index: matchIndex }) => byIndex.get(matchIndex)!), analysis,
+    ...(selected.weakSimilarity ? { weakSimilarity: true } : {}) };
 }
 
 export async function queryProductPhoto(jpeg: Buffer, features: FeatureVector[], signal?: AbortSignal, options: QueryOptions = {}) {

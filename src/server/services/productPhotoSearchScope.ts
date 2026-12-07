@@ -20,10 +20,15 @@ export const photoSearchStoreSelect = { id: true, name: true, enableSku: true, c
 /** Bounded metadata only; never uses embeddings of another store or organization. */
 export async function loadPhotoSearchScope(user: StoreAccessUser, storeId: string, db: Prisma.TransactionClient = prisma, productId?: string) {
   await assertPhotoStore(user, storeId, db);
+  return loadStorePhotoScope(user.organizationId, storeId, db, productId);
+}
+
+/** Internal catalog reader. Request handlers must authorize a store before using it. */
+export async function loadStorePhotoScope(organizationId: string, storeId: string, db: Prisma.TransactionClient = prisma, productId?: string) {
   const limit = photoSearchStreamingEnabled() ? productPhotoSearchStreamMaxImages : productPhotoSearchMaxImages;
-  const assortment = { id: productId, organizationId: user.organizationId, isDeleted: false,
-    storeProducts: { some: { organizationId: user.organizationId, storeId, isActive: true, isHidden: false } } };
-  const store = await db.store.findFirstOrThrow({ where: { id: storeId, organizationId: user.organizationId }, select: photoSearchStoreSelect });
+  const assortment = { id: productId, organizationId, isDeleted: false,
+    storeProducts: { some: { organizationId, storeId, isActive: true, isHidden: false } } };
+  const store = await db.store.findFirstOrThrow({ where: { id: storeId, organizationId }, select: photoSearchStoreSelect });
   const products = await db.product.findMany({
     where: assortment,
     select: { id: true, name: true, photoUrl: true, updatedAt: true }, orderBy: { id: "asc" }, take: limit + 1,
@@ -31,7 +36,7 @@ export async function loadPhotoSearchScope(user: StoreAccessUser, storeId: strin
   if (products.length > limit) throw new AppError("photoSearchCatalogTooLarge", "BAD_REQUEST", 422);
   const productIds = new Set(products.map((product) => product.id));
   const images = products.length ? await db.productImage.findMany({
-    where: { organizationId: user.organizationId, product: assortment, url: { not: "" } },
+    where: { organizationId, product: assortment, url: { not: "" } },
     select: { id: true, productId: true, url: true, updatedAt: true }, orderBy: [{ position: "asc" }, { id: "asc" }], take: limit + 1,
   }) : [];
   if (images.length > limit) throw new AppError("photoSearchCatalogTooLarge", "BAD_REQUEST", 422);
@@ -51,7 +56,7 @@ export async function loadPhotoSearchScope(user: StoreAccessUser, storeId: strin
   if (sources.length > limit)
     throw new AppError("photoSearchCatalogTooLarge", "BAD_REQUEST", 422);
   const productByKey = new Map(sources.map((source) => [source.sourceKey, source.productId]));
-  const featureWhere = { organizationId: user.organizationId, modelVersion: productPhotoSearchModel, product: assortment };
+  const featureWhere = { organizationId, modelVersion: productPhotoSearchModel, product: assortment };
   const selectFeature = { id: true, productId: true, sourceKey: true, status: true } as const;
   const featuresByKey = new Map<string, { id: string; productId: string; sourceKey: string; status: string }>();
   if (photoSearchStreamingEnabled() && sources.length) {

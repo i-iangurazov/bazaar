@@ -58,11 +58,16 @@ export async function POST(request: Request) {
     }
     const rawAutomatic = form.get("autoRegion");
     if (rawAutomatic !== null && rawAutomatic !== "0" && rawAutomatic !== "1") throw new AppError("invalidInput", "BAD_REQUEST", 400);
-    const result = await findPhotoCandidates({ user, storeId, file, allowPartial, signal: request.signal, region, autoRegion: rawAutomatic !== "0" });
+    const rawText = form.get("readText");
+    const rawSimilar = form.get("includeSimilar");
+    if ([rawText, rawSimilar].some((value) => value !== null && value !== "0" && value !== "1"))
+      throw new AppError("invalidInput", "BAD_REQUEST", 400);
+    const result = await findPhotoCandidates({ user, storeId, file, allowPartial, signal: request.signal, region,
+      autoRegion: rawAutomatic !== "0", readText: rawText !== "0", includeSimilar: rawSimilar === "1" });
     const currentUser = await photoSearchUser(request);
     if (currentUser.id !== user.id || currentUser.organizationId !== user.organizationId)
       throw new AppError("forbidden", "FORBIDDEN", 403);
     return photoJson(result.prepared ? await presentPreparedPhotoCandidates(currentUser, storeId, result.prepared)
-      : await presentPhotoCandidates(currentUser, storeId, result.candidates, allowPartial, result.progress, result.analysis));
+      : await presentPhotoCandidates(currentUser, storeId, result.candidates, allowPartial, result.progress, result.analysis, result.weakSimilarity));
   } catch (error) { return photoFailure(error); }
 }
