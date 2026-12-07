@@ -158,6 +158,18 @@ describe("usePosRegisterSelection", () => {
     expect(navigation.replace).toHaveBeenCalledWith("/pos", { scroll: false });
   });
 
+  it("only exposes the initial register hint to the session that opened the page", () => {
+    navigation.search = "registerId=register-a";
+    const { result, rerender } = renderHook(() =>
+      usePosRegisterSelection({ registers: [], registersReady: false }),
+    );
+    expect(result.current.initialExplicitRegisterId).toBe("register-a");
+
+    auth.user = { ...auth.user, id: "user-b" };
+    rerender();
+    expect(result.current.initialExplicitRegisterId).toBeNull();
+  });
+
   it("selects an inactive register only when the route opts into read-only history", async () => {
     const key = buildPosRegisterStorageKey({ organizationId: "org-a", userId: "user-a" });
     if (!key) {

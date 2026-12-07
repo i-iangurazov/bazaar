@@ -49,6 +49,7 @@ const register = {
   store,
   openShift: shift,
 };
+type Register = Omit<typeof register, "openShift"> & { openShift: typeof shift | null };
 const draft = {
   id: "receipt-a",
   shiftId: shift.id,
@@ -73,17 +74,22 @@ const receipt = {
   }],
 };
 
-const renderCheckout = (phone: boolean) => {
+const renderCheckout = (phone: boolean, deferRegisters = false) => {
   // Control both response orders without using elapsed time.
+  let returnRegisters!: (value: Register[]) => void;
+  const registerResponse = new Promise<Register[]>((resolve) => {
+    returnRegisters = resolve;
+  });
   let confirmShift!: (value: typeof shift) => void;
   const shiftResponse = new Promise<typeof shift>((resolve) => { confirmShift = resolve; });
+  let shiftLookup: Promise<typeof shift> | typeof shift | null = shiftResponse;
   let returnReceipt!: (value: typeof receipt) => void;
   const receiptResponse = new Promise<typeof receipt>((resolve) => { returnReceipt = resolve; });
   let currentDraft: typeof draft | null = draft;
   const request = vi.fn((path: string, _input: unknown): unknown => {
     switch (path) {
-      case "pos.registers.list": return [register];
-      case "pos.shifts.currentHeader": return shiftResponse;
+      case "pos.registers.list": return deferRegisters ? registerResponse : [register];
+      case "pos.shifts.currentHeader": return shiftLookup;
       case "pos.sales.activeDraft": return currentDraft;
       case "pos.sales.get": return receiptResponse;
       case "products.list": return { items: [], total: 0, page: 1, pageSize: 40 };
@@ -124,6 +130,11 @@ const renderCheckout = (phone: boolean) => {
   );
   return {
     request,
+    returnRegisters: (registers: Register[] = [register], latestShift?: typeof shift | null) =>
+      act(async () => {
+        if (latestShift !== undefined) shiftLookup = latestShift;
+        returnRegisters(registers);
+      }),
     confirmShift: (shiftId: string) => act(async () => {
       if (shiftId !== shift.id) currentDraft = null;
       confirmShift({ ...shift, id: shiftId });
@@ -139,9 +150,64 @@ const renderCheckout = (phone: boolean) => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("saved POS receipt on checkout startup", () => {
+  it("starts one shift read for the authenticated URL while register selection is pending", async () => {
+    const checkout = renderCheckout(false, true);
+    const shiftReads = () => checkout.request.mock.calls.filter(
+      ([path]) => path === "pos.shifts.currentHeader",
+    );
+    await waitFor(() => expect(shiftReads()).toEqual([
+      ["pos.shifts.currentHeader", { registerId: register.id }],
+    ]));
+    await checkout.confirmShift(shift.id);
+    expect(checkout.request.mock.calls.map(([path]) => path).sort()).toEqual([
+      "pos.registers.list",
+      "pos.shifts.currentHeader",
+    ]);
+    expect(screen.queryByText("Saved fixture item")).toBeNull();
+
+    await checkout.returnRegisters();
+    await waitFor(() => expect(checkout.receiptReads()).toHaveLength(1));
+    await checkout.returnReceipt();
+    expect(await screen.findAllByText("Saved fixture item")).not.toHaveLength(0);
+    expect(shiftReads()).toHaveLength(1);
+  });
+
+  it("ignores the early shift result when the register list rejects the URL", async () => {
+    const checkout = renderCheckout(true, true);
+    await waitFor(() => expect(checkout.request).toHaveBeenCalledWith(
+      "pos.shifts.currentHeader",
+      { registerId: register.id },
+    ));
+    await checkout.confirmShift(shift.id);
+    await checkout.returnRegisters([]);
+    await screen.findByText(messages.pos.entry.registerUnavailable);
+    expect(checkout.request.mock.calls.map(([path]) => path).sort()).toEqual([
+      "pos.registers.list",
+      "pos.shifts.currentHeader",
+    ]);
+  });
+
+  it("rechecks the early shift if the newer register list reports that it closed", async () => {
+    const checkout = renderCheckout(true, true);
+    const shiftReads = () => checkout.request.mock.calls.filter(
+      ([path]) => path === "pos.shifts.currentHeader",
+    );
+    await waitFor(() => expect(shiftReads()).toHaveLength(1));
+    await checkout.confirmShift(shift.id);
+    vi.setSystemTime(new Date(Date.now() + 1000));
+    await checkout.returnRegisters([{ ...register, openShift: null }], null);
+    await waitFor(() => expect(shiftReads()).toHaveLength(2));
+    expect(checkout.request.mock.calls.map(([path]) => path).sort()).toEqual([
+      "pos.registers.list",
+      "pos.shifts.currentHeader",
+      "pos.shifts.currentHeader",
+    ]);
+  });
+
   it.each([
     { viewport: "desktop", phone: false, receiptFirst: false },
     { viewport: "mobile", phone: true, receiptFirst: true },

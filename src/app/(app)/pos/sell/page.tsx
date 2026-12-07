@@ -712,6 +712,7 @@ const PosSellPage = () => {
     selectRegister,
     issue: registerSelectionIssue,
     isReady: registerSelectionReady,
+    initialExplicitRegisterId,
   } = usePosRegisterSelection({
     registers: registersQuery.data ?? [],
     registersReady: registersQuery.data !== undefined,
@@ -763,15 +764,31 @@ const PosSellPage = () => {
     };
   }, []);
 
+  const shiftRegisterId = registerId || initialExplicitRegisterId || "";
   const shiftQuery = trpc.pos.shifts.currentHeader.useQuery(
-    { registerId },
+    { registerId: shiftRegisterId },
     {
-      enabled: Boolean(registerSelectionReady && registerId),
+      enabled: Boolean(shiftRegisterId),
       refetchOnMount: "always",
       refetchOnWindowFocus: true,
       staleTime: 0,
+      trpc: { abortOnUnmount: true },
     },
   );
+  const registerConfirmed = Boolean(registerSelectionReady && selectedRegister?.isActive);
+  const shiftNeedsRecheck = registerConfirmed &&
+    registersQuery.isFetchedAfterMount &&
+    shiftQuery.dataUpdatedAt > 0 &&
+    shiftQuery.dataUpdatedAt < registersQuery.dataUpdatedAt &&
+    (shiftQuery.data?.id ?? null) !== (selectedRegister?.openShift?.id ?? null);
+  const activeShift = registerConfirmed && !shiftNeedsRecheck ? shiftQuery.data : undefined;
+  const refetchShift = shiftQuery.refetch;
+  useEffect(() => {
+    if (shiftNeedsRecheck) {
+      // A newer register list disagrees with the earlier shift response.
+      void refetchShift({ cancelRefetch: false });
+    }
+  }, [refetchShift, shiftNeedsRecheck]);
   // A register can warm its catalog and draft while the current shift is
   // checked. The confirmed shift still gates the catalog and sale controls.
   const warmRegister = registerSelectionReady && shiftQuery.isInitialLoading && selectedRegister?.openShift
@@ -794,9 +811,9 @@ const PosSellPage = () => {
   );
   const activeDraftQuery = trpc.pos.sales.activeDraft.useQuery(
     { registerId },
-    { enabled: Boolean(registerId && (shiftQuery.data?.id || warmRegister)), refetchOnWindowFocus: true },
+    { enabled: Boolean(activeShift?.id || warmRegister), refetchOnWindowFocus: true },
   );
-  const activeShiftId = shiftQuery.data?.id;
+  const activeShiftId = activeShift?.id;
   const registerShiftId = selectedRegister?.openShift?.id;
   const activeDraft = activeShiftId && activeDraftQuery.data?.shiftId === activeShiftId
     ? activeDraftQuery.data
@@ -859,7 +876,7 @@ const PosSellPage = () => {
   const useImmediateCatalogSearch = isPhoneScreen === true && mobileScreen === "catalog";
   const searchTerm = useImmediateCatalogSearch ? lineSearch.trim() : debouncedLineSearch;
   const hasSearchTerm = lineSearch.trim().length >= 1;
-  const activeStoreId = shiftQuery.data?.store.id;
+  const activeStoreId = activeShift?.store.id;
   const catalogStoreId = activeStoreId ?? warmRegister?.store.id;
   const posToolsQuery = trpc.posTools.options.useQuery({storeId:activeStoreId ?? ""},{enabled:Boolean(activeStoreId),refetchOnWindowFocus:false});
   useEffect(() => { setPriceMode("RETAIL"); setTransferOpen(false); setPriceConfirmation(null); }, [activeStoreId]);
@@ -1420,8 +1437,8 @@ const PosSellPage = () => {
   const currencySource = currencySourceWithFallback(
     journalEditSaleId ? journalSaleDetailQuery.data : sale,
     currencySourceWithFallback(
-      shiftQuery.data,
-      shiftQuery.data?.store ?? selectedRegister?.store ?? null,
+      activeShift,
+      activeShift?.store ?? selectedRegister?.store ?? null,
     ),
   );
   const saleLines: PosCartLine[] =
@@ -1842,13 +1859,16 @@ const PosSellPage = () => {
     );
   }, [sale?.id, sale?.lines]);
 
-  const hasOpenShift = Boolean(shiftQuery.data?.id);
+  const hasOpenShift = Boolean(activeShift?.id);
   const shiftStatePending = registersQuery.isInitialLoading ||
     (!registersQuery.isError && !registerSelectionReady) ||
-    (Boolean(registerId) &&
-      (shiftQuery.isInitialLoading || (shiftQuery.isFetching && shiftQuery.data === null)));
-  const shiftStateError = registersQuery.isError || (shiftQuery.isError && !shiftQuery.data);
-  const entryError = registersQuery.error ?? shiftQuery.error;
+    (registerConfirmed &&
+      (shiftQuery.isInitialLoading ||
+        (shiftQuery.isFetching && !activeShift) ||
+        (shiftNeedsRecheck && !shiftQuery.isError)));
+  const shiftStateError = registersQuery.isError ||
+    (registerConfirmed && shiftQuery.isError && !activeShift);
+  const entryError = registersQuery.error ?? (registerConfirmed ? shiftQuery.error : null);
   const retryEntry = () => registersQuery.isError ? registersQuery.refetch() : shiftQuery.refetch();
   const isLineBusy =
     Boolean(cartPriceSync) ||
@@ -3687,7 +3707,7 @@ const PosSellPage = () => {
   };
 
   const handleStartJournalReturn = async () => {
-    const shift = shiftQuery.data;
+    const shift = activeShift;
     const saleForReturn = journalSelectedSale;
     if (!shift || !saleForReturn) {
       toast({ variant: "error", description: t("history.openShiftRequired") });
@@ -4022,16 +4042,16 @@ const PosSellPage = () => {
     : t("entry.selectRegister");
   const currentCashierName = session?.user?.name || session?.user?.email || tCommon("notAvailable");
   const currentCashierLabel = t("sell.currentCashier", { name: currentCashierName });
-  const shiftOpenedLabel = shiftQuery.data?.openedAt
+  const shiftOpenedLabel = activeShift?.openedAt
     ? new Intl.DateTimeFormat(locale, {
         dateStyle: "medium",
         timeStyle: "short",
-      }).format(new Date(shiftQuery.data.openedAt))
+      }).format(new Date(activeShift.openedAt))
     : null;
   const shiftOpenedContextLabel =
-    shiftOpenedLabel && shiftQuery.data?.openedBy?.name
+    shiftOpenedLabel && activeShift?.openedBy?.name
       ? t("sell.shiftOpenedByContext", {
-          name: shiftQuery.data.openedBy.name,
+          name: activeShift.openedBy.name,
           time: shiftOpenedLabel,
         })
       : null;
@@ -5187,11 +5207,11 @@ const PosSellPage = () => {
       {posToolsQuery.data.canTransfer ? <Button variant="secondary" className="h-11 min-w-11 shrink-0 px-2" aria-label={t("tools.transferTitle")} title={t("tools.transferTitle")} disabled={!hasOpenShift || Boolean(cartPriceSync)} onClick={()=>setTransferOpen(true)}><TransferIcon className="h-5 w-5" aria-hidden /></Button> : null}
     </div>
   ) : null;
-  const photoSearch = activeStoreId && shiftQuery.data && session?.user ? (
+  const photoSearch = activeStoreId && activeShift && session?.user ? (
     <ProductPhotoSearchButton
-      identityKey={`${session.user.organizationId}:${session.user.id}:${shiftQuery.data.id}`}
+      identityKey={`${session.user.organizationId}:${session.user.id}:${activeShift.id}`}
       storeId={activeStoreId}
-      stores={[{ id: activeStoreId, name: shiftQuery.data.store.name }]}
+      stores={[{ id: activeStoreId, name: activeShift.store.name }]}
       disabled={!hasOpenShift || isLineBusy || completeMutation.isLoading || Boolean(cartPriceSync)}
       onSelectProduct={(productId) => void handlePhotoProductSelect(productId)}
       iconOnly
@@ -6443,7 +6463,7 @@ const PosSellPage = () => {
       const documentDateLabel = saleDocument?.createdAt
         ? new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric" }).format(new Date(saleDocument.createdAt))
         : tCommon("notAvailable");
-      const mobileStoreName = saleDocument?.store.name ?? shiftQuery.data?.store.name ?? selectedRegister?.store.name ?? tCommon("notAvailable");
+      const mobileStoreName = saleDocument?.store.name ?? activeShift?.store.name ?? selectedRegister?.store.name ?? tCommon("notAvailable");
       const orderStatusLabel = saleDocument
         ? saleStatusLabel(saleDocument.status)
         : saleId ? tCommon(saleQuery.isInitialLoading ? "loading" : "notAvailable") : t("sell.mobile.newStatus");

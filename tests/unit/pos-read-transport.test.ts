@@ -6,6 +6,7 @@ afterEach(() => {
 });
 it("isolates critical reads without timing out writes", () => {
   expect(isInteractivePosRead("query", "pos.shifts.current")).toBe(true);
+  expect(isInteractivePosRead("query", "pos.shifts.currentHeader")).toBe(true);
   expect(isInteractivePosRead("query", "products.lookupScan")).toBe(true);
   expect(isInteractivePosRead("query", "products.list")).toBe(true);
   expect(isInteractivePosRead("mutation", "pos.sales.complete")).toBe(false);

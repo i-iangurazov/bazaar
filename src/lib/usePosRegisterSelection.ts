@@ -72,7 +72,12 @@ export const usePosRegisterSelection = ({
     issue: null,
     isReady: false,
   });
+  const initialScopeKeyRef = useRef(storageKey);
   const mountedScopeKeyRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    initialScopeKeyRef.current ??= storageKey;
+  }, [storageKey]);
 
   const replaceRegisterInUrl = useCallback(
     (registerId: string | null) => {
@@ -191,6 +196,12 @@ export const usePosRegisterSelection = ({
     selectRegister,
     issue: isCurrentScope ? state.issue : null,
     isReady: isCurrentScope && state.isReady,
+    // The initial URL may start a scoped read while register selection is pending.
+    initialExplicitRegisterId:
+      sessionStatus === "authenticated" && storageKey && !state.isReady &&
+      (initialScopeKeyRef.current === null || initialScopeKeyRef.current === storageKey)
+        ? explicitRegisterId
+        : null,
     storageKey,
   };
 };
