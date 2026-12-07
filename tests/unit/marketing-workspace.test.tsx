@@ -132,11 +132,14 @@ describe("localized public marketing", () => {
       );
       expect(root.querySelectorAll("article[data-plan]")).toHaveLength(3);
       const metadata = await generateMetadata();
+      const canonicalPath = locale === "ru" ? "/" : `/${locale}`;
       expect(metadata.title).toEqual({ absolute: copy.meta.title });
       expect(metadata.description).toBe(copy.meta.description);
-      expect(metadata.alternates?.canonical).toBe(`/${locale}`);
+      expect(metadata.alternates?.canonical).toBe(canonicalPath);
+      expect(metadata.openGraph?.url).toBe(`https://www.bazaar.kg${canonicalPath}`);
+      expect(application.url).toBe(metadata.openGraph?.url);
       expect(metadata.alternates?.languages).toEqual({
-        "ru-KG": "https://www.bazaar.kg/ru",
+        "ru-KG": "https://www.bazaar.kg/",
         "ky-KG": "https://www.bazaar.kg/kg",
         en: "https://www.bazaar.kg/en",
         "x-default": "https://www.bazaar.kg/",

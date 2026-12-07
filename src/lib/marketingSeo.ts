@@ -12,8 +12,10 @@ export const marketingLocaleFromPath = (pathname: string): Locale | undefined =>
   return match ? normalizeLocale(match[1]) : undefined;
 };
 
-export const marketingHomePath = (locale: string) =>
-  `/${normalizeLocale(locale) ?? defaultLocale}`;
+export const marketingHomePath = (locale: string) => {
+  const normalized = normalizeLocale(locale) ?? defaultLocale;
+  return normalized === "ru" ? "/" : `/${normalized}`;
+};
 
 export const isMarketingLandingPath = (pathname: string) =>
   pathname === "/" || marketingLocaleFromPath(pathname) !== undefined;
@@ -31,9 +33,9 @@ export const marketingLanguageDestination = (locale: string, currentUrl: string)
 };
 
 export const marketingLanguageAlternates = {
-  "ru-KG": `${marketingSiteUrl}/ru`,
-  "ky-KG": `${marketingSiteUrl}/kg`,
-  en: `${marketingSiteUrl}/en`,
+  "ru-KG": `${marketingSiteUrl}${marketingHomePath("ru")}`,
+  "ky-KG": `${marketingSiteUrl}${marketingHomePath("kg")}`,
+  en: `${marketingSiteUrl}${marketingHomePath("en")}`,
   "x-default": `${marketingSiteUrl}/`,
 };
 

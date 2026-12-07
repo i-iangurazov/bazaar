@@ -41,7 +41,7 @@ describe("Bazaar Retail OS marketing landing", () => {
     expect(robots).toContain('"/api/"');
     expect(robots).toContain('"/dashboard"');
     expect(sitemap).toEqual(expect.arrayContaining([
-      expect.objectContaining({ url: "https://www.bazaar.kg/ru" }),
+      expect.objectContaining({ url: "https://www.bazaar.kg/" }),
       expect.objectContaining({ url: "https://www.bazaar.kg/signup" }),
     ]));
     expect(landing).toContain("getMarketingStructuredData");

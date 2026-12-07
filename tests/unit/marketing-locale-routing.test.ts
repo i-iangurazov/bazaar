@@ -60,6 +60,8 @@ describe("indexable marketing language routes", () => {
       .toBe("/kg?utm_source=instagram&utm_campaign=launch#pricing");
     expect(marketingLanguageDestination("en", "https://www.bazaar.kg/?utm_medium=social"))
       .toBe("/en?utm_medium=social");
+    expect(marketingLanguageDestination("ru", "https://www.bazaar.kg/kg?utm_medium=social#pricing"))
+      .toBe("/?utm_medium=social#pricing");
     expect(marketingLanguageDestination("ru", "https://www.bazaar.kg/signup?next=demo"))
       .toBeUndefined();
     expect(marketingLanguageDestination("fr", "https://www.bazaar.kg/ru"))

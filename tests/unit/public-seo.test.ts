@@ -7,10 +7,10 @@ describe("public search discovery", () => {
     const entries = sitemap();
     const urls = entries.map((entry) => entry.url);
     expect(new Set(urls).size).toBe(urls.length);
-    for (const path of ["/ru", "/kg", "/en"]) {
+    for (const path of ["/", "/kg", "/en"]) {
       expect(entries.find((entry) => entry.url === `https://www.bazaar.kg${path}`)?.alternates?.languages)
         .toEqual({
-          "ru-KG": "https://www.bazaar.kg/ru",
+          "ru-KG": "https://www.bazaar.kg/",
           "ky-KG": "https://www.bazaar.kg/kg",
           en: "https://www.bazaar.kg/en",
           "x-default": "https://www.bazaar.kg/",
@@ -19,7 +19,7 @@ describe("public search discovery", () => {
     expect(urls).toContain("https://www.bazaar.kg/privacy");
     expect(urls).toContain("https://www.bazaar.kg/signup");
     expect(urls).toContain("https://www.bazaar.kg/developers/bazaar-api");
-    expect(urls).not.toContain("https://www.bazaar.kg/");
+    expect(urls).not.toContain("https://www.bazaar.kg/ru");
     for (const url of urls) {
       expect(new URL(url).search).toBe("");
       expect(new URL(url).pathname).not.toMatch(/^\/(?:api|dashboard|settings|register-business|verify|reset)(?:\/|$)/);
