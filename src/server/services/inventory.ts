@@ -5,9 +5,10 @@ import {
 } from "@/lib/inventoryAssortmentRowKey";
 import { inventoryProductAccessWhere } from "./storeAccess";
 import { createHash, randomUUID } from "node:crypto";
-import type { InventorySnapshot, Prisma } from "@prisma/client";
+import type { InventorySnapshot } from "@prisma/client";
 import {
   OperationRequestPrincipalType,
+  Prisma,
   PurchaseOrderStatus,
   StockMovementType,
 } from "@prisma/client";
@@ -112,6 +113,34 @@ export type ApplyStockMovementInput = {
 
 const resolveVariantKey = (variantId?: string | null) => variantId ?? "BASE";
 
+type TransferStockIdentity = { storeId: string; productId: string; variantId?: string | null };
+
+const insufficientTransferStock = (
+  { storeId, productId, variantId }: TransferStockIdentity,
+  onHand: number,
+  quantity: number,
+) =>
+  new AppError("insufficientTransferStock", "CONFLICT", 409, {
+    storeId, productId, variantId: variantId ?? null, onHand, quantity,
+  });
+
+const lockTransferStorePolicies = async (
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  ids: readonly string[],
+) => {
+  const uniqueIds = [...new Set(ids)];
+  const stores = await tx.$queryRaw<Array<{ id: string; allowNegativeStock: boolean }>>`
+    SELECT "id", "allowNegativeStock" FROM "Store"
+    WHERE "organizationId" = ${organizationId} AND "id" IN (${Prisma.join(uniqueIds)})
+    ORDER BY "id" FOR SHARE
+  `;
+  if (stores.length !== uniqueIds.length) {
+    throw new AppError("storeNotFound", "NOT_FOUND", 404);
+  }
+  return stores.filter((store) => !store.allowNegativeStock).map((store) => store.id);
+};
+
 export const applyStockMovement = async (
   tx: Prisma.TransactionClient,
   input: ApplyStockMovementInput,
@@ -205,6 +234,9 @@ export const applyStockMovement = async (
   if (absoluteCorrection && nextOnHand !== input.correctionTargetOnHand)
     throw new AppError("inventoryStockConflict", "CONFLICT", 409);
   if (!effectiveAllowNegativeStock && input.qtyDelta < 0 && nextOnHand < 0) {
+    if (input.referenceType === "TRANSFER") {
+      throw insufficientTransferStock(input, snapshot.onHand, -input.qtyDelta);
+    }
     throw new AppError("insufficientStock", "CONFLICT", 409);
   }
 
@@ -238,6 +270,10 @@ export const applyStockMovement = async (
       note: input.note ?? undefined,
       createdById: input.actorId ?? undefined,
       createdAt: input.movementDate ?? undefined,
+      postedAt: updatedSnapshot.updatedAt,
+      onHandBefore: snapshot.onHand,
+      onHandAfter: updatedSnapshot.onHand,
+      stockVersion: updatedSnapshot.version,
     },
   });
 
@@ -1271,6 +1307,7 @@ export type TransferStockLineInput = {
 export type TransferStockInput = {
   /** New forms opt into checked sale availability; legacy integrations retain their contract. */
   destinationAssortment?: "REQUIRE_SALE" | "INVENTORY_ONLY";
+  /** Existing idempotency requests with this flag include the normalized payload. */
   respectNegativeStockPolicy?: boolean;
   fromStoreId: string;
   toStoreId: string;
@@ -1349,6 +1386,7 @@ export const transferStock = async (input: TransferStockInput) => {
       async () => {
         // Share the policy read lock with sales; independent transfers need not serialize.
         if (input.destinationAssortment) await lockAssortmentForSale(tx, input.organizationId);
+        await lockTransferStorePolicies(tx, input.organizationId, [input.fromStoreId, input.toStoreId]);
         const productIds = Array.from(new Set(normalizedInputLines.map((line) => line.productId)));
         const products = await tx.product.findMany({
           where: {
@@ -1468,7 +1506,6 @@ export const transferStock = async (input: TransferStockInput) => {
             note: input.note ?? undefined,
             actorId: input.actorId,
             organizationId: input.organizationId,
-            allowNegativeStock: input.respectNegativeStockPolicy ? undefined : true,
           });
 
           const inMovement = await applyStockMovement(tx, {
@@ -1952,6 +1989,11 @@ export const editStockMovementDocument = async (input: EditStockMovementDocument
           input.documentType === "TRANSFER"
             ? (cancelTransfer ? null : input.destinationStoreId?.trim()) || oldDestinationStoreId
             : null;
+        const nonNegativeTransferStores = destinationStoreId && oldDestinationStoreId
+          ? await lockTransferStorePolicies(tx, input.organizationId, [
+              oldSourceStoreId, oldDestinationStoreId, sourceStoreId, destinationStoreId,
+            ])
+          : [];
         if (input.documentType === "TRANSFER") {
           if (!destinationStoreId || !oldDestinationStoreId) {
             throw new AppError("productMovementDocumentUnsupported", "CONFLICT", 409);
@@ -2070,6 +2112,29 @@ export const editStockMovementDocument = async (input: EditStockMovementDocument
             : undefined;
           const oldQuantity = beforeLine?.quantity ?? 0;
           const newQuantity = desiredLine?.quantity ?? 0;
+          // Edits can post both a reversal and a replacement to the same store.
+          // Validate the combined effect while the affected snapshots are locked.
+          for (const storeId of nonNegativeTransferStores) {
+            const decrease = roundQuantity(
+              (storeId === oldDestinationStoreId ? oldQuantity : 0) +
+              (storeId === sourceStoreId ? newQuantity : 0) -
+              (storeId === oldSourceStoreId ? oldQuantity : 0) -
+              (storeId === destinationStoreId ? newQuantity : 0),
+            );
+            if (decrease <= 0) continue;
+            const [snapshot] = await tx.$queryRaw<Array<{ onHand: number }>>`
+              SELECT "onHand" FROM "InventorySnapshot"
+              WHERE "storeId" = ${storeId} AND "productId" = ${movementLine.productId}
+                AND "variantKey" = ${movementLine.variantKey}
+              FOR UPDATE
+            `;
+            const onHand = snapshot?.onHand ?? 0;
+            if (roundQuantity(onHand - decrease) < 0) {
+              throw insufficientTransferStock({
+                storeId, productId: movementLine.productId, variantId: movementLine.variantId,
+              }, onHand, decrease);
+            }
+          }
           const oldLineTotal =
             beforeLine?.lineTotalKgs ??
             roundStockMoney(oldQuantity * (beforeLine?.unitCostKgs ?? 0));
@@ -2815,7 +2880,6 @@ export const recomputeInventorySnapshots = async (input: RecomputeInventoryInput
           },
         },
         update: {
-          onHand,
           onOrder,
           allowNegativeStock,
         },

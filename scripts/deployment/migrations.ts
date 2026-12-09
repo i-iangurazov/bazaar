@@ -83,6 +83,7 @@ export const approvedProductionMigrations = {
   "20260911001500_baam_workflows": "c09ddb810b7bf1e7f770cbbbaf03d6b3bb034cfc18f5c3c273463ac1111f7303",
   "20260910013000_baam_companion": "875212109f6f7c66bc5b555b43a3bd3d729fb60481a5136a090faa9e3709fec5",
   "20260910000000_inventory_stock_version": "f8a60abef26b45afa0e185ba8623b4e7ab7eb353e6dec5ea42a82418742749df",
+  "20261209130000_stock_movement_balances": "747b4f1c0c2fb3d04c8315dfbdaac4dfb5efff86191eb907ad34904ac2db1936",
   "20260905140000_user_session_version": "5578b1bf0e83de2ff743ba32ae7b080d89c8ae122f76b139cac54de6658cba04",
   "20260905150000_dead_letter_retry_claim": "3cb56dbbea878d9980a92fc7f88079ec569c935b840a04fd2b1525c2c27c1814",
 } as const;

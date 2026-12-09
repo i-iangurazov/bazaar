@@ -720,7 +720,7 @@ export const InventoryTransfersPage = ({
     () =>
       lines.map((line) => {
         const quantity = parseDecimalInput(line.quantityInput);
-        const context = isEditMode ? lineContextByKey.get(line.key) : undefined;
+        const context = lineContextByKey.get(line.key);
         const precision = context?.available ? context.quantityPrecision : line.quantityPrecision;
         const removing = isEditMode && quantity === 0 && parseQuantity(line.quantityInput) === 0;
         const quantityValid =
@@ -740,12 +740,17 @@ export const InventoryTransfersPage = ({
                 (storeId === originalSource ? originalQuantity : 0) -
                 (storeId === originalDestination ? originalQuantity : 0),
               );
-        const sourceStock = isEditMode
-          ? context?.available ? context.sourceStock : null
-          : line.sourceStock;
-        const destinationStock = isEditMode
-          ? context?.available ? context.destinationStock : null
-          : line.destinationStock;
+        const sourceStock = context?.available ? context.sourceStock : isEditMode ? null : line.sourceStock;
+        const destinationStock = context?.available ? context.destinationStock : isEditMode ? null : line.destinationStock;
+        const sourceAfter = projectStock(sourceStock, fromStoreId, -quantity);
+        const destinationAfter = projectStock(destinationStock, toStoreId, quantity);
+        const shortfall = fromStore?.allowNegativeStock === false &&
+          sourceStock !== null && sourceAfter !== null && sourceAfter < Math.min(sourceStock, 0)
+          ? { store: fromStore.name, quantity: -sourceAfter }
+          : toStore?.allowNegativeStock === false &&
+            destinationStock !== null && destinationAfter !== null && destinationAfter < Math.min(destinationStock, 0)
+            ? { store: toStore.name, quantity: -destinationAfter }
+            : null;
         return {
           key: line.key,
           quantity,
@@ -753,14 +758,18 @@ export const InventoryTransfersPage = ({
           removing,
           sourceStock,
           destinationStock,
-          sourceAfter: projectStock(sourceStock, fromStoreId, -quantity),
-          destinationAfter: projectStock(destinationStock, toStoreId, quantity),
+          sourceAfter,
+          destinationAfter,
+          shortfall,
+          unit: context?.available ? context.unit : undefined,
+          availableQuantity: !isEditMode && sourceStock !== null && sourceStock > 0 &&
+            isValidQuantity(sourceStock, precision ?? 3) ? sourceStock : null,
           lineTotal,
         };
       }),
     [
       lines, isEditMode, lineContextByKey, originalQuantityByKey,
-      originalSource, originalDestination, fromStoreId, toStoreId,
+      originalSource, originalDestination, fromStoreId, toStoreId, fromStore, toStore,
     ],
   );
   const metricByKey = useMemo(
@@ -768,6 +777,7 @@ export const InventoryTransfersPage = ({
     [lineMetrics],
   );
   const invalidQuantity = lineMetrics.some((metric) => !metric.quantityValid);
+  const hasStockShortage = lineMetrics.some((metric) => metric.shortfall);
   const retainedLines = lines.filter((line) => !metricByKey.get(line.key)?.removing);
   const cancellationRevision =
     loadedEditDocumentRef.current === editDocumentKey &&
@@ -821,6 +831,10 @@ export const InventoryTransfersPage = ({
     }),
     [hasTotalCost, lineMetrics, retainedLines.length],
   );
+  const firstUnit = metricByKey.get(retainedLines[0]?.key ?? "")?.unit;
+  const summaryUnit = firstUnit && retainedLines.every((line) => metricByKey.get(line.key)?.unit === firstUnit)
+    ? firstUnit
+    : undefined;
   const validationMessage = isCancelingTransfer
     ? ""
     : !fromStoreId
@@ -839,7 +853,9 @@ export const InventoryTransfersPage = ({
                   ? t("transferUnavailableLine")
                   : invalidQuantity
                     ? t(isEditMode ? "transferEditInvalidQuantity" : "transferValidationInvalidQuantity")
-                    : !isEditMode && restrictedProductIds.length > 0 && !inventoryOnlyApproved
+                    : hasStockShortage
+                      ? t("transferStockBlocked")
+                      : !isEditMode && restrictedProductIds.length > 0 && !inventoryOnlyApproved
                       ? tSafety("approvalRequired")
                       : "";
   const transferStatusMessage =
@@ -862,6 +878,20 @@ export const InventoryTransfersPage = ({
     toast({ variant: "success", description: t("transferSuccess") });
     router.push(`/inventory/movements/${encodeURIComponent(`TRANSFER:TRANSFER:${transferId}`)}`);
   };
+  const formatStockRejection = (details: Record<string, unknown> | undefined) => {
+    if (!details || typeof details.onHand !== "number" || typeof details.quantity !== "number") {
+      return tErrors("insufficientTransferStock");
+    }
+    const line = lines.find((item) => item.productId === details.productId && item.variantId === details.variantId);
+    const store = stores.find((item) => item.id === details.storeId);
+    if (!line || !store) return tErrors("insufficientTransferStock");
+    return t("transferStockConflict", {
+      product: line.variantName ? `${line.productName} · ${line.variantName}` : line.productName,
+      store: store.name,
+      available: formatNumber(Math.max(details.onHand, 0), locale),
+      required: formatNumber(details.quantity, locale),
+    });
+  };
   const transferMutation = trpc.inventory.transfer.useMutation({
     onSuccess: (result) => finishPostedTransfer(result.transferId),
     onError: (error) => {
@@ -872,7 +902,13 @@ export const InventoryTransfersPage = ({
       setPostingUncertain(unknown);
       if (postingOperationRef.current) postingOperationRef.current.pending = unknown;
       persistDraft();
-      setPostingError(unknown ? t("transferPostFailed") : translateError(tErrors, error));
+      setPostingError(unknown ? t("transferPostFailed")
+        : error.message === "insufficientTransferStock" ? formatStockRejection(error.data?.details)
+        : translateError(tErrors, error));
+      if (error.message === "insufficientTransferStock") {
+        void refetchLineContext();
+        void storesQuery.refetch();
+      }
       if (error.message === "transferDestinationNotSellable") {
         setInventoryOnlyApproval("");
         refetchLineContext();
@@ -921,8 +957,13 @@ export const InventoryTransfersPage = ({
       setPostingError(
         !error.data || error.data.code === "INTERNAL_SERVER_ERROR"
           ? t("transferPostFailed")
+          : error.message === "insufficientTransferStock" ? formatStockRejection(error.data.details)
           : translateError(tErrors, error),
       );
+      if (error.message === "insufficientTransferStock") {
+        void refetchLineContext();
+        void storesQuery.refetch();
+      }
     },
   });
 
@@ -1478,13 +1519,18 @@ export const InventoryTransfersPage = ({
                   const metric = metricByKey.get(line.key);
                   const stockMetric = showStockProjection ? metric : undefined;
                   const lineNumber = index + 1;
+                  const shortfall = stockMetric?.shortfall;
+                  const availableQuantity = stockMetric?.availableQuantity;
+                  const shortfallId = `transfer-stock-shortfall-${lineNumber}`;
+                  const formatLineQuantity = (value: number) =>
+                    [formatStock(value), stockMetric?.unit].filter(Boolean).join(" ");
                   return (
                     <div
                       key={line.key}
                       data-transfer-line-row
-                      className="bazaar-doc-line-row grid gap-3 lg:min-w-[40rem] lg:grid-cols-[minmax(0,1fr)_3.75rem_4rem_4rem_4.25rem_4.25rem_2rem] lg:items-center lg:gap-1.5"
+                      className="bazaar-doc-line-row grid grid-cols-3 gap-3 lg:min-w-[40rem] lg:grid-cols-[minmax(0,1fr)_3.75rem_4rem_4rem_4.25rem_4.25rem_2rem] lg:items-center lg:gap-1.5"
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="col-span-3 flex min-w-0 items-center gap-2.5 lg:col-span-1">
                         <span className="bazaar-doc-line-index">{lineNumber}</span>
                         <InventoryProductThumbnail imageUrl={details.imageUrl} className="bazaar-doc-line-thumb" />
                         <div className="min-w-0 flex-1">
@@ -1528,7 +1574,7 @@ export const InventoryTransfersPage = ({
                           ) : null}
                         </div>
                       </div>
-                      <div className="space-y-1 lg:space-y-0">
+                      <div className="min-w-0 space-y-1 lg:space-y-0">
                         <Label className="block text-[11px] leading-4 lg:hidden">
                           {t("transferQty")}
                         </Label>
@@ -1543,22 +1589,23 @@ export const InventoryTransfersPage = ({
                           onKeyDown={(event) => handleQuantityKeyDown(event, line.key, "desktop")}
                           type="number"
                           inputMode="decimal"
-                          min={isEditMode ? 0 : 1}
+                          min={isEditMode ? 0 : 0.001}
                           step={0.001}
                           aria-label={t("transferQty")}
-                          aria-invalid={metric?.quantityValid === false}
+                          aria-invalid={metric?.quantityValid === false || Boolean(shortfall)}
+                          aria-describedby={shortfall ? shortfallId : undefined}
                           data-transfer-input="quantity"
                           disabled={fieldsLocked}
-                          className={cn("h-8 px-2", !metric?.quantityValid && "border-danger/60")}
+                          className={cn("h-8 px-2", (!metric?.quantityValid || shortfall) && "border-danger/60")}
                         />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-[11px] leading-4 text-muted-foreground lg:hidden">
                           {t("transferSourceAfter")}
                         </p>
                         <p
                           className={cn(
-                            "flex h-8 items-center text-sm font-semibold",
+                            "flex min-h-8 items-center text-sm font-semibold [overflow-wrap:anywhere]",
                             (stockMetric?.sourceAfter ?? 0) < 0
                               ? "text-danger"
                               : "text-foreground",
@@ -1567,13 +1614,13 @@ export const InventoryTransfersPage = ({
                           {formatStock(stockMetric?.sourceAfter)}
                         </p>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-[11px] leading-4 text-muted-foreground lg:hidden">
                           {t("transferDestinationAfter")}
                         </p>
                         <p
                           className={cn(
-                            "flex h-8 items-center text-sm font-semibold",
+                            "flex min-h-8 items-center text-sm font-semibold [overflow-wrap:anywhere]",
                             (stockMetric?.destinationAfter ?? 0) < 0
                               ? "text-danger"
                               : "text-foreground",
@@ -1582,23 +1629,51 @@ export const InventoryTransfersPage = ({
                           {formatStock(stockMetric?.destinationAfter)}
                         </p>
                       </div>
-                      <div>
+                      {shortfall ? (
+                        <div
+                          id={shortfallId}
+                          role="alert"
+                          className="col-span-full grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-2 rounded-md border border-danger/25 bg-danger/5 px-3 py-2 text-sm text-danger lg:order-last lg:mt-1 lg:grid-cols-[auto_minmax(0,1fr)_auto]"
+                        >
+                          <StatusDangerIcon className="mt-0.5 h-4 w-4" aria-hidden />
+                          <div className="min-w-0">
+                            <p className="font-medium">{t("transferStockShortage", { quantity: formatLineQuantity(shortfall.quantity) })}</p>
+                            <p className="text-xs">{t("transferStockStorePolicy", { store: shortfall.store })}</p>
+                          </div>
+                          {typeof availableQuantity === "number" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              className="col-start-2 justify-self-start lg:col-start-3 lg:row-start-1"
+                              disabled={fieldsLocked}
+                              onClick={() => {
+                                updateLine(line.key, { quantityInput: String(availableQuantity) });
+                                focusTransferQuantity(line.key);
+                              }}
+                            >
+                              {t("transferStockUseAvailable", { quantity: formatLineQuantity(availableQuantity) })}
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="min-w-0">
                         <p className="text-[11px] leading-4 text-muted-foreground lg:hidden">
                           {t("unitCost")}
                         </p>
-                        <p className="flex h-8 items-center text-sm font-semibold text-foreground">
+                        <p className="flex min-h-8 items-center text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
                           {formatOptionalMoney(line.unitCostKgs)}
                         </p>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-[11px] leading-4 text-muted-foreground lg:hidden">
                           {t("receivingLineTotal")}
                         </p>
-                        <p className="flex h-8 items-center text-sm font-semibold text-foreground">
+                        <p className="flex min-h-8 items-center text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
                           {formatOptionalMoney(metric?.lineTotal ?? null)}
                         </p>
                       </div>
-                      <div className="flex gap-1 lg:sticky lg:right-0 lg:z-10 lg:flex-col lg:items-end lg:rounded-md lg:bg-card">
+                      <div className="flex items-end justify-end gap-1 lg:sticky lg:right-0 lg:z-10 lg:flex-col lg:rounded-md lg:bg-card">
                         <IconButton
                           type="button"
                           variant="ghost"
@@ -1683,7 +1758,7 @@ export const InventoryTransfersPage = ({
               <div className="flex items-center justify-between gap-4">
                 <dt className="text-muted-foreground">{t("transferTotalQuantity")}</dt>
                 <dd className="font-medium text-foreground">
-                  {formatNumber(summary.totalQuantity, locale)}
+                  {[formatNumber(summary.totalQuantity, locale), summaryUnit].filter(Boolean).join(" ")}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -1725,14 +1800,13 @@ export const InventoryTransfersPage = ({
           <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <div className="min-w-0">
               <span className="font-semibold text-foreground">
-                {formatNumber(summary.products, locale)}
-              </span>{" "}
-              {t("transferProductsCountShort")}
+                {t("transferProductsCountShort", { count: summary.products })}
+              </span>
               <span className="px-1 text-muted-foreground/60">·</span>
               <span className="font-semibold text-foreground">
                 {formatNumber(summary.totalQuantity, locale)}
               </span>{" "}
-              {t("transferTotalQuantityShort")}
+              {summaryUnit ?? t("transferTotalQuantityShort")}
             </div>
             <div className="shrink-0 text-sm font-semibold text-foreground">
               {formatOptionalMoney(summary.totalCost)}

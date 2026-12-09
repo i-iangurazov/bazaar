@@ -73,6 +73,7 @@ import { AppError } from "@/server/services/errors";
 import { getProductStockCandidates } from "@/server/services/productStockIdentity";
 import { reconcileTransferAttempt } from "@/server/services/transferRecovery";
 import { getInventoryProductPresentation } from "@/server/services/inventoryProductPresentation";
+import { listStockHistory, stockHistoryInput } from "@/server/services/stockHistory";
 import { stockReceivingCommerceSchema, reviewedStockReceivingSchema } from "@/lib/stockReceivingCommerce";
 import {
   previewStockReceiving,
@@ -1176,6 +1177,14 @@ export const inventoryRouter = router({
       });
       return Array.from(new Set(rows.map((row) => row.productId)));
     }),
+
+  stockHistory: protectedProcedure.input(stockHistoryInput).query(async ({ ctx, input }) => {
+    try {
+      return await listStockHistory(ctx.prisma, ctx.user, input);
+    } catch (error) {
+      throw toTRPCError(error);
+    }
+  }),
 
   movements: protectedProcedure
     .input(

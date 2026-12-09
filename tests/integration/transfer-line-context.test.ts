@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/server/db/prisma";
-import { transferStock } from "@/server/services/inventory";
+import { receiveStock, transferStock } from "@/server/services/inventory";
 import { reconcileTransferAttempt } from "@/server/services/transferRecovery";
 import { createTestCaller } from "../helpers/context";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
@@ -171,6 +171,10 @@ describeDb("transfer validation and product identity", () => {
 
   it("keeps explicitly excluded assortment excluded while recording both sides of the transfer", async () => {
     const f = await seedBase();
+    await receiveStock({
+      organizationId: f.org.id, actorId: f.adminUser.id, storeId: f.store.id, productId: f.product.id,
+      qtyReceived: 1, unitCost: 0, requestId: "excluded-transfer-seed", idempotencyKey: "excluded-transfer-stock",
+    });
     await prisma.storeProduct.updateMany({
       where: { storeId: f.store.id, productId: f.product.id },
       data: { isDirect: true, isHistorical: false },

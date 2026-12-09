@@ -3782,6 +3782,49 @@
     "chartsAction": "Analytics"
   },
   "inventory": {
+    "stockHistory": {
+      "title": "Stock history",
+      "store": "Store",
+      "current": "Current stock",
+      "periodLabel": "Period",
+      "operationLabel": "Operation",
+      "dateFrom": "From",
+      "dateTo": "To",
+      "invalidDates": "The end date must be on or after the start date.",
+      "posted": "Posted",
+      "document": "Operation and document",
+      "author": "Author",
+      "before": "Before",
+      "change": "Change",
+      "after": "After",
+      "calculated": "Calculated from movements",
+      "balanceUnavailable": "Stock balances are unavailable for this entry",
+      "documentDate": "Document date: {date}",
+      "loaded": "Showing {count}",
+      "more": "Show more",
+      "retry": "Retry loading",
+      "period": {
+        "all": "All dates",
+        "today": "Today",
+        "lastThree": "Last 3 days",
+        "custom": "Choose dates"
+      },
+      "operation": {
+        "all": "All operations",
+        "transfer": "Transfers",
+        "sale": "Sales",
+        "return": "Returns",
+        "receiving": "Receipts",
+        "count": "Stock count",
+        "adjustment": "Adjustments",
+        "writeOff": "Write-offs"
+      }
+    },
+    "transferStockShortage": "Short by {quantity}",
+    "transferStockStorePolicy": "Negative stock is disabled for {store}.",
+    "transferStockUseAvailable": "Use {quantity}",
+    "transferStockBlocked": "Check the quantities on the highlighted lines.",
+    "transferStockConflict": "{product}, {store}: {available} available, {required} needed.",
     "noCardsWithoutStockRows": "No product cards without stock records found",
     "stockRowCount": "Items: {count, number}",
     "assortmentSourceFilter": "Assortment source",
@@ -3899,7 +3942,7 @@
     "transferEmptyState": "Add products for transfer. Search uses the source store products.",
     "transferSummaryTitle": "Summary",
     "transferProductsCount": "Products",
-    "transferProductsCountShort": "products",
+    "transferProductsCountShort": "{count, plural, one {# product} other {# products}}",
     "transferTotalQuantity": "Total quantity",
     "transferTotalQuantityShort": "qty",
     "transferPost": "Post transfer",
@@ -6247,6 +6290,7 @@
     }
   },
   "errors": {
+    "insufficientTransferStock": "The store does not have enough stock for this transfer. Check the available quantity.",
     "appleConsumptionPolicyChanged": "The consent terms changed. Refresh and read them before confirming again.",
     "appleConsumptionDeliveryMismatch": "Bazaar’s records do not yet confirm delivery of this service. Refresh the purchase or contact support; consent and requesting a refund remain separate.",
     "appleConsumptionConsentRequired": "Sharing this information with Apple requires separate purchaser consent.",

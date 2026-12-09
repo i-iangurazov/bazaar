@@ -3772,6 +3772,49 @@
     "chartsAction": "Аналитика"
   },
   "inventory": {
+    "stockHistory": {
+      "title": "Калдыктын тарыхы",
+      "store": "Дүкөн",
+      "current": "Учурдагы калдык",
+      "periodLabel": "Мезгил",
+      "operationLabel": "Операция",
+      "dateFrom": "Башталган күн",
+      "dateTo": "Аяктаган күн",
+      "invalidDates": "Аяктаган күн башталган күнгө барабар же андан кийинки күн болушу керек.",
+      "posted": "Өткөрүлгөн",
+      "document": "Операция жана документ",
+      "author": "Автор",
+      "before": "Мурда",
+      "change": "Өзгөрүү",
+      "after": "Кийин",
+      "calculated": "Журнал боюнча эсептелди",
+      "balanceUnavailable": "Бул жазуу боюнча калдык жеткиликсиз",
+      "documentDate": "Документтин күнү: {date}",
+      "loaded": "Көрсөтүлдү: {count}",
+      "more": "Дагы көрсөтүү",
+      "retry": "Кайра жүктөө",
+      "period": {
+        "all": "Бардык күндөр",
+        "today": "Бүгүн",
+        "lastThree": "Акыркы 3 күн",
+        "custom": "Күндөрдү тандоо"
+      },
+      "operation": {
+        "all": "Бардык операциялар",
+        "transfer": "Которуулар",
+        "sale": "Сатуулар",
+        "return": "Кайтаруулар",
+        "receiving": "Кабыл алуу",
+        "count": "Инвентаризация",
+        "adjustment": "Түзөтүүлөр",
+        "writeOff": "Эсептен чыгаруулар"
+      }
+    },
+    "transferStockShortage": "{quantity} жетпейт",
+    "transferStockStorePolicy": "«{store}» дүкөнүндө терс калдыкка уруксат жок.",
+    "transferStockUseAvailable": "{quantity} коюу",
+    "transferStockBlocked": "Белгиленген саптардагы санды текшериңиз.",
+    "transferStockConflict": "{product}, {store}: {available} бар, {required} керек.",
     "noCardsWithoutStockRows": "Кампа жазуусу жок карточкалар табылган жок",
     "stockRowCount": "Позициялар: {count, number}",
     "assortmentSourceFilter": "Ассортименттин булагы",
@@ -3889,7 +3932,7 @@
     "transferEmptyState": "Которуу үчүн товарларды кошуңуз. Издөө булак дүкөндүн товарлары боюнча жүрөт.",
     "transferSummaryTitle": "Жыйынтык",
     "transferProductsCount": "Товарлар",
-    "transferProductsCountShort": "товар",
+    "transferProductsCountShort": "{count, plural, other {# товар}}",
     "transferTotalQuantity": "Жалпы сан",
     "transferTotalQuantityShort": "даана",
     "transferPost": "Которууну өткөрүү",
@@ -6236,6 +6279,7 @@
     }
   },
   "errors": {
+    "insufficientTransferStock": "Которуу үчүн дүкөндө товар жетишпейт. Жеткиликтүү санды текшериңиз.",
     "imageSearchNotConfigured": "Бул уюм үчүн сүрөт боюнча издөө азырынча туташтырылган эмес.",
     "imageSearchUnavailable": "Издөө убактылуу жеткиликсиз. Кийинчерээк аракет кылыңыз.",
     "imageSearchRateLimited": "Издөө сурамдары өтө көп же Bazaar күндүк чегине жеттиңиз. Кийинчерээк кайталаңыз.",

@@ -29,6 +29,7 @@ export async function getTransferLineContext(
         name: true,
         sku: true,
         baseUnit: true,
+        unit: true,
         variants: { where: { isActive: true }, select: { id: true, name: true } },
         inventorySnapshots: {
           where: { storeId: { in: [input.fromStoreId, input.toStoreId] } },
@@ -68,6 +69,7 @@ export async function getTransferLineContext(
       variantName: variant?.name ?? null,
       sku: product.sku,
       quantityPrecision: product.baseUnit.quantityPrecision,
+      unit: product.unit,
       sourceStock:
         product.inventorySnapshots.find(
           (s) => s.storeId === input.fromStoreId && s.variantKey === variantKey,

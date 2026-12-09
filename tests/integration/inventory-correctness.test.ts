@@ -500,7 +500,7 @@ describeDb("stock correctness regression", () => {
         organizationId: f.org.id,
         name: "Recipient",
         code: "EDIT-RECIPIENT",
-        allowNegativeStock: false,
+        allowNegativeStock: true,
         trackExpiryLots: true,
       },
     });
@@ -582,7 +582,7 @@ describeDb("stock correctness regression", () => {
     expect(await readCosts()).toEqual(costsBefore);
     expect(await prisma.stockMovement.findUnique({ where: { id: sale.movementId } })).toEqual(saleBefore);
     expect(await prisma.store.findUnique({ where: { id: destination.id } })).toMatchObject({
-      allowNegativeStock: false,
+      allowNegativeStock: destination.allowNegativeStock,
     });
     expect(await caller.inventory.productMovementDocument({ documentKey: edit.documentKey })).toMatchObject({
       positionsCount: 1,
@@ -597,7 +597,7 @@ describeDb("stock correctness regression", () => {
         organizationId: f.org.id,
         name: "Recipient",
         code: "CANCEL-RECIPIENT",
-        allowNegativeStock: false,
+        allowNegativeStock: true,
         trackExpiryLots: true,
       },
     });

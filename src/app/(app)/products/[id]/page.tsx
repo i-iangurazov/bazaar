@@ -86,7 +86,7 @@ import {
   normalizeCurrencyCode,
   normalizeCurrencyRateKgsPerUnit,
 } from "@/lib/currency";
-import { formatMovementNote } from "@/lib/i18n/movementNote";
+import { StockHistoryDialog } from "@/components/inventory/stock-history-dialog";
 import { buildBarcodeLabelPrintItems, hasPrintableBarcode } from "@/lib/barcodePrint";
 import { downloadPdfBlob, fetchPdfBlob, printPdfBlob } from "@/lib/pdfClient";
 import { getQzTrayBinding, printPdfBlobViaQzTray, qzTrayErrorMessageKey } from "@/lib/qzTrayPrint";
@@ -270,10 +270,6 @@ const ProductDetailPage = () => {
   });
   const attributesQuery = trpc.attributes.list.useQuery();
   const unitsQuery = trpc.units.list.useQuery();
-  const movementsQuery = trpc.inventory.movements.useQuery(
-    movementStoreId ? { storeId: movementStoreId, productId } : { storeId: "", productId: "" },
-    { enabled: movementsOpen && Boolean(movementStoreId) && Boolean(productId) },
-  );
   const componentSearchQuery = trpc.products.searchQuick.useQuery(
     { q: componentSearch, storeId: pricingStoreId || undefined },
     { enabled: componentDialogOpen && componentSearch.trim().length >= 2 },
@@ -561,44 +557,6 @@ const ProductDetailPage = () => {
     setStorePriceDrafts(priceDrafts);
     setVariantPriceDrafts(variantPriceDrafts);
   }, [convertStoreMoneyFromKgs, formatDraftMoneyAmount, storePricingQuery.data]);
-
-  const movementTypeLabel = (type: string) => {
-    switch (type) {
-      case "RECEIVE":
-        return tInventory("movementType.receive");
-      case "SALE":
-        return tInventory("movementType.sale");
-      case "RETURN":
-        return tInventory("movementType.return");
-      case "ADJUSTMENT":
-        return tInventory("movementType.adjustment");
-      case "TRANSFER_IN":
-        return tInventory("movementType.transferIn");
-      case "TRANSFER_OUT":
-        return tInventory("movementType.transferOut");
-      case "WRITE_OFF":
-        return tInventory("movementType.writeOff");
-      default:
-        return type;
-    }
-  };
-
-  const movementBadgeVariant = (type: string) => {
-    switch (type) {
-      case "RECEIVE":
-      case "TRANSFER_IN":
-        return "success";
-      case "TRANSFER_OUT":
-      case "WRITE_OFF":
-        return "warning";
-      case "SALE":
-        return "danger";
-      case "RETURN":
-        return "success";
-      default:
-        return "default";
-    }
-  };
 
   const formValues = useMemo(() => {
     if (!productQuery.data) {
@@ -1030,7 +988,7 @@ const ProductDetailPage = () => {
           ) : null}
           <DropdownMenuItem onSelect={() => setMovementsOpen(true)}>
             <ViewIcon className="h-4 w-4" aria-hidden />
-            {tInventory("viewMovements")}
+            {tInventory("stockHistory.title")}
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
@@ -2092,144 +2050,16 @@ const ProductDetailPage = () => {
         </Form>
       </Modal>
 
-      <Modal
-        open={movementsOpen}
-        onOpenChange={setMovementsOpen}
-        title={tInventory("movementsTitle")}
-        subtitle={productQuery.data.name}
-        className="max-w-3xl"
-      >
-        <div className="space-y-4">
-          <div className="w-full sm:max-w-xs">
-            <Select value={movementStoreId} onValueChange={(value) => setMovementStoreId(value)}>
-              <SelectTrigger>
-                <SelectValue placeholder={tCommon("selectStore")} />
-              </SelectTrigger>
-              <SelectContent>
-                {assignedStoreRows.map((store) => (
-                  <SelectItem key={store.storeId} value={store.storeId}>
-                    {store.storeName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {movementsQuery.isLoading ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner className="h-4 w-4" />
-              {tCommon("loading")}
-            </div>
-          ) : movementsQuery.error ? (
-            <div className="flex flex-wrap items-center gap-3 text-sm text-danger">
-              <span>{translateError(tErrors, movementsQuery.error)}</span>
-              <Button
-                type="button"
-                variant="secondary"
-                className="w-full sm:w-auto"
-                onClick={() => movementsQuery.refetch()}
-              >
-                {tCommon("tryAgain")}
-              </Button>
-            </div>
-          ) : movementsQuery.data?.length ? (
-            <ResponsiveDataList
-              items={movementsQuery.data}
-              getKey={(movement) => movement.id}
-              renderDesktop={(visibleItems) => (
-                <div className="overflow-x-auto">
-                  <Table className="min-w-[520px]">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{tInventory("movementDate")}</TableHead>
-                        <TableHead>{tInventory("movementTypeLabel")}</TableHead>
-                        <TableHead>{tInventory("movementQty")}</TableHead>
-                        <TableHead className="hidden md:table-cell">
-                          {tInventory("movementUser")}
-                        </TableHead>
-                        <TableHead className="hidden md:table-cell">
-                          {tInventory("movementNote")}
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {visibleItems.map((movement) => (
-                        <TableRow key={movement.id}>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {formatDateTime(movement.createdAt, locale)}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={movementBadgeVariant(movement.type)}>
-                              {movementTypeLabel(movement.type)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">
-                            {movement.qtyDelta > 0 ? "+" : ""}
-                            {formatNumber(movement.qtyDelta, locale)}
-                          </TableCell>
-                          <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
-                            {movement.createdBy?.name ??
-                              movement.createdBy?.email ??
-                              tCommon("notAvailable")}
-                          </TableCell>
-                          <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
-                            {formatMovementNote(tInventory, movement.note) ||
-                              tCommon("notAvailable")}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-              renderMobile={(movement) => (
-                <div className="rounded-md border border-border bg-card p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs text-muted-foreground">
-                        {formatDateTime(movement.createdAt, locale)}
-                      </p>
-                      <div className="mt-1">
-                        <Badge variant={movementBadgeVariant(movement.type)}>
-                          {movementTypeLabel(movement.type)}
-                        </Badge>
-                      </div>
-                    </div>
-                    <p className="text-sm font-semibold text-foreground">
-                      {movement.qtyDelta > 0 ? "+" : ""}
-                      {formatNumber(movement.qtyDelta, locale)}
-                    </p>
-                  </div>
-                  <div className="mt-2 grid gap-2 text-xs text-muted-foreground">
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wide text-muted-foreground/80">
-                        {tInventory("movementUser")}
-                      </p>
-                      <p className="text-foreground/90">
-                        {movement.createdBy?.name ??
-                          movement.createdBy?.email ??
-                          tCommon("notAvailable")}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wide text-muted-foreground/80">
-                        {tInventory("movementNote")}
-                      </p>
-                      <p className="text-foreground/90">
-                        {formatMovementNote(tInventory, movement.note) || tCommon("notAvailable")}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-            />
-          ) : (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <EmptyIcon className="h-4 w-4" aria-hidden />
-              {tInventory("noMovements")}
-            </div>
-          )}
-        </div>
-      </Modal>
+      {movementsOpen && movementStoreId ? (
+        <StockHistoryDialog
+          productId={productId}
+          label={productQuery.data.name}
+          initialStoreId={movementStoreId}
+          stores={assignedStoreRows.map(({ storeId, storeName }) => ({ id: storeId, name: storeName }))}
+          onStoreChange={setMovementStoreId}
+          onOpenChange={setMovementsOpen}
+        />
+      ) : null}
       <Modal
         open={labelSetupOpen}
         onOpenChange={(open) => {

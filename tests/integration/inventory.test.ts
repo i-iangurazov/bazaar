@@ -1971,8 +1971,8 @@ describeDb("inventory service", () => {
     expect(destinationAssignment?.assignedById).toBe(adminUser.id);
   });
 
-  it("allows transfer quantity above available source stock", async () => {
-    const { org, store, product, adminUser } = await seedBase();
+  it("allows transfer quantity above available stock when the source store permits it", async () => {
+    const { org, store, product, adminUser } = await seedBase({ allowNegativeStock: true });
     const storeB = await prisma.store.create({
       data: {
         organizationId: org.id,

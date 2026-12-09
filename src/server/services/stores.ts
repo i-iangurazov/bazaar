@@ -268,6 +268,7 @@ export const createStore = async (input: CreateStoreInput) =>
         await tx.inventorySnapshot.createMany({ data: nextSnapshots });
       }
 
+      const stockOpenedAt = new Date();
       const stockMovements = nextSnapshots
         .filter((snapshot) => snapshot.onHand !== 0)
         .map((snapshot) => ({
@@ -276,6 +277,10 @@ export const createStore = async (input: CreateStoreInput) =>
           variantId: snapshot.variantId,
           type: StockMovementType.ADJUSTMENT,
           qtyDelta: snapshot.onHand,
+          postedAt: stockOpenedAt,
+          onHandBefore: 0,
+          onHandAfter: snapshot.onHand,
+          stockVersion: 0,
           referenceType: "STORE_CLONE",
           referenceId: store.id,
           note: `Copied from ${sourceStore.name}`,

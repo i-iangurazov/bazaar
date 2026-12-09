@@ -3772,6 +3772,49 @@
     "chartsAction": "Аналитика"
   },
   "inventory": {
+    "stockHistory": {
+      "title": "История остатка",
+      "store": "Магазин",
+      "current": "Текущий остаток",
+      "periodLabel": "Период",
+      "operationLabel": "Операция",
+      "dateFrom": "С даты",
+      "dateTo": "По дату",
+      "invalidDates": "Дата окончания должна быть позже даты начала или совпадать с ней.",
+      "posted": "Проведено",
+      "document": "Операция и документ",
+      "author": "Автор",
+      "before": "Было",
+      "change": "Изменение",
+      "after": "Стало",
+      "calculated": "Рассчитано по журналу",
+      "balanceUnavailable": "Данные об остатке для этой записи недоступны",
+      "documentDate": "Дата документа: {date}",
+      "loaded": "Показано: {count}",
+      "more": "Показать ещё",
+      "retry": "Повторить загрузку",
+      "period": {
+        "all": "Все даты",
+        "today": "Сегодня",
+        "lastThree": "Последние 3 дня",
+        "custom": "Выбрать даты"
+      },
+      "operation": {
+        "all": "Все операции",
+        "transfer": "Перемещения",
+        "sale": "Продажи",
+        "return": "Возвраты",
+        "receiving": "Приёмка",
+        "count": "Инвентаризация",
+        "adjustment": "Корректировки",
+        "writeOff": "Списания"
+      }
+    },
+    "transferStockShortage": "Не хватает {quantity}",
+    "transferStockStorePolicy": "В магазине «{store}» запрещён отрицательный остаток.",
+    "transferStockUseAvailable": "Указать {quantity}",
+    "transferStockBlocked": "Проверьте количество в выделенных строках.",
+    "transferStockConflict": "{product}, {store}: доступно {available}, требуется {required}.",
     "noCardsWithoutStockRows": "Карточки без складской записи не найдены",
     "stockRowCount": "Позиций: {count, number}",
     "assortmentSourceFilter": "Источник ассортимента",
@@ -3889,7 +3932,7 @@
     "transferEmptyState": "Добавьте товары для перемещения. Поиск идет по товарам магазина-источника.",
     "transferSummaryTitle": "Итоги",
     "transferProductsCount": "Товаров",
-    "transferProductsCountShort": "товаров",
+    "transferProductsCountShort": "{count, plural, one {# товар} few {# товара} many {# товаров} other {# товара}}",
     "transferTotalQuantity": "Общее количество",
     "transferTotalQuantityShort": "шт",
     "transferPost": "Провести перемещение",
@@ -6237,6 +6280,7 @@
     }
   },
   "errors": {
+    "insufficientTransferStock": "В магазине не хватает товара для перемещения. Проверьте доступное количество.",
     "imageSearchNotConfigured": "Поиск по фото пока не подключён для этой организации.",
     "imageSearchUnavailable": "Поиск временно недоступен. Попробуйте позже.",
     "imageSearchRateLimited": "Слишком много поисковых запросов или исчерпан дневной лимит Bazaar. Повторите позже.",

@@ -1,0 +1,5 @@
+ALTER TABLE "StockMovement"
+  ADD COLUMN "postedAt" TIMESTAMP(3),
+  ADD COLUMN "onHandBefore" DOUBLE PRECISION,
+  ADD COLUMN "onHandAfter" DOUBLE PRECISION,
+  ADD COLUMN "stockVersion" INTEGER;

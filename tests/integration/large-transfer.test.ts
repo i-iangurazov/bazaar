@@ -95,7 +95,7 @@ import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
   }, 30_000);
 
   it("rolls back all lines when a later line fails, and a retry can safely succeed", async () => {
-    const f = await seedBase({ plan: "ENTERPRISE" });
+    const f = await seedBase({ plan: "ENTERPRISE", allowNegativeStock: true });
     const destination = await prisma.store.create({
       data: { organizationId: f.org.id, name: "B", code: "B" },
     });
@@ -131,7 +131,7 @@ import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
     await prisma.$executeRawUnsafe(`CREATE TRIGGER test_fail_transfer BEFORE INSERT ON "StockMovement"
       FOR EACH ROW EXECUTE FUNCTION test_fail_transfer()`);
     try {
-      await expect(transferStock(input)).rejects.toThrow();
+      await expect(transferStock(input)).rejects.toThrow("test transfer failure");
       expect(await prisma.inventorySnapshot.findMany({ orderBy: { id: "asc" } })).toEqual(before);
       expect(await prisma.stockMovement.count()).toBe(0);
       expect(await prisma.idempotencyKey.count({ where: { key: input.idempotencyKey } })).toBe(0);

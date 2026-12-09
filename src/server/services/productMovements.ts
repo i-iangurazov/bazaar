@@ -315,7 +315,7 @@ const buildProductMovementDocumentLabel = (input: {
 const uuidLikePattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const buildShortProductMovementDocumentReference = (documentId: string) =>
+export const buildShortProductMovementDocumentReference = (documentId: string) =>
   documentId
     .replace(/[^a-z0-9]/gi, "")
     .slice(0, 8)
@@ -335,7 +335,7 @@ const normalizeProductMovementDocumentNumber = (
   return trimmed;
 };
 
-const buildMovementDocumentTypeSql = (referenceTypeSql: Prisma.Sql, movementTypeSql: Prisma.Sql) =>
+export const buildMovementDocumentTypeSql = (referenceTypeSql: Prisma.Sql, movementTypeSql: Prisma.Sql) =>
   Prisma.sql`
     CASE
       WHEN ${referenceTypeSql} = 'CustomerOrder' THEN 'SALE'

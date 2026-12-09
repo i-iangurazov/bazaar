@@ -2469,6 +2469,10 @@ model StockMovement {
   note          String?
   createdAt     DateTime          @default(now())
   createdById   String?
+  postedAt      DateTime?
+  onHandBefore  Float?
+  onHandAfter   Float?
+  stockVersion  Int?
 
   store     Store           @relation(fields: [storeId], references: [id])
   product   Product         @relation(fields: [productId], references: [id])
