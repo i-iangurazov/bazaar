@@ -29,7 +29,10 @@ vi.mock("next-intl/server", () => ({
       namespace: "billing",
     }),
 }));
-vi.mock("next/headers", () => ({ cookies: () => ({ get: () => ({ value: "dark" }) }) }));
+vi.mock("next/headers", () => ({
+  cookies: () => ({ get: () => ({ value: "dark" }) }),
+  headers: () => new Headers(),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: state.refresh }),
   redirect: (path: string) => {

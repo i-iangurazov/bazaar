@@ -50,11 +50,11 @@ describe("marketing structured identity", () => {
   });
 
   it.each([
-    ["ru", "ru", "/ru"],
+    ["ru", "ru", "/"],
     ["kg", "ky", "/kg"],
     ["ky", "ky", "/kg"],
     ["en", "en", "/en"],
-    ["unrecognized", "ru", "/ru"],
+    ["unrecognized", "ru", "/"],
   ])("uses the canonical public home and valid language for %s", (locale, language, path) => {
     const application = build(locale)["@graph"].find(
       (node) => node["@type"] === "SoftwareApplication",
