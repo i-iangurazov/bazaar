@@ -6360,7 +6360,11 @@
       },
       "manageSalesOrderLifecycle": {
         "label": "Post and cancel orders",
-        "description": "Post, complete, cancel and archive orders."
+        "description": "Post, cancel and archive orders."
+      },
+      "completeCustomerOrder": {
+        "label": "Complete customer orders",
+        "description": "Complete a ready order in the Customers section with stock posting. It does not mean payment."
       },
       "cancelUnpaidSale": {
         "label": "Cancel unpaid receipt",

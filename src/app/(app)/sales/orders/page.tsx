@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import { CustomerOrderStatus } from "@prisma/client";
 
 import { ListToolbar, ListSearch, FilterField } from "@/components/list-toolbar";
@@ -75,7 +75,6 @@ const SalesOrdersPageContent = () => {
   const tDocuments = useTranslations("salesDocuments");
   const tErrors = useTranslations("errors");
   const locale = useLocale();
-  const { data: session } = useSession();
   const { toast } = useToast();
   const { confirm, confirmDialog } = useConfirmDialog();
   const [documentTarget, setDocumentTarget] = useState<{ id: string; number: string } | null>(null);
@@ -139,7 +138,10 @@ const SalesOrdersPageContent = () => {
   const setFilter = (key: string, value: string | null) =>
     updateListParams({ [key]: value, page: null });
 
-  const canFinalize = session?.user?.role === "ADMIN" || session?.user?.role === "MANAGER";
+  const effectivePermissions = useEffectivePermissions();
+  const canComplete = effectivePermissions.can("completeCustomerOrder");
+  const canManageLifecycle = effectivePermissions.can("manageSalesOrderLifecycle");
+  const canCorrect = canManageLifecycle && effectivePermissions.can("refundPaidSale");
   const listReturnUrl = currentQueryString ? `${pathname}?${currentQueryString}` : pathname;
   const orderHref = (customerOrderId: string) =>
     `/sales/orders/${customerOrderId}?returnTo=${encodeURIComponent(listReturnUrl)}`;
@@ -183,6 +185,7 @@ const SalesOrdersPageContent = () => {
       await Promise.all([
         utils.salesOrders.list.invalidate(),
         utils.salesOrders.getById.invalidate({ customerOrderId: variables.customerOrderId }),
+        utils.salesOrders.paymentInfo.invalidate({ customerOrderId: variables.customerOrderId }),
       ]);
       toast({ variant: "success", description: t("completeSuccess") });
     },
@@ -238,7 +241,7 @@ const SalesOrdersPageContent = () => {
     onError: (error) => toast({ variant: "error", description: translateError(tErrors, error) }),
   });
   const archiveActions = (order: { id: string; archivedAt: Date | null }) =>
-    canFinalize
+    canManageLifecycle
       ? [
           {
             key: "archive",
@@ -277,7 +280,7 @@ const SalesOrdersPageContent = () => {
     status === CustomerOrderStatus.READY;
 
   const canOfferUnpaidEdit = (order: (typeof items)[number]) =>
-    canFinalize &&
+    canManageLifecycle &&
     order.status === CustomerOrderStatus.COMPLETED &&
     order.source === "MANUAL" &&
     !order.archivedAt &&
@@ -306,7 +309,7 @@ const SalesOrdersPageContent = () => {
           },
         ]
       : []),
-    ...(canFinalize && order.status === CustomerOrderStatus.COMPLETED && !canOfferUnpaidEdit(order)
+    ...(canCorrect && order.status === CustomerOrderStatus.COMPLETED && !canOfferUnpaidEdit(order)
       ? [
           {
             key: "correct",
@@ -327,7 +330,7 @@ const SalesOrdersPageContent = () => {
         setDocumentTarget({ id: order.id, number: order.number });
       },
     },
-    ...(canFinalize && !order.archivedAt && order.status === CustomerOrderStatus.READY
+    ...(canComplete && !order.archivedAt && order.status === CustomerOrderStatus.READY
       ? [
           {
             key: "complete",
@@ -347,7 +350,7 @@ const SalesOrdersPageContent = () => {
         ]
       : []),
     ...archiveActions(order),
-    ...(canFinalize && !order.archivedAt && canCancel(order.status)
+    ...(canManageLifecycle && !order.archivedAt && canCancel(order.status)
       ? [
           {
             key: "cancel",
@@ -426,7 +429,7 @@ const SalesOrdersPageContent = () => {
         subtitle={t("subtitle")}
         action={
           <>
-            {canFinalize ? (
+            {canManageLifecycle ? (
               <Button asChild variant="secondary" className="w-full sm:w-auto max-md:h-11 max-md:w-11 max-md:shrink-0 max-md:p-0">
                 <Link href="/sales/orders/metrics" aria-label={t("metricsTitle")} title={t("metricsTitle")}>
                   <ViewIcon className="h-4 w-4" aria-hidden />

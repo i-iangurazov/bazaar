@@ -194,6 +194,7 @@ const SalesOrderDetailPage = () => {
 
   const effectivePermissions = useEffectivePermissions();
   const canFinalize = effectivePermissions.can("manageSalesOrderLifecycle");
+  const canComplete = effectivePermissions.can("completeCustomerOrder");
   const canEditOrders = effectivePermissions.can("manageSalesOrders");
   const canRefundPaidSale = effectivePermissions.can("refundPaidSale");
 
@@ -263,6 +264,7 @@ const SalesOrderDetailPage = () => {
     confirmCancelLastLine: boolean;
   } | null>(null);
   const postSaleKeyRef = useRef<{ orderId: string; key: string } | null>(null);
+  const completeKeyRef = useRef<{ orderId: string; key: string } | null>(null);
 
   const productSearchQuery = trpc.products.searchQuick.useQuery(
     { q: lineSearch.trim(), storeId: orderStore?.id, limit: 25 },
@@ -308,7 +310,7 @@ const SalesOrderDetailPage = () => {
 
   const paymentInfoQuery = trpc.salesOrders.paymentInfo.useQuery(
     { customerOrderId },
-    { enabled: Boolean(order && canFinalize && order.status === CustomerOrderStatus.COMPLETED) },
+    { enabled: Boolean(order && (canFinalize || canComplete) && order.status === CustomerOrderStatus.COMPLETED) },
   );
   const canCheckAppendLine = canFinalize && Boolean(
     order?.status === CustomerOrderStatus.COMPLETED && order.source === "MANUAL" && !order.isPosSale,
@@ -514,6 +516,17 @@ const SalesOrderDetailPage = () => {
   const inlineLineMutation = trpc.salesOrders.updateLine.useMutation({
     onSuccess: async () => {
       await refetchAll();
+    },
+    onError: (error) => {
+      toast({ variant: "error", description: translateError(tErrors, error) });
+    },
+  });
+
+  const completeMutation = trpc.salesOrders.complete.useMutation({
+    onSuccess: async (result) => {
+      completeKeyRef.current = null;
+      await refetchAll(result);
+      toast({ variant: "success", description: t("completeSuccess") });
     },
     onError: (error) => {
       toast({ variant: "error", description: translateError(tErrors, error) });
@@ -1021,6 +1034,28 @@ const SalesOrderDetailPage = () => {
     );
   };
 
+  const handleComplete = async () => {
+    if (
+      !order ||
+      !canComplete ||
+      order.status !== CustomerOrderStatus.READY ||
+      inlinePendingRef.current.size ||
+      completeMutation.isLoading
+    )
+      return;
+    if (!(await confirm({ description: t("confirmComplete") }))) return;
+    if (completeKeyRef.current?.orderId !== order.id)
+      completeKeyRef.current = { orderId: order.id, key: createIdempotencyKey() };
+    try {
+      await completeMutation.mutateAsync({
+        customerOrderId: order.id,
+        idempotencyKey: completeKeyRef.current.key,
+      });
+    } catch {
+      // The same key remains available for a safe retry after an uncertain response.
+    }
+  };
+
   const handlePostSale = async () => {
     if (
       !order ||
@@ -1135,6 +1170,7 @@ const SalesOrderDetailPage = () => {
     removeLineMutation.isLoading ||
     inlinePending.length > 0 ||
     removeDeclinedLineMutation.isLoading ||
+    completeMutation.isLoading ||
     postSaleMutation.isLoading;
   const lineDialogEditable = appendingLine ? canAppendLine && !appendRequest : isEditable;
   const lineDialogCanSubmit = !lineActionsDisabled && (appendingLine && appendRequest
@@ -1157,6 +1193,10 @@ const SalesOrderDetailPage = () => {
     (order?.status === CustomerOrderStatus.DRAFT ||
       order?.status === CustomerOrderStatus.CONFIRMED ||
       order?.status === CustomerOrderStatus.READY);
+  const canPostImmediately =
+    canFinalize &&
+    (order?.status === CustomerOrderStatus.DRAFT ||
+      order?.status === CustomerOrderStatus.CONFIRMED);
   const canCorrectDeclinedLine =
     canFinalize &&
     Boolean(
@@ -1243,7 +1283,20 @@ const SalesOrderDetailPage = () => {
           </Link>
         </Button>
       ) : null}
-      {canCancel ? (
+      {canComplete && order?.status === CustomerOrderStatus.READY ? (
+        <Button
+          onClick={() => void handleComplete()}
+          disabled={lineActionsDisabled || !lines.length || unresolvedPriceLines.length > 0}
+        >
+          {completeMutation.isLoading ? (
+            <Spinner className="h-4 w-4" />
+          ) : (
+            <CheckIcon className="h-4 w-4" aria-hidden />
+          )}
+          {t("complete")}
+        </Button>
+      ) : null}
+      {canPostImmediately ? (
         <Button
           onClick={() => void handlePostSale()}
           disabled={lineActionsDisabled || !lines.length || unresolvedPriceLines.length > 0}
@@ -1253,7 +1306,7 @@ const SalesOrderDetailPage = () => {
           ) : (
             <CheckIcon className="h-4 w-4" aria-hidden />
           )}
-          {order?.status === CustomerOrderStatus.READY ? t("complete") : t("fastSale.post")}
+          {t("fastSale.post")}
         </Button>
       ) : null}
       {order?.status === CustomerOrderStatus.DRAFT ? (

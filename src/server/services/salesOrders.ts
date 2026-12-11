@@ -20,6 +20,7 @@ import {
 import { prisma } from "@/server/db/prisma";
 import { writeAuditLog } from "@/server/services/audit";
 import { AppError } from "@/server/services/errors";
+import { assertEffectivePermission } from "@/server/services/permissions";
 import { applyStockMovement } from "@/server/services/inventory";
 import { withIdempotency } from "@/server/services/idempotency";
 import { toJson } from "@/server/services/json";
@@ -2738,6 +2739,11 @@ const getOrdinaryOrderIdentityTx = async (
 export const completeCustomerOrder = async (input: CompleteCustomerOrderInput) => {
   const result = await prisma.$transaction(async (tx) => {
     await lockAssortmentForSale(tx, input.organizationId);
+    await assertEffectivePermission(
+      tx,
+      { id: input.actorId, organizationId: input.organizationId },
+      "completeCustomerOrder",
+    );
     const order = await getOrdinaryOrderIdentityTx(tx, input);
     await assertOrderActorStoreAccessTx(tx, { ...input, storeId: order.storeId });
     const existing = await tx.idempotencyKey.findUnique({

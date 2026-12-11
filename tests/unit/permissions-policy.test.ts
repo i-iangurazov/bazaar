@@ -115,6 +115,58 @@ describe("effective permission policy", () => {
     expect(denied.permissions.has("transferStock")).toBe(false);
   });
 
+  it("keeps the narrow completion right separate from manager lifecycle", () => {
+    const manager = resolve();
+    expect(manager.permissions.has("completeCustomerOrder")).toBe(true);
+    const cashier = resolve({ role: "CASHIER" });
+    expect(cashier.permissions.has("completeCustomerOrder")).toBe(false);
+
+    const deniedLifecycle = resolve({
+      role: "MANAGER",
+      roleOverrides: [{ permission: "manageSalesOrderLifecycle", allowed: false }],
+    });
+    expect(deniedLifecycle.permissions.has("completeCustomerOrder")).toBe(false);
+    expect(deniedLifecycle.sources.completeCustomerOrder).toBe("DEPENDENCY");
+
+    const explicitCompletion = resolve({
+      role: "MANAGER",
+      roleOverrides: [
+        { permission: "manageSalesOrderLifecycle", allowed: false },
+        { permission: "completeCustomerOrder", allowed: true },
+      ],
+    });
+    expect(explicitCompletion.permissions.has("completeCustomerOrder")).toBe(true);
+    expect(explicitCompletion.permissions.has("manageSalesOrderLifecycle")).toBe(false);
+
+    const cashierGrant = resolve({
+      role: "CASHIER",
+      roleOverrides: [{ permission: "completeCustomerOrder", allowed: true }],
+    });
+    expect(cashierGrant.permissions.has("completeCustomerOrder")).toBe(true);
+    expect(cashierGrant.permissions.has("manageSalesOrderLifecycle")).toBe(false);
+  });
+
+  it("lets an individual completion deny override a role grant and reset", () => {
+    const roleGrant = resolve({
+      role: "CASHIER",
+      roleOverrides: [{ permission: "completeCustomerOrder", allowed: true }],
+    });
+    expect(roleGrant.permissions.has("completeCustomerOrder")).toBe(true);
+    const userDeny = resolve({
+      role: "CASHIER",
+      roleOverrides: [{ permission: "completeCustomerOrder", allowed: true }],
+      userOverrides: [{ permission: "completeCustomerOrder", allowed: false }],
+    });
+    expect(userDeny.permissions.has("completeCustomerOrder")).toBe(false);
+    const roleDenyUserAllow = resolve({
+      role: "CASHIER",
+      roleOverrides: [{ permission: "completeCustomerOrder", allowed: false }],
+      userOverrides: [{ permission: "completeCustomerOrder", allowed: true }],
+    });
+    expect(roleDenyUserAllow.permissions.has("completeCustomerOrder")).toBe(true);
+    expect(roleDenyUserAllow.sources.completeCustomerOrder).toBe("USER");
+  });
+
   it("removes derived profit when cost read is denied", () => {
     const { permissions, sources } = resolve({
       role: "MANAGER",

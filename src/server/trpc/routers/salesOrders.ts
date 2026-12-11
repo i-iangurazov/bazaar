@@ -805,7 +805,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  complete: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
+  complete: salesOrdersProtectedProcedure.use(requirePermission("completeCustomerOrder"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "sales-orders-complete" }))
     .input(
       z.object({

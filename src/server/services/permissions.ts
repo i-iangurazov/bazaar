@@ -121,6 +121,19 @@ export const resolveEffectivePermissions = (input: {
     }
   }
 
+  // The narrow completion right was added after role lifecycle overrides were
+  // already in use. A manager whose lifecycle was denied must not silently
+  // regain completion from the new default; an explicit completion grant does
+  // reopen it, while cashiers can receive completion without lifecycle.
+  if (
+    permissions.has("completeCustomerOrder") &&
+    !permissions.has("manageSalesOrderLifecycle") &&
+    sources.completeCustomerOrder === "DEFAULT"
+  ) {
+    permissions.delete("completeCustomerOrder");
+    sources.completeCustomerOrder = "DEPENDENCY";
+  }
+
   // System-only entries are defaults, not a policy grant. Remove any that the
   // actor would not receive from the immutable matrix.
   for (const permission of allAppPermissions) {

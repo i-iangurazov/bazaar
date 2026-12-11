@@ -51,6 +51,7 @@ export type AppPermission =
   | "changeStoreAssortment"
   | "manageSalesOrders"
   | "manageSalesOrderLifecycle"
+  | "completeCustomerOrder"
   | "cancelUnpaidSale"
   | "refundPaidSale"
   | "manageCashShifts"
@@ -98,6 +99,7 @@ const rolePermissions: Record<AppRole, AppPermission[]> = {
     "changeStoreAssortment",
     "manageSalesOrders",
     "manageSalesOrderLifecycle",
+    "completeCustomerOrder",
     "cancelUnpaidSale",
     "refundPaidSale",
     "manageCashShifts",
@@ -134,6 +136,7 @@ const rolePermissions: Record<AppRole, AppPermission[]> = {
     "changeStoreAssortment",
     "manageSalesOrders",
     "manageSalesOrderLifecycle",
+    "completeCustomerOrder",
     "cancelUnpaidSale",
     "refundPaidSale",
     "manageCashShifts",
@@ -185,6 +188,7 @@ export const delegablePermissions = [
   "changeStoreAssortment",
   "manageSalesOrders",
   "manageSalesOrderLifecycle",
+  "completeCustomerOrder",
   "cancelUnpaidSale",
   "refundPaidSale",
   "manageCashShifts",

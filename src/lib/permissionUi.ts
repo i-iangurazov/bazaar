@@ -29,6 +29,7 @@ export const permissionGroups: Array<{
     permissions: [
       "manageSalesOrders",
       "manageSalesOrderLifecycle",
+      "completeCustomerOrder",
       "cancelUnpaidSale",
       "refundPaidSale",
       "manageCashShifts",

@@ -47,6 +47,7 @@ const permissions: AppPermission[] = [
   "changeStoreAssortment",
   "manageSalesOrders",
   "manageSalesOrderLifecycle",
+  "completeCustomerOrder",
   "cancelUnpaidSale",
   "refundPaidSale",
   "manageCashShifts",
