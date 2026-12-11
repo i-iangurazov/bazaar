@@ -143,7 +143,7 @@ describe("role permission editor explicit completion grant", () => {
     expect(switchFor().getAttribute("aria-checked")).toBe("true");
   });
 
-  it("keeps an inherited null away from the saved override until it is reset", async () => {
+  it("returns an explicit completion grant to inheritance and denies it again", async () => {
     state.policy = policy({
       manageSalesOrderLifecycle: false,
       completeCustomerOrder: true,
@@ -173,22 +173,5 @@ describe("role permission editor explicit completion grant", () => {
     expect(switchFor().getAttribute("aria-checked")).toBe("false");
   });
 
-  it("returns to inheritance through reset and denies completion again", async () => {
-    state.policy = policy({
-      manageSalesOrderLifecycle: false,
-      completeCustomerOrder: true,
-    });
-    const first = render(<PermissionPolicyDialog open onOpenChange={vi.fn()} onSaved={vi.fn()} />);
-    expect(switchFor().getAttribute("aria-checked")).toBe("true");
 
-    fireEvent.click(screen.getByRole("button", { name: "permissions.resetRole" }));
-    await waitFor(() => {
-      expect(state.resetAsync).toHaveBeenCalledWith({ role: "MANAGER", expectedRevision: 7 });
-    });
-    first.unmount();
-
-    state.policy = policy({ manageSalesOrderLifecycle: false });
-    render(<PermissionPolicyDialog open onOpenChange={vi.fn()} onSaved={vi.fn()} />);
-    expect(switchFor().getAttribute("aria-checked")).toBe("false");
-  });
 });
