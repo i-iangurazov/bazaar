@@ -17,6 +17,7 @@ import {
   cashierProcedure as baseCashierProcedure,
   managerProcedure as baseManagerProcedure,
   rateLimit,
+  requirePermission,
   router,
 } from "@/server/trpc/trpc";
 import { posProtectedProcedure as protectedProcedure, posRegisterListProcedure } from "@/server/trpc/routers/posRegisterList";
@@ -288,6 +289,7 @@ export const posRouter = router({
       }),
 
     open: cashierProcedure
+      .use(requirePermission("manageCashShifts"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-shifts-open" }))
       .input(
         z.object({
@@ -329,6 +331,7 @@ export const posRouter = router({
       }),
 
     close: cashierProcedure
+      .use(requirePermission("manageCashShifts"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-shifts-close" }))
       .input(
         z.object({
@@ -563,6 +566,7 @@ export const posRouter = router({
       }),
 
     editCompleted: cashierProcedure
+      .use(requirePermission("refundPaidSale"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-sales-edit-completed" }))
       .input(
         z.object({
@@ -839,6 +843,7 @@ export const posRouter = router({
       }),
 
     cancelDraft: cashierProcedure
+      .use(requirePermission("cancelUnpaidSale"))
       .input(z.object({ saleId: z.string().min(1) }))
       .mutation(async ({ ctx, input }) => {
         try {
@@ -972,7 +977,7 @@ export const posRouter = router({
   }),
 
   returns: router({
-    preview: cashierProcedure
+    preview: cashierProcedure.use(requirePermission("refundPaidSale"))
       .input(z.object({
         originalSaleId: z.string().min(1),
         lines: z.array(z.object({
@@ -1032,6 +1037,7 @@ export const posRouter = router({
       }),
 
     editCompleted: cashierProcedure
+      .use(requirePermission("refundPaidSale"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-returns-edit-completed" }))
       .input(
         z.object({
@@ -1067,7 +1073,7 @@ export const posRouter = router({
         }
       }),
 
-    createDraft: cashierProcedure
+    createDraft: cashierProcedure.use(requirePermission("refundPaidSale"))
       .input(
         z.object({
           idempotencyKey: z.string().min(8).optional(),
@@ -1093,7 +1099,7 @@ export const posRouter = router({
         }
       }),
 
-    addLine: cashierProcedure
+    addLine: cashierProcedure.use(requirePermission("refundPaidSale"))
       .input(
         z.object({
           saleReturnId: z.string().min(1),
@@ -1117,7 +1123,7 @@ export const posRouter = router({
         }
       }),
 
-    updateLine: cashierProcedure
+    updateLine: cashierProcedure.use(requirePermission("refundPaidSale"))
       .input(
         z.object({
           returnLineId: z.string().min(1),
@@ -1139,7 +1145,7 @@ export const posRouter = router({
         }
       }),
 
-    removeLine: cashierProcedure
+    removeLine: cashierProcedure.use(requirePermission("refundPaidSale"))
       .input(z.object({ returnLineId: z.string().min(1) }))
       .mutation(async ({ ctx, input }) => {
         try {
@@ -1156,6 +1162,7 @@ export const posRouter = router({
       }),
 
     cancel: cashierProcedure
+      .use(requirePermission("refundPaidSale"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-returns-cancel" }))
       .input(
         z.object({
@@ -1179,6 +1186,7 @@ export const posRouter = router({
       }),
 
     complete: cashierProcedure
+      .use(requirePermission("refundPaidSale"))
       .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "pos-returns-complete" }))
       .input(
         z.object({
@@ -1299,6 +1307,7 @@ export const posRouter = router({
 
   cash: router({
     record: cashierProcedure
+      .use(requirePermission("manageCashShifts"))
       .use(rateLimit({ windowMs: 10_000, max: 40, prefix: "pos-cash-record" }))
       .input(
         z.object({

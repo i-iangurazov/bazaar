@@ -34,6 +34,23 @@ const permissions: AppPermission[] = [
   "viewDiagnostics",
   "viewHelp",
   "viewProfile",
+  "viewProductCost",
+  "editProductCost",
+  "viewProfitMetrics",
+  "archiveProducts",
+  "changeProductPrice",
+  "adjustStock",
+  "receiveStock",
+  "writeOffStock",
+  "countStock",
+  "transferStock",
+  "changeStoreAssortment",
+  "manageSalesOrders",
+  "manageSalesOrderLifecycle",
+  "cancelUnpaidSale",
+  "refundPaidSale",
+  "manageCashShifts",
+  "exportReports",
 ];
 
 const allowed = (access: RoleAccess) =>
@@ -90,6 +107,11 @@ describe("role access model", () => {
       "managePrinting",
       "viewHelp",
       "viewProfile",
+      "viewProductCost",
+      "manageSalesOrders",
+      "cancelUnpaidSale",
+      "refundPaidSale",
+      "manageCashShifts",
     ]);
     expect(hasPermission({ role: "CASHIER" }, "manageProducts")).toBe(false);
   });
@@ -101,6 +123,11 @@ describe("role access model", () => {
       "viewCash",
       "viewHelp",
       "viewProfile",
+      "viewProductCost",
+      "manageSalesOrders",
+      "cancelUnpaidSale",
+      "refundPaidSale",
+      "manageCashShifts",
     ]);
   });
 

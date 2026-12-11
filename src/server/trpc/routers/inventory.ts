@@ -20,6 +20,7 @@ import {
   managerReadProcedure,
   protectedProcedure,
   rateLimit,
+  requirePermission,
   router,
 } from "@/server/trpc/trpc";
 import { logProfileSection } from "@/server/profiling/perf";
@@ -1464,7 +1465,7 @@ export const inventoryRouter = router({
       };
     }),
 
-  editProductMovementDocument: managerProcedure
+  editProductMovementDocument: managerProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-product-movement-edit" }))
     .input(
       z.object({
@@ -1581,7 +1582,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  archiveProductMovementDocument: managerProcedure
+  archiveProductMovementDocument: managerProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-receiving-archive" }))
     .input(
       z.object({
@@ -1624,7 +1625,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  setOnHand: managerProcedure
+  setOnHand: managerProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 10_000, max: 30, prefix: "inventory-set-on-hand" }))
     .input(
       z.object({
@@ -1652,7 +1653,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  adjust: managerProcedure
+  adjust: managerProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 10_000, max: 30, prefix: "inventory-adjust" }))
     .input(
       z.object({
@@ -1692,7 +1693,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  bulkSetOnHand: adminProcedure
+  bulkSetOnHand: adminProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 600_000, max: 250, prefix: "inventory-bulk-on-hand" }))
     .input(
       z.object({
@@ -1746,7 +1747,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  resetStoreStock: adminProcedure
+  resetStoreStock: adminProcedure.use(requirePermission("adjustStock"))
     .use(rateLimit({ windowMs: 60_000, max: 10, prefix: "inventory-store-reset" }))
     .input(z.object({
       storeId: z.string().min(1),
@@ -1768,7 +1769,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  receive: managerProcedure
+  receive: managerProcedure.use(requirePermission("receiveStock"))
     .use(rateLimit({ windowMs: 10_000, max: 30, prefix: "inventory-receive" }))
     .input(
       z.object({
@@ -1817,7 +1818,7 @@ export const inventoryRouter = router({
       } catch (error) { throw toTRPCError(error); }
     }),
 
-  postReviewedStockReceiving: managerProcedure
+  postReviewedStockReceiving: managerProcedure.use(requirePermission("receiveStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-receiving-reviewed-post" }))
     .input(reviewedStockReceivingSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1840,7 +1841,7 @@ export const inventoryRouter = router({
       } catch (error) { throw toTRPCError(error); }
     }),
 
-  postStockReceiving: managerProcedure
+  postStockReceiving: managerProcedure.use(requirePermission("receiveStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-stock-receiving" }))
     .input(
       z.object({
@@ -1883,7 +1884,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  postStockWriteOff: managerProcedure
+  postStockWriteOff: managerProcedure.use(requirePermission("writeOffStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-stock-write-off" }))
     .input(
       z.object({
@@ -2029,7 +2030,7 @@ export const inventoryRouter = router({
       }
     }),
 
-  transfer: managerProcedure
+  transfer: managerProcedure.use(requirePermission("transferStock"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "inventory-transfer" }))
     .input(
       z.object({

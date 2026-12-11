@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { managerProcedure, protectedProcedure, rateLimit, router } from "@/server/trpc/trpc";
+import { managerProcedure, protectedProcedure, rateLimit, requirePermission, router } from "@/server/trpc/trpc";
 import { toTRPCError } from "@/server/trpc/errors";
 import { assertFeatureEnabled } from "@/server/services/planLimits";
 import { assertUserCanAccessStore } from "@/server/services/storeAccess";
@@ -22,7 +22,9 @@ const stockCountsProtectedProcedure = protectedProcedure.use(async ({ ctx, next 
   return next();
 });
 
-const stockCountsManagerProcedure = managerProcedure.use(async ({ ctx, next }) => {
+const stockCountsManagerProcedure = managerProcedure
+  .use(requirePermission("countStock"))
+  .use(async ({ ctx, next }) => {
   try {
     await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "stockCounts" });
   } catch (error) {

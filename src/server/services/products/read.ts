@@ -4,6 +4,7 @@ import { TRPCError } from "@trpc/server";
 import type { Logger } from "pino";
 
 import { equivalentRetailBarcode, normalizeScanValue } from "@/lib/scanning/normalize";
+import { hasPermission } from "@/lib/roleAccess";
 import { logProfileSection } from "@/server/profiling/perf";
 import { listProductCategoriesFromDb } from "@/server/services/productCategories";
 import { toCsv } from "@/server/services/csv";
@@ -2082,7 +2083,9 @@ export const exportProductTableBatch = async ({
   const exportStoreId = exportStore?.id;
   if (storeId && !exportStore)
     throw new TRPCError({ code: "FORBIDDEN", message: "storeAccessDenied" });
-  const canReadCost = !user || ["ADMIN", "MANAGER"].includes(user.role);
+  const canReadCost = !user || (user.permissions
+  ? hasPermission(user, "viewProductCost")
+  : ["ADMIN", "MANAGER"].includes(String(user.role)));
   if (input?.readiness === "missingCost" && !canReadCost)
     throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
   const base = buildProductSqlBase({

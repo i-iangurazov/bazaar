@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { buildCustomerListWhere } from "@/server/services/customers";
 import {
@@ -13,7 +14,8 @@ import { getLoyaltyActivity } from "@/server/services/reporting/onlineSales";
 import { getOperationsReport, operationViews } from "@/server/services/reporting/operations";
 
 import { businessDateOnlyEndUtc, businessDateOnlyToUtc } from "@/lib/timezone";
-import { managerProcedure, router, type Context } from "@/server/trpc/trpc";
+import { managerProcedure, requirePermission, router, type Context } from "@/server/trpc/trpc";
+import { hasPermission } from "@/lib/roleAccess";
 import { toTRPCError } from "@/server/trpc/errors";
 import { assertReadableFeature } from "@/server/billing/coreAccess";
 import {
@@ -110,6 +112,25 @@ const reportsProcedure = managerProcedure.use(async ({ ctx, next }) => {
 });
 
 type AuthedContext = Context & { user: NonNullable<Context["user"]> };
+
+const assertReportPermission = (
+  ctx: AuthedContext,
+  permission: "viewProductCost" | "viewProfitMetrics",
+) => {
+  if (!hasPermission(ctx.user, permission)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+  }
+};
+
+const assertNoCostView = (
+  ctx: AuthedContext,
+  input: { sort?: string; view?: string },
+  costViews: readonly string[] = [],
+) => {
+  if (input.view && costViews.includes(input.view)) assertReportPermission(ctx, "viewProductCost");
+  if (input.sort === "cost") assertReportPermission(ctx, "viewProductCost");
+  if (input.sort === "profit") assertReportPermission(ctx, "viewProfitMetrics");
+};
 type StoreScope = { storeId?: string; storeIds?: string[] };
 
 const resolveReportStoreScope = async (
@@ -128,6 +149,7 @@ const resolveReportStoreScope = async (
 
 export const reportsRouter = router({
   fillMissingSalesCosts: reportsProcedure
+    .use(requirePermission("viewProductCost"))
     .input(salesReportSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -183,6 +205,7 @@ export const reportsRouter = router({
     }),
   sales: reportsProcedure.input(salesReportSchema).query(async ({ ctx, input }) => {
     try {
+      assertNoCostView(ctx, input, ["costGaps"]);
       return await withReportRead(ctx.user, input, async (tx, access) => {
         await assertReportEntities(tx, access, input);
         return getSalesReport(tx, {
@@ -195,8 +218,12 @@ export const reportsRouter = router({
       throw toTRPCError(error);
     }
   }),
-  salesExport: reportsProcedure.input(salesReportSchema).query(async ({ ctx, input }) => {
+  salesExport: reportsProcedure
+    .use(requirePermission("exportReports"))
+    .input(salesReportSchema)
+    .query(async ({ ctx, input }) => {
     try {
+      assertNoCostView(ctx, input, ["costGaps"]);
       return await withReportRead(ctx.user, { ...input, export: true }, async (tx, access) => {
         await assertReportEntities(tx, access, input);
         return getSalesReport(
@@ -253,7 +280,10 @@ export const reportsRouter = router({
         throw toTRPCError(error);
       }
     }),
-  onlineSalesExport: reportsProcedure.input(onlineSalesSchema).query(async ({ ctx, input }) => {
+  onlineSalesExport: reportsProcedure
+    .use(requirePermission("exportReports"))
+    .input(onlineSalesSchema)
+    .query(async ({ ctx, input }) => {
     try {
       return await withReportRead(ctx.user, { ...input, export: true }, (tx, access) =>
         getOnlineSalesReport(
@@ -277,6 +307,7 @@ export const reportsRouter = router({
   }),
   operations: reportsProcedure.input(operationsSchema).query(async ({ ctx, input }) => {
     try {
+      assertNoCostView(ctx, input, ["receipts", "suppliers", "writeOffs", "movements"]);
       return await withReportRead(ctx.user, input, (tx, access) =>
         getOperationsReport(tx, {
           ...input,
@@ -288,8 +319,12 @@ export const reportsRouter = router({
       throw toTRPCError(error);
     }
   }),
-  operationsExport: reportsProcedure.input(operationsSchema).query(async ({ ctx, input }) => {
+  operationsExport: reportsProcedure
+    .use(requirePermission("exportReports"))
+    .input(operationsSchema)
+    .query(async ({ ctx, input }) => {
     try {
+      assertNoCostView(ctx, input, ["receipts", "suppliers", "writeOffs", "movements"]);
       return await withReportRead(ctx.user, { ...input, export: true }, (tx, access) =>
         getOperationsReport(
           tx,
@@ -331,7 +366,10 @@ export const reportsRouter = router({
       throw toTRPCError(error);
     }
   }),
-  shrinkage: reportsProcedure.input(rangeSchema).query(async ({ ctx, input }) => {
+  shrinkage: reportsProcedure
+    .use(requirePermission("viewProductCost"))
+    .input(rangeSchema)
+    .query(async ({ ctx, input }) => {
     try {
       const range = resolveRange(input);
       const storeScope = await resolveReportStoreScope(ctx, input.storeId);

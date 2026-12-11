@@ -4,6 +4,12 @@ export type RoleAccess = {
   role?: string | null;
   isPlatformOwner?: boolean | null;
   isOrgOwner?: boolean | null;
+  canTransferStock?: boolean | null;
+  /**
+   * Effective permissions loaded from the server for the current request.
+   * When absent (middleware, static previews, tests) the role defaults apply.
+   */
+  permissions?: readonly AppPermission[] | ReadonlySet<AppPermission>;
 };
 
 export type AppPermission =
@@ -30,7 +36,25 @@ export type AppPermission =
   | "viewPlatform"
   | "viewDiagnostics"
   | "viewHelp"
-  | "viewProfile";
+  | "viewProfile"
+  // Delegable business actions added for fine-grained access control.
+  | "viewProductCost"
+  | "editProductCost"
+  | "viewProfitMetrics"
+  | "archiveProducts"
+  | "changeProductPrice"
+  | "adjustStock"
+  | "receiveStock"
+  | "writeOffStock"
+  | "countStock"
+  | "transferStock"
+  | "changeStoreAssortment"
+  | "manageSalesOrders"
+  | "manageSalesOrderLifecycle"
+  | "cancelUnpaidSale"
+  | "refundPaidSale"
+  | "manageCashShifts"
+  | "exportReports";
 
 const appRoles: AppRole[] = ["ADMIN", "MANAGER", "STAFF", "CASHIER"];
 
@@ -61,6 +85,23 @@ const rolePermissions: Record<AppRole, AppPermission[]> = {
     "viewSupport",
     "viewHelp",
     "viewProfile",
+    "viewProductCost",
+    "editProductCost",
+    "viewProfitMetrics",
+    "archiveProducts",
+    "changeProductPrice",
+    "adjustStock",
+    "receiveStock",
+    "writeOffStock",
+    "countStock",
+    "transferStock",
+    "changeStoreAssortment",
+    "manageSalesOrders",
+    "manageSalesOrderLifecycle",
+    "cancelUnpaidSale",
+    "refundPaidSale",
+    "manageCashShifts",
+    "exportReports",
   ],
   MANAGER: [
     "viewDashboard",
@@ -80,8 +121,36 @@ const rolePermissions: Record<AppRole, AppPermission[]> = {
     "managePrinting",
     "viewHelp",
     "viewProfile",
+    "viewProductCost",
+    "editProductCost",
+    "viewProfitMetrics",
+    "archiveProducts",
+    "changeProductPrice",
+    "adjustStock",
+    "receiveStock",
+    "writeOffStock",
+    "countStock",
+    "transferStock",
+    "changeStoreAssortment",
+    "manageSalesOrders",
+    "manageSalesOrderLifecycle",
+    "cancelUnpaidSale",
+    "refundPaidSale",
+    "manageCashShifts",
+    "exportReports",
   ],
-  STAFF: ["usePos", "viewSales", "viewCash", "viewHelp", "viewProfile"],
+  STAFF: [
+    "usePos",
+    "viewSales",
+    "viewCash",
+    "viewHelp",
+    "viewProfile",
+    "viewProductCost",
+    "manageSalesOrders",
+    "cancelUnpaidSale",
+    "refundPaidSale",
+    "manageCashShifts",
+  ],
   CASHIER: [
     "usePos",
     "viewSales",
@@ -90,7 +159,85 @@ const rolePermissions: Record<AppRole, AppPermission[]> = {
     "managePrinting",
     "viewHelp",
     "viewProfile",
+    "viewProductCost",
+    "manageSalesOrders",
+    "cancelUnpaidSale",
+    "refundPaidSale",
+    "manageCashShifts",
   ],
+};
+
+/**
+ * Business permissions that an administrator may change for MANAGER, STAFF
+ * and CASHIER. System, billing, platform and identity permissions are not in
+ * this list and cannot be delegated from the settings UI.
+ */
+export const delegablePermissions = [
+  "viewProductCost",
+  "viewProfitMetrics",
+  "manageProducts",
+  "archiveProducts",
+  "adjustStock",
+  "receiveStock",
+  "writeOffStock",
+  "countStock",
+  "transferStock",
+  "changeStoreAssortment",
+  "manageSalesOrders",
+  "manageSalesOrderLifecycle",
+  "cancelUnpaidSale",
+  "refundPaidSale",
+  "manageCashShifts",
+  "exportReports",
+] as const satisfies readonly AppPermission[];
+
+export type DelegablePermission = (typeof delegablePermissions)[number];
+
+const delegablePermissionSet = new Set<AppPermission>(delegablePermissions);
+const knownPermissionSet = new Set<AppPermission>([
+  ...rolePermissions.ADMIN,
+  ...delegablePermissions,
+]);
+export const allAppPermissions = [...knownPermissionSet];
+
+const systemOnlyPermissions = new Set<AppPermission>([
+  "manageSettings",
+  "manageUsers",
+  "manageBilling",
+  "viewSystem",
+  "viewSupport",
+  "viewPlatform",
+  "viewDiagnostics",
+]);
+
+export const isDelegablePermission = (
+  permission?: AppPermission | null,
+): permission is DelegablePermission =>
+  Boolean(permission && delegablePermissionSet.has(permission));
+
+export const isKnownPermission = (value: unknown): value is AppPermission =>
+  typeof value === "string" && knownPermissionSet.has(value as AppPermission);
+
+export const isSystemOnlyPermission = (permission: AppPermission) =>
+  systemOnlyPermissions.has(permission);
+
+export const permissionDependsOn = (
+  permission: AppPermission,
+): readonly AppPermission[] => {
+  if (permission === "viewProfitMetrics") return ["viewProductCost"];
+  if (permission === "editProductCost") return ["viewProductCost"];
+  if (permission === "archiveProducts") return ["manageProducts"];
+  return [];
+};
+
+const defaultPermission = (access: RoleAccess, permission: AppPermission) => {
+  if (permission === "transferStock" && access.canTransferStock) return true;
+  return rolePermissions[normalizeAppRole(access.role)].includes(permission);
+};
+
+const hasExplicitPermission = (access: RoleAccess, permission: AppPermission) => {
+  if (!access.permissions) return undefined;
+  return Array.from(access.permissions).includes(permission);
 };
 
 export const hasPermission = (access: RoleAccess, permission?: AppPermission) => {
@@ -103,7 +250,15 @@ export const hasPermission = (access: RoleAccess, permission?: AppPermission) =>
   if (permission === "viewDiagnostics") {
     return Boolean(access.isOrgOwner);
   }
-  return rolePermissions[normalizeAppRole(access.role)].includes(permission);
+  // System permissions are never delegated through organization policy.
+  if (isSystemOnlyPermission(permission) && !hasExplicitPermission(access, permission)) {
+    return defaultPermission(access, permission);
+  }
+  const explicit = hasExplicitPermission(access, permission);
+  if (explicit !== undefined && !isSystemOnlyPermission(permission)) {
+    return explicit;
+  }
+  return defaultPermission(access, permission);
 };
 
 export const canCreateProductForRole = (access: RoleAccess) =>
@@ -155,9 +310,27 @@ const routeAccessRules: Array<{ prefix: string; permission: AppPermission }> = [
 const matchesPrefix = (pathname: string, prefix: string) =>
   pathname === prefix || pathname.startsWith(`${prefix}/`);
 
+export const routePermission = (pathname: string): AppPermission | undefined =>
+  routeAccessRules.find((entry) => matchesPrefix(pathname, entry.prefix))?.permission;
+
 export const canAccessAppRoute = (pathname: string, access: RoleAccess) => {
-  const rule = routeAccessRules.find((entry) => matchesPrefix(pathname, entry.prefix));
-  return rule ? hasPermission(access, rule.permission) : true;
+  const permission = routePermission(pathname);
+  return permission ? hasPermission(access, permission) : true;
+};
+
+/**
+ * Middleware cannot read the organization policy. Delegable route permissions
+ * are therefore enforced by the server layout, while immutable/system gates
+ * stay in the edge middleware.
+ */
+export const canEnforceRouteInMiddleware = (pathname: string) => {
+  const permission = routePermission(pathname);
+  return Boolean(permission && !isDelegablePermission(permission));
+};
+
+export const getSafeHomePath = (access: RoleAccess) => {
+  const candidates = ["/dashboard", "/pos", "/sales/orders", "/products", "/help"];
+  return candidates.find((path) => canAccessAppRoute(path, access)) ?? getRoleHomePath(access);
 };
 
 export const permissionForSearchResultType = (

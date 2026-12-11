@@ -28,6 +28,7 @@ import {
 } from "@/components/icons";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import { useLocale, useTranslations } from "next-intl";
 
 import {
@@ -541,6 +542,8 @@ const PosSellPage = () => {
   const searchParams = useSearchParams();
   const trpcUtils = trpc.useUtils();
   const { data: session } = useSession();
+  const effectivePermissions = useEffectivePermissions();
+  const canRefundPaidSale = effectivePermissions.can("refundPaidSale");
   const { toast } = useToast();
 
   const [saleId, setSaleId] = useState<string | null>(null);
@@ -4347,6 +4350,7 @@ const PosSellPage = () => {
                   paymentAutoFillRef.current = { saleId: null, totalKgs: null };
                   completedSaleEditHydratedRef.current = null;
                   completedSaleEditIdempotencyKeyRef.current = createIdempotencyKey();
+                  if (!canRefundPaidSale) return;
                   setJournalDetailSaleId(null);
                   setJournalReturnSaleId(null);
                   setJournalEditSaleId(saleItem.id);
@@ -4415,6 +4419,7 @@ const PosSellPage = () => {
               setJournalReturnNotes("");
             }}
             disabled={
+              !canRefundPaidSale ||
               saleItem.status !== CustomerOrderStatus.COMPLETED ||
               isHeldReceipt ||
               returnState === "full"
@@ -4927,6 +4932,7 @@ const PosSellPage = () => {
                 setJournalReturnNotes("");
               }}
               disabled={
+                !canRefundPaidSale ||
                 journalSelectedSale.status !== CustomerOrderStatus.COMPLETED ||
                 returnStateForSale({
                   totalKgs: journalSelectedSale.totalKgs,

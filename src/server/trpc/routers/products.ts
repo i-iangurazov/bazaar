@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 
-import { adminProcedure, adminOrOrgOwnerProcedure, managerProcedure, protectedProcedure, rateLimit, router } from "@/server/trpc/trpc";
+import { adminProcedure, adminOrOrgOwnerProcedure, managerProcedure, protectedProcedure, rateLimit, requirePermission, router } from "@/server/trpc/trpc";
 import { z } from "zod";
 import { reviewDuplicateProducts } from "@/server/services/products/duplicateReview";
 import { toTRPCError } from "@/server/trpc/errors";
@@ -86,6 +86,7 @@ import {
 } from "@/server/services/productDescriptionGenerationJobs";
 import { isProductDescriptionGenerationConfigured } from "@/server/services/productDescriptions";
 import { isAiDescriptionGenerationEnabled } from "@/lib/featureFlags";
+import { hasPermission } from "@/lib/roleAccess";
 import { withSubscriptionUsage } from "@/server/billing/subscriptionUsage";
 import { updateProductImages } from "@/server/services/products";
 import { productStorePreparationSchema, productStorePreparationApplySchema } from "@/lib/productStorePreparation";
@@ -134,7 +135,7 @@ export const productsRouter = router({
         throw toTRPCError(error);
       }
     }),
-  reconcileStorePreparation: managerProcedure
+  reconcileStorePreparation: protectedProcedure.use(requirePermission("changeStoreAssortment"))
     .input(productStorePreparationApplySchema)
     .mutation(async ({ ctx, input }) => {
       try { return await reconcileProductStorePreparation({ ...input, user: ctx.user }); }
@@ -147,14 +148,14 @@ export const productsRouter = router({
       try { return await reviewDuplicateProducts(ctx.prisma, { ...input, organizationId: ctx.user.organizationId }); }
       catch (error) { throw toTRPCError(error); }
     }),
-  previewStorePreparation: managerProcedure
+  previewStorePreparation: protectedProcedure.use(requirePermission("changeStoreAssortment"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "product-store-preview" }))
     .input(productStorePreparationSchema)
     .mutation(async ({ ctx, input }) => {
       try { return await previewProductStorePreparation({ user: ctx.user, change: input }); }
       catch (error) { throw toTRPCError(error); }
     }),
-  applyStorePreparation: managerProcedure
+  applyStorePreparation: protectedProcedure.use(requirePermission("changeStoreAssortment"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "product-store-apply" }))
     .input(productStorePreparationApplySchema)
     .mutation(async ({ ctx, input }) => {
@@ -304,9 +305,13 @@ export const productsRouter = router({
       }),
     ),
 
-  create: managerProcedure
+  create: protectedProcedure.use(requirePermission("manageProducts"))
     .input(createProductInputSchema)
     .mutation(async ({ ctx, input }) => {
+      if (!hasPermission(ctx.user, "viewProductCost") &&
+        (input.purchasePriceKgs !== undefined || input.avgCostKgs !== undefined)) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+      }
       const requestsInitialInventory =
         (input.initialOnHand ?? 0) > 0 ||
         (input.variants ?? []).some((variant) => (variant.initialOnHand ?? 0) > 0);
@@ -324,9 +329,13 @@ export const productsRouter = router({
       });
     }),
 
-  update: managerProcedure
+  update: protectedProcedure.use(requirePermission("manageProducts"))
     .input(updateProductInputSchema)
     .mutation(async ({ ctx, input }) => {
+      if (!hasPermission(ctx.user, "viewProductCost") &&
+        (input.purchasePriceKgs !== undefined || input.avgCostKgs !== undefined)) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+      }
       if (input.imagesOnly && input.barcodeTransfers?.length) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "invalidInput" });
       }
@@ -360,9 +369,12 @@ export const productsRouter = router({
       });
     }),
 
-  inlineUpdate: managerProcedure
+  inlineUpdate: protectedProcedure.use(requirePermission("manageProducts"))
     .input(inlineUpdateProductInputSchema)
     .mutation(async ({ ctx, input }) => {
+      if (!hasPermission(ctx.user, "viewProductCost") && input.patch.avgCostKgs !== undefined) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+      }
       await assertSingleProductAccess(ctx.prisma, ctx.user, input.productId, {
         writable: true, allowShared: true,
       });
@@ -376,9 +388,12 @@ export const productsRouter = router({
       });
     }),
 
-  duplicate: managerProcedure
+  duplicate: protectedProcedure.use(requirePermission("manageProducts"))
     .input(duplicateProductInputSchema)
     .mutation(async ({ ctx, input }) => {
+      if (input.copyCost && !hasPermission(ctx.user, "viewProductCost")) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+      }
       await assertSingleProductAccess(ctx.prisma, ctx.user, input.productId);
       if (input.storeId) {
         await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);
@@ -409,7 +424,7 @@ export const productsRouter = router({
       });
     }),
 
-  assignToStore: managerProcedure
+  assignToStore: protectedProcedure.use(requirePermission("changeStoreAssortment"))
     .input(assignProductsToStoreInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);
@@ -422,7 +437,7 @@ export const productsRouter = router({
       });
     }),
 
-  generateBarcode: managerProcedure
+  generateBarcode: protectedProcedure.use(requirePermission("manageProducts"))
     .input(generateProductBarcodeInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertSingleProductAccess(ctx.prisma, ctx.user, input.productId, {
@@ -436,7 +451,7 @@ export const productsRouter = router({
       });
     }),
 
-  generateDescription: managerProcedure
+  generateDescription: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 6, prefix: "products-description-generate" }))
     .input(generateProductDescriptionInputSchema)
     .mutation(({ ctx, input }) =>
@@ -447,7 +462,7 @@ export const productsRouter = router({
       })),
     ),
 
-  bulkGenerateBarcodes: managerProcedure
+  bulkGenerateBarcodes: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 3, prefix: "products-barcodes-bulk" }))
     .input(bulkGenerateProductBarcodesInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -472,7 +487,7 @@ export const productsRouter = router({
       });
     }),
 
-  bulkGenerateDescriptions: managerProcedure
+  bulkGenerateDescriptions: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 30, prefix: "products-descriptions-bulk" }))
     .input(bulkGenerateProductDescriptionsInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -486,7 +501,7 @@ export const productsRouter = router({
       });
     }),
 
-  startDescriptionGenerationJob: managerProcedure
+  startDescriptionGenerationJob: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 10, prefix: "products-descriptions-job-start" }))
     .input(startProductDescriptionGenerationJobInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -515,7 +530,7 @@ export const productsRouter = router({
       return job;
     }),
 
-  retryDescriptionGenerationJobFailed: managerProcedure
+  retryDescriptionGenerationJobFailed: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 10, prefix: "products-descriptions-job-retry" }))
     .input(productDescriptionGenerationJobInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -533,7 +548,7 @@ export const productsRouter = router({
       });
     }),
 
-  bulkUpdateCategory: managerProcedure
+  bulkUpdateCategory: protectedProcedure.use(requirePermission("manageProducts"))
     .input(bulkUpdateProductCategoryInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertProductAccess(ctx.prisma, ctx.user, input.productIds, { writable: true });
@@ -545,7 +560,7 @@ export const productsRouter = router({
       });
     }),
 
-  arrangeClothingCategories: managerProcedure
+  arrangeClothingCategories: protectedProcedure.use(requirePermission("manageProducts"))
     .use(rateLimit({ windowMs: 60_000, max: 30, prefix: "products-category-arrange" }))
     .input(arrangeClothingCategoriesInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -604,7 +619,7 @@ export const productsRouter = router({
     }),
   ),
 
-  setStoreVisibility: managerProcedure
+  setStoreVisibility: protectedProcedure.use(requirePermission("manageProducts"))
     .input(productStoreVisibilityInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -614,7 +629,7 @@ export const productsRouter = router({
       }
     }),
 
-  archive: managerProcedure
+  archive: protectedProcedure.use(requirePermission("archiveProducts"))
     .input(archiveProductInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertSingleProductAccess(ctx.prisma, ctx.user, input.productId, {
@@ -629,7 +644,7 @@ export const productsRouter = router({
       });
     }),
 
-  restore: managerProcedure
+  restore: protectedProcedure.use(requirePermission("archiveProducts"))
     .input(archiveProductInputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertSingleProductAccess(ctx.prisma, ctx.user, input.productId, {

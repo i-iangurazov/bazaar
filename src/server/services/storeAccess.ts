@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient, Role } from "@prisma/client";
 
+import type { AppPermission } from "@/lib/roleAccess";
 import { AppError } from "@/server/services/errors";
 
 export type StoreAccessUser = {
@@ -8,6 +9,8 @@ export type StoreAccessUser = {
   role: Role | string;
   isOrgOwner?: boolean | null;
   isPlatformOwner?: boolean | null;
+  canTransferStock?: boolean | null;
+  permissions?: readonly AppPermission[] | ReadonlySet<AppPermission>;
 };
 
 type StoreAccessClient = Pick<PrismaClient | Prisma.TransactionClient, "store" | "userStoreAccess">;

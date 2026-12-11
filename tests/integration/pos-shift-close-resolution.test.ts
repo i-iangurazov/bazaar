@@ -261,7 +261,7 @@ describeDb("POS shift close resolution", () => {
     });
     const outsider = createTestCaller({ ...f.adminUser, organizationId: foreign.id });
     await expect(outsider.pos.sales.cancelDraft({ saleId: sale.id })).rejects.toThrow(
-      "posSaleNotFound",
+      "forbidden",
     );
     await expect(
       outsider.pos.shifts.close({
@@ -269,7 +269,7 @@ describeDb("POS shift close resolution", () => {
         closingCashCountedKgs: 0,
         idempotencyKey: randomUUID(),
       }),
-    ).rejects.toThrow("posShiftNotFound");
+    ).rejects.toThrow("forbidden");
   });
 
   it.each(["cashier", "manager", "admin"] as const)(

@@ -13,7 +13,7 @@ import {
 } from "@/server/services/warehousePriceLinkConfig";
 import { z } from "zod";
 
-import { adminOrOrgOwnerProcedure, managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
+import { adminOrOrgOwnerProcedure, managerProcedure, rateLimit, requirePermission, router } from "@/server/trpc/trpc";
 import { toTRPCError } from "@/server/trpc/errors";
 import { bulkUpdateStorePrices, upsertStorePrice } from "@/server/services/storePrices";
 import { assertFeatureEnabled } from "@/server/services/planLimits";
@@ -30,14 +30,16 @@ import {
 import { assertUserCanAccessStore } from "@/server/services/storeAccess";
 import { assertUserCanAccessProduct } from "@/server/services/productAccess";
 
-const storePricesProcedure = managerProcedure.use(async ({ ctx, next }) => {
-  try {
-    await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "storePrices" });
-  } catch (error) {
-    throw toTRPCError(error);
-  }
-  return next();
-});
+const storePricesProcedure = managerProcedure
+  .use(requirePermission("manageProducts"))
+  .use(async ({ ctx, next }) => {
+    try {
+      await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "storePrices" });
+    } catch (error) {
+      throw toTRPCError(error);
+    }
+    return next();
+  });
 
 export const storePricesRouter = router({
   warehousePriceLinks: storePricesProcedure

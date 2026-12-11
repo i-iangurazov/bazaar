@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 
 import { PageHeader } from "@/components/page-header";
 import {
@@ -97,7 +98,8 @@ const NewProductPage = () => {
       ? t("newBundleSubtitle")
       : t("newSubtitle");
   const { data: session, status } = useSession();
-  const canManageProducts = session?.user?.role === "ADMIN" || session?.user?.role === "MANAGER";
+  const effectivePermissions = useEffectivePermissions();
+  const canManageProducts = effectivePermissions.can("manageProducts");
   const canEditInitialStock = session?.user?.role === "ADMIN";
   const { toast } = useToast();
   const trpcUtils = trpc.useUtils();

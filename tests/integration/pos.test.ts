@@ -404,7 +404,7 @@ describeDb("pos", () => {
   });
 
   it("exports every filtered receipt across server pages beyond 100 rows", async () => {
-    const { org, store, cashierUser } = await seedBase({ plan: "BUSINESS" });
+    const { org, store, cashierUser, managerUser } = await seedBase({ plan: "BUSINESS" });
     const register = await prisma.posRegister.create({
       data: {
         organizationId: org.id,
@@ -428,8 +428,8 @@ describeDb("pos", () => {
       })),
     });
     const caller = createTestCaller({
-      id: cashierUser.id,
-      email: cashierUser.email,
+      id: managerUser.id,
+      email: managerUser.email,
       role: "MANAGER",
       organizationId: org.id,
       isOrgOwner: false,

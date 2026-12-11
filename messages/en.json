@@ -6170,6 +6170,8 @@
     "enableTransfer": "Allow POS stock transfers",
     "disableTransfer": "Disallow POS stock transfers",
     "title": "Users",
+    "rolesAndPermissions": "Roles and permissions",
+    "accessRights": "Access rights",
     "subtitle": "Organization access.",
     "addUser": "Add user",
     "addUserSubtitle": "Create an account and assign a role.",
@@ -6288,6 +6290,124 @@
       "User": "User",
       "Seed": "Seed"
     }
+  },
+  "permissions": {
+    "title": "Roles and permissions",
+    "subtitle": "Configure business permissions for roles and individual employee exceptions.",
+    "adminNoteTitle": "Administrators and the organization owner keep full access",
+    "adminNote": "Admin, organization-owner, billing, user, system and platform permissions are not delegated. Changes apply from the next server request in an open session.",
+    "roleTabs": "Configurable roles",
+    "roles": {
+      "ADMIN": "Administrator",
+      "MANAGER": "Manager",
+      "STAFF": "Staff",
+      "CASHIER": "Cashier"
+    },
+    "searchPlaceholder": "Search permission",
+    "unsavedChanges": "Unsaved changes: {count}",
+    "allSaved": "All changes saved",
+    "noResults": "No permissions found",
+    "groups": {
+      "products": "Products and cost",
+      "inventory": "Inventory",
+      "sales": "Sales and cash",
+      "reports": "Reports and exports"
+    },
+    "items": {
+      "viewProductCost": {
+        "label": "View cost",
+        "description": "See cost, purchase price, inventory value and related amounts."
+      },
+      "viewProfitMetrics": {
+        "label": "Profit and margin",
+        "description": "See profit, margin and derived metrics. Requires cost read."
+      },
+      "manageProducts": {
+        "label": "Edit products",
+        "description": "Create and edit cards, variants, reference data, prices and imports."
+      },
+      "archiveProducts": {
+        "label": "Archive products",
+        "description": "Archive and restore products. Requires product editing."
+      },
+      "adjustStock": {
+        "label": "Manual stock adjustment",
+        "description": "Change on-hand quantities, bulk adjustments and stock documents."
+      },
+      "receiveStock": {
+        "label": "Receiving",
+        "description": "Post receiving and put stock on hand."
+      },
+      "writeOffStock": {
+        "label": "Write-offs",
+        "description": "Create and post write-offs."
+      },
+      "countStock": {
+        "label": "Stock counts",
+        "description": "Run and cancel stock counts."
+      },
+      "transferStock": {
+        "label": "Transfers",
+        "description": "Transfer products between stores within granted access."
+      },
+      "changeStoreAssortment": {
+        "label": "Store assortment",
+        "description": "Assign products to stores and configure visibility."
+      },
+      "manageSalesOrders": {
+        "label": "Customer orders",
+        "description": "Create and edit customer order drafts and orders."
+      },
+      "manageSalesOrderLifecycle": {
+        "label": "Post and cancel orders",
+        "description": "Post, complete, cancel and archive orders."
+      },
+      "cancelUnpaidSale": {
+        "label": "Cancel unpaid receipt",
+        "description": "Cancel a draft or unpaid sale."
+      },
+      "refundPaidSale": {
+        "label": "Refund paid receipt",
+        "description": "Returns, corrections and edits of paid sales."
+      },
+      "manageCashShifts": {
+        "label": "Cash and shifts",
+        "description": "Open and close shifts, add and remove cash."
+      },
+      "exportReports": {
+        "label": "Export reports",
+        "description": "Create and download exports."
+      }
+    },
+    "dependsOnCost": "Depends on cost read",
+    "custom": "Changed",
+    "default": "Default",
+    "resetRole": "Reset role",
+    "save": "Save",
+    "saved": "Role permissions saved. Employees affected: {count}.",
+    "resetSaved": "Settings reset to defaults.",
+    "confirmRole": "Change permissions for the {role} role? This affects {count} employees.",
+    "confirmResetRole": "Reset all custom permissions for the {role} role?",
+    "userTitle": "Access rights",
+    "userSubtitle": "Individual allow and deny rules",
+    "userImmutable": "Administrator and organization owner permissions cannot be changed.",
+    "userHint": "Inherit uses the role settings. An individual allow or deny takes priority.",
+    "role": "Role",
+    "effective": "Effective",
+    "allow": "Allowed",
+    "deny": "Denied",
+    "inherit": "Inherit",
+    "source": {
+      "DEFAULT": "default",
+      "ROLE": "role",
+      "USER": "exception",
+      "DEPENDENCY": "dependency",
+      "SYSTEM": "system"
+    },
+    "resetUser": "Reset exceptions",
+    "confirmUser": "Save employee permission changes: {count}?",
+    "confirmResetUser": "Reset all individual permissions for this employee?",
+    "savedUser": "Individual permissions saved."
   },
   "errors": {
     "insufficientTransferStock": "The store does not have enough stock for this transfer. Check the available quantity.",
@@ -6497,6 +6617,9 @@
     "storeRequired": "Store is required.",
     "supplierRequired": "Supplier is required.",
     "productNotFound": "Product not found.",
+    "permissionPolicyStale": "Permission settings changed. Refresh and try again.",
+    "ownerPermissionsImmutable": "Administrator or organization owner permissions cannot be changed.",
+    "costAccessRequired": "Cost access is required for this export.",
     "productDeleteBlockedByHistory": "This product is already used by sales, purchases, stock movements, stock counts, bundles, or active stock. Archive it instead of deleting it permanently.",
     "productOrgMismatch": "Product org mismatch",
     "supplierNotFound": "Supplier not found",

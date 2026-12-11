@@ -9,6 +9,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import { useRouter, useSearchParams } from "next/navigation";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
@@ -329,7 +330,9 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const serverSearch = serverList?.serverSearch;
   const role = sessionUser?.role;
   const isAdmin = role === "ADMIN";
-  const canManageProducts = role === "ADMIN" || role === "MANAGER";
+  const effectivePermissions = useEffectivePermissions();
+  const canManageProducts = effectivePermissions.can("manageProducts");
+  const canViewCost = effectivePermissions.can("viewProductCost");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const canSelectProducts = canManageProducts;
   const canManagePrices = canManageProducts;
@@ -822,6 +825,7 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
   const productColumnOptions = useMemo(
     () =>
       baseProductColumnOptions.filter((column) => {
+        if (column.key === "avgCost") return canViewCost;
         if (column.key === "wholesalePrice") return wholesalePricesEnabled;
         if (column.key === "sku") {
           return enableSku;
@@ -831,18 +835,18 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
         }
         return true;
       }),
-    [baseProductColumnOptions, enableBarcode, enableSku, wholesalePricesEnabled],
+    [baseProductColumnOptions, canViewCost, enableBarcode, enableSku, wholesalePricesEnabled],
   );
   const productExportColumns = useMemo(
     () =>
       productExportColumnKeys
-        .filter((key) => canManageProducts || !["avgCostKgs", "purchasePriceKgs"].includes(key))
+        .filter((key) => canViewCost || !["avgCostKgs", "purchasePriceKgs"].includes(key))
         .filter((key) => key !== "wholesalePriceKgs" || Boolean(storeId && wholesalePricesEnabled))
         .map((key) => ({
           key,
           label: t(`exportColumns.${key}`),
         })),
-    [t, canManageProducts, storeId, wholesalePricesEnabled],
+    [t, canViewCost, storeId, wholesalePricesEnabled],
   );
   const selectedExportColumnSet = useMemo(
     () => new Set(selectedExportColumns),
@@ -4684,25 +4688,27 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
                                   className="text-sm font-semibold text-foreground"
                                 />
                               </div>
-                              <div className="rounded-lg bg-muted/35 p-2">
-                                <p className="font-medium">{t("avgCost")}</p>
-                                <InlineEditableCell
-                                  rowId={product.id}
-                                  row={product}
-                                  value={product.avgCostKgs}
-                                  definition={inlineEditRegistry.products.avgCost}
-                                  context={inlineProductsContext}
-                                  role={role}
-                                  locale={locale}
-                                  columnLabel={t("avgCost")}
-                                  editHint={editableCostHint}
-                                  tTable={t}
-                                  tCommon={tCommon}
-                                  enabled={inlineEditingEnabled && !product.hiddenInStore}
-                                  executeMutation={executeInlineProductMutation}
-                                  className="text-sm font-semibold text-foreground"
-                                />
-                              </div>
+                              {canViewCost ? (
+                                <div className="rounded-lg bg-muted/35 p-2">
+                                  <p className="font-medium">{t("avgCost")}</p>
+                                  <InlineEditableCell
+                                    rowId={product.id}
+                                    row={product}
+                                    value={product.avgCostKgs}
+                                    definition={inlineEditRegistry.products.avgCost}
+                                    context={inlineProductsContext}
+                                    role={role}
+                                    locale={locale}
+                                    columnLabel={t("avgCost")}
+                                    editHint={editableCostHint}
+                                    tTable={t}
+                                    tCommon={tCommon}
+                                    enabled={inlineEditingEnabled && !product.hiddenInStore}
+                                    executeMutation={executeInlineProductMutation}
+                                    className="text-sm font-semibold text-foreground"
+                                  />
+                                </div>
+                              ) : null}
                               {enableBarcode ? (
                                 <div className="rounded-lg bg-muted/35 p-2">
                                   <p className="font-medium">{t("barcodes")}</p>
@@ -4836,25 +4842,27 @@ const ProductsPage = ({ initialProducts }: { initialProducts?: InitialProducts }
                       </summary>
                       <div className="space-y-1 border-t border-border/70 pt-2 text-xs text-muted-foreground">
                         {renderWholesalePrice(product)}
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <span>{t("avgCost")}</span>
-                          <InlineEditableCell
-                            rowId={product.id}
-                            row={product}
-                            value={product.avgCostKgs}
-                            definition={inlineEditRegistry.products.avgCost}
-                            context={inlineProductsContext}
-                            role={role}
-                            locale={locale}
-                            columnLabel={t("avgCost")}
-                            editHint={editableCostHint}
-                            tTable={t}
-                            tCommon={tCommon}
-                            enabled={canInlineEdit}
-                            executeMutation={executeInlineProductMutation}
-                            className="justify-end text-sm font-semibold text-foreground"
-                          />
-                        </div>
+                        {canViewCost ? (
+                          <div className="flex min-w-0 items-center justify-between gap-2">
+                            <span>{t("avgCost")}</span>
+                            <InlineEditableCell
+                              rowId={product.id}
+                              row={product}
+                              value={product.avgCostKgs}
+                              definition={inlineEditRegistry.products.avgCost}
+                              context={inlineProductsContext}
+                              role={role}
+                              locale={locale}
+                              columnLabel={t("avgCost")}
+                              editHint={editableCostHint}
+                              tTable={t}
+                              tCommon={tCommon}
+                              enabled={canInlineEdit}
+                              executeMutation={executeInlineProductMutation}
+                              className="justify-end text-sm font-semibold text-foreground"
+                            />
+                          </div>
+                        ) : null}
                         {enableBarcode ? (
                           <div className="flex min-w-0 items-center justify-between gap-2">
                             <span>{t("barcodes")}</span>

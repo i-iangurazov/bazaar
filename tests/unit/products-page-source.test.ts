@@ -110,7 +110,7 @@ describe("index page source layout", () => {
     const detailSource = await readSource("src/app/(app)/products/[id]/page.tsx");
 
     expect(listSource).toContain(
-      'const canManageProducts = role === "ADMIN" || role === "MANAGER";',
+      'const canManageProducts = effectivePermissions.can("manageProducts");',
     );
     expect(listSource).toContain("const canSelectProducts = canManageProducts;");
     expect(listSource).toContain("if (!canManageProducts || arrangeCategoriesRunning)");
@@ -118,11 +118,11 @@ describe("index page source layout", () => {
       "if (!enableBarcode || !selectedList.length || !canManageProducts)",
     );
     expect(createSource).toContain(
-      'const canManageProducts = session?.user?.role === "ADMIN" || session?.user?.role === "MANAGER";',
+      'const canManageProducts = effectivePermissions.can("manageProducts");',
     );
     expect(createSource).toContain('status === "authenticated" && canManageProducts');
     expect(detailSource).toContain(
-      'const canManageProducts = role === "ADMIN" || role === "MANAGER";',
+      'const canManageProducts = effectivePermissions.can("manageProducts");',
     );
     expect(detailSource).toContain("const productActions = canManageProducts ? (");
     expect(detailSource).toMatch(/saveBar=\{\s*canManageProducts \? \(\s*<ProductEditorSaveBar/);

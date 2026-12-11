@@ -40,7 +40,8 @@ import {
 } from "@/lib/currency";
 import { getPurchaseOrderStatusLabel } from "@/lib/i18n/status";
 import { activityTranslationValues } from "@/lib/i18n/activityValues";
-import { hasPermission, type RoleAccess } from "@/lib/roleAccess";
+import { hasPermission } from "@/lib/roleAccess";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import { addBusinessDays, businessDateKey, businessDateOnlyToUtc } from "@/lib/timezone";
 import { trpc } from "@/lib/trpc";
 import { useDashboardSaleStart } from "@/lib/useDashboardSaleStart";
@@ -90,14 +91,9 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
     entryStoreId === requestedStoreId ? entry : undefined,
     seedDashboard,
   );
-  const access: RoleAccess = useMemo(
-    () => ({
-      role: user?.role,
-      isOrgOwner: Boolean(user?.isOrgOwner),
-      isPlatformOwner: Boolean(user?.isPlatformOwner),
-    }),
-    [user],
-  );
+  const effectivePermissions = useEffectivePermissions();
+  const access = effectivePermissions.access;
+  const canViewProfit = effectivePermissions.can("viewProfitMetrics");
   const dashboardQuery = trpc.dashboard.bootstrap.useQuery(dashboardInput, {
     enabled: initialDashboard === undefined,
   });
@@ -303,7 +299,7 @@ export default function DashboardWorkspace({ entry, entryStoreId }: {
             }),
       trend: undefined,
     },
-  ];
+  ].filter((kpi) => kpi.key !== "profit" || canViewProfit);
   const canStartSale = hasPermission(access, "usePos");
   const actions = [
     {

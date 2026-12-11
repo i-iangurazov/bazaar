@@ -6,7 +6,7 @@ import { CustomerOrderEmailType, CustomerOrderStatus } from "@prisma/client";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
-import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import Image from "next/image";
 
 import { OrderPayment } from "@/components/pos/order-payment";
@@ -182,7 +182,6 @@ const SalesOrderDetailPage = () => {
   const tErrors = useTranslations("errors");
   const tLoyalty = useTranslations("loyalty");
   const locale = useLocale();
-  const { data: session } = useSession();
   const { toast } = useToast();
   const { confirm, confirmDialog } = useConfirmDialog();
   const utils = trpc.useUtils();
@@ -193,7 +192,10 @@ const SalesOrderDetailPage = () => {
         ? t("source.catalog")
         : t("source.manual");
 
-  const canFinalize = session?.user?.role === "ADMIN" || session?.user?.role === "MANAGER";
+  const effectivePermissions = useEffectivePermissions();
+  const canFinalize = effectivePermissions.can("manageSalesOrderLifecycle");
+  const canEditOrders = effectivePermissions.can("manageSalesOrders");
+  const canRefundPaidSale = effectivePermissions.can("refundPaidSale");
 
   const orderQuery = trpc.salesOrders.getById.useQuery(
     { customerOrderId },
@@ -202,6 +204,7 @@ const SalesOrderDetailPage = () => {
   const order = orderQuery.data;
   const isEditable =
     !!order &&
+    canEditOrders &&
     !order.isPosSale &&
     (order.status === CustomerOrderStatus.DRAFT || order.status === CustomerOrderStatus.CONFIRMED);
   const orderStore = order?.store ?? null;
@@ -1229,7 +1232,7 @@ const SalesOrderDetailPage = () => {
           </Link>
         </Button>
       ) : null}
-      {order && order.status === CustomerOrderStatus.COMPLETED && canFinalize &&
+      {order && order.status === CustomerOrderStatus.COMPLETED && canFinalize && canRefundPaidSale &&
       !paymentInfoQuery.isLoading && !canAppendLine ? (
         <Button variant="secondary" asChild>
           <Link

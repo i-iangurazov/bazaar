@@ -116,7 +116,7 @@ describeDb("stores", () => {
     { status: "inactive", data: { isActive: false } },
     { status: "deleted", data: { deletedAt: new Date("2026-01-01T00:00:00Z") } },
     { status: "demoted", data: { role: "STAFF" as const } },
-  ])("rejects creation with an $status manager", async ({ data }) => {
+  ])("rejects creation with an $status manager", async ({ status, data }) => {
     const { org, managerUser } = await seedBase({ plan: "BUSINESS" });
     const manager = createTestCaller({
       id: managerUser.id,
@@ -131,7 +131,7 @@ describeDb("stores", () => {
       code: "DENIED",
       allowNegativeStock: false,
       trackExpiryLots: false,
-    })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    })).rejects.toMatchObject({ code: status === "demoted" ? "FORBIDDEN" : "UNAUTHORIZED" });
     expect(await prisma.store.count({ where: { organizationId: org.id } })).toBe(1);
   });
 

@@ -58,12 +58,6 @@ describe("middleware route protection", () => {
       expectedFrom: "/products",
     },
     {
-      role: "CASHIER",
-      path: "/products/new",
-      expectedPath: "/pos",
-      expectedFrom: "/products/new",
-    },
-    {
       role: "MANAGER",
       path: "/settings/users?create=1",
       expectedPath: "/dashboard",
@@ -109,6 +103,7 @@ describe("middleware route protection", () => {
   it.each([
     { role: "CASHIER", path: "/pos" },
     { role: "CASHIER", path: "/products" },
+    { role: "CASHIER", path: "/products/new" },
     { role: "MANAGER", path: "/products" },
     { role: "ADMIN", path: "/dashboard" },
     { role: "ADMIN", path: "/platform", isPlatformOwner: true },

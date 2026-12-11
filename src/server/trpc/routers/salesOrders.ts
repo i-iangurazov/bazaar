@@ -7,7 +7,7 @@ import {
 import { CustomerOrderEmailType, CustomerOrderStatus, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 
-import { cashierProcedure, managerProcedure, protectedProcedure, rateLimit, router } from "@/server/trpc/trpc";
+import { cashierProcedure, managerProcedure, protectedProcedure, rateLimit, requirePermission, router } from "@/server/trpc/trpc";
 import { toTRPCError } from "@/server/trpc/errors";
 import { AppError } from "@/server/services/errors";
 import { salesOrderLifecycleViews } from "@/lib/salesOrderLifecycle";
@@ -244,7 +244,7 @@ export const salesOrdersRouter = router({
         throw toTRPCError(error);
       }
     }),
-  setArchived: salesOrdersManagerProcedure
+  setArchived: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(z.object({ customerOrderId: z.string().min(1), archived: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -314,7 +314,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  correct: salesOrdersManagerProcedure
+  correct: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle")).use(requirePermission("refundPaidSale"))
     .use(rateLimit({ windowMs: 10_000, max: 10, prefix: "sales-orders-correct" }))
     .input(
       z.object({
@@ -362,7 +362,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  resolveCorrectionRefund: salesOrdersManagerProcedure
+  resolveCorrectionRefund: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle")).use(requirePermission("refundPaidSale"))
     .use(rateLimit({ windowMs: 10_000, max: 10, prefix: "sales-orders-correction-refund" }))
     .input(
       z.object({
@@ -484,7 +484,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  createSale: salesOrdersManagerProcedure
+  createSale: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(createOrderInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -500,7 +500,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  postSale: salesOrdersManagerProcedure
+  postSale: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(z.object({ customerOrderId: z.string().min(1), idempotencyKey: z.string().min(8) }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -512,7 +512,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  removeDeclinedLine: salesOrdersManagerProcedure
+  removeDeclinedLine: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(z.object({
       customerOrderId: z.string().min(1),
       lineId: z.string().min(1),
@@ -531,7 +531,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  appendUnpaidLine: salesOrdersManagerProcedure
+  appendUnpaidLine: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(z.object({
       customerOrderId: z.string().min(1),
       productId: z.string().min(1),
@@ -552,7 +552,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  createDraft: salesOrdersProtectedProcedure
+  createDraft: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(createOrderInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -578,7 +578,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  update: salesOrdersProtectedProcedure
+  update: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(updateOrderInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -621,7 +621,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  setCustomer: salesOrdersProtectedProcedure    .input(
+  setCustomer: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))    .input(
       z.object({
         customerOrderId: z.string(),
         customerId: z.string().min(1).optional().nullable(),
@@ -652,7 +652,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  updateTracking: salesOrdersManagerProcedure
+  updateTracking: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(
       z.object({
         customerOrderId: z.string(),
@@ -680,7 +680,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  sendEmail: salesOrdersManagerProcedure
+  sendEmail: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(
       z.object({
         customerOrderId: z.string(),
@@ -701,7 +701,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  addLine: salesOrdersProtectedProcedure
+  addLine: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(
       z.object({
         customerOrderId: z.string(),
@@ -729,7 +729,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  updateLine: salesOrdersProtectedProcedure
+  updateLine: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(
       z
         .object({
@@ -757,7 +757,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  removeLine: salesOrdersProtectedProcedure
+  removeLine: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(z.object({ lineId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -773,7 +773,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  confirm: salesOrdersProtectedProcedure
+  confirm: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(z.object({ customerOrderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -789,7 +789,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  markReady: salesOrdersProtectedProcedure
+  markReady: salesOrdersProtectedProcedure.use(requirePermission("manageSalesOrders"))
     .input(z.object({ customerOrderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       try {
@@ -805,7 +805,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  complete: salesOrdersManagerProcedure
+  complete: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .use(rateLimit({ windowMs: 10_000, max: 20, prefix: "sales-orders-complete" }))
     .input(
       z.object({
@@ -828,7 +828,7 @@ export const salesOrdersRouter = router({
       }
     }),
 
-  cancel: salesOrdersManagerProcedure
+  cancel: salesOrdersManagerProcedure.use(requirePermission("manageSalesOrderLifecycle"))
     .input(z.object({ customerOrderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       try {

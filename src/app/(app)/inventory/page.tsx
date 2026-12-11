@@ -16,6 +16,7 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { useEffectivePermissions } from "@/lib/useEffectivePermissions";
 import { useLocale, useTranslations } from "next-intl";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
@@ -342,7 +343,7 @@ const ProductSearchSelect = forwardRef<HTMLDivElement, ProductSearchSelectProps>
                     </span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {stockLabel}: {option.onHand}
-                      {option.unitCostKgs !== null
+                      {option.unitCostKgs != null
                         ? ` • ${costLabel}: ${formatMoney(option.unitCostKgs)}`
                         : ""}
                       {option.priceKgs !== null
@@ -382,14 +383,21 @@ const InventoryPage = () => {
   const role = session?.user?.role;
   const canManage = role === "ADMIN" || role === "MANAGER";
   const isAdmin = role === "ADMIN";
-  const canManageStock = canManage;
+  const effectivePermissions = useEffectivePermissions();
+  const canAdjust = effectivePermissions.can("adjustStock");
+  const canReceive = effectivePermissions.can("receiveStock");
+  const canWriteOff = effectivePermissions.can("writeOffStock");
+  const canCount = effectivePermissions.can("countStock");
+  const canManageStock = canAdjust || canReceive || canWriteOff || canCount ||
+    effectivePermissions.can("transferStock");
   const billing = trpc.billing.features.useQuery(undefined, {
     enabled: Boolean(session),
     staleTime: 60_000,
   });
   const canPlan = Boolean(billing.data?.featureFlags.replenishment);
   const canExpiryLots = Boolean(billing.data?.featureFlags.expiryLots);
-  const canTransfer = Boolean(billing.data?.access.hasAccess && billing.data.featureFlags.assortments);
+  const canTransfer = Boolean(billing.data?.access.hasAccess && billing.data.featureFlags.assortments) &&
+    effectivePermissions.can("transferStock");
   const router = useRouter();
   const pathname = usePathname() ?? "/inventory";
   const searchParams = useSearchParams();
@@ -2306,7 +2314,7 @@ const InventoryPage = () => {
           <div className="contents">
             {canManage || canManageStock ? (
               <>
-                {canManageStock ? (
+                {canReceive ? (
                   <Button asChild className="w-full sm:w-auto" data-tour="inventory-receive">
                     <Link href="/inventory/receiving" prefetch={false}>
                       <ReceiveIcon className="h-4 w-4" aria-hidden />
@@ -2322,24 +2330,28 @@ const InventoryPage = () => {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[240px]">
-                    <DropdownMenuItem asChild>
-                      <Link href="/inventory/counts" prefetch={false}>
-                        <ViewIcon className="h-4 w-4" aria-hidden />
-                        {t("stockCounts")}
-                      </Link>
-                    </DropdownMenuItem>
+                    {canCount ? (
+                      <DropdownMenuItem asChild>
+                        <Link href="/inventory/counts" prefetch={false}>
+                          <ViewIcon className="h-4 w-4" aria-hidden />
+                          {t("stockCounts")}
+                        </Link>
+                      </DropdownMenuItem>
+                    ) : null}
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      disabled={!storeId || !canManageStock}
-                      onSelect={() => openActionDialog("adjust")}
-                      data-tour="inventory-adjust"
-                    >
-                      <AdjustIcon className="h-4 w-4" aria-hidden />
-                      {t("stockAdjustment")}
-                    </DropdownMenuItem>
+                    {canAdjust ? (
+                      <DropdownMenuItem
+                        disabled={!storeId}
+                        onSelect={() => openActionDialog("adjust")}
+                        data-tour="inventory-adjust"
+                      >
+                        <AdjustIcon className="h-4 w-4" aria-hidden />
+                        {t("stockAdjustment")}
+                      </DropdownMenuItem>
+                    ) : null}
                     {canTransfer ? (
                       <DropdownMenuItem
-                        disabled={!storeId || !canManageStock}
+                        disabled={!storeId}
                         onSelect={() => router.push(buildTransferHref())}
                         data-tour="inventory-transfer"
                       >
@@ -2347,14 +2359,16 @@ const InventoryPage = () => {
                         {t("transferStock")}
                       </DropdownMenuItem>
                     ) : null}
-                    <DropdownMenuItem
-                      disabled={!storeId || !canManageStock}
-                      onSelect={() => router.push(buildWriteOffHref())}
-                      data-tour="inventory-write-off"
-                    >
-                      <ArchiveIcon className="h-4 w-4" aria-hidden />
-                      {t("stockWriteOff")}
-                    </DropdownMenuItem>
+                    {canWriteOff ? (
+                      <DropdownMenuItem
+                        disabled={!storeId}
+                        onSelect={() => router.push(buildWriteOffHref())}
+                        data-tour="inventory-write-off"
+                      >
+                        <ArchiveIcon className="h-4 w-4" aria-hidden />
+                        {t("stockWriteOff")}
+                      </DropdownMenuItem>
+                    ) : null}
                     <DropdownMenuItem
                       disabled={!storeId || !canManage}
                       onSelect={() => openActionDialog("minStock")}

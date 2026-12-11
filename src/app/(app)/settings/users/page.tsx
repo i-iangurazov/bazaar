@@ -9,6 +9,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 
 import { PageHeader } from "@/components/page-header";
+import { PermissionPolicyDialog, UserPermissionDialog } from "@/components/permission-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -58,6 +59,7 @@ import {
   EditIcon,
   EmptyIcon,
   MoreIcon,
+  KeyIcon,
   RestoreIcon,
   StatusDangerIcon,
   StatusSuccessIcon,
@@ -107,6 +109,8 @@ const UsersPage = () => {
   const [editingUser, setEditingUser] = useState<UserRow | null>(null);
   const [isDialogOpen, setDialogOpen] = useState(false);
   const [resetUser, setResetUser] = useState<UserRow | null>(null);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [permissionUser, setPermissionUser] = useState<UserRow | null>(null);
 
   const isEditing = Boolean(editingUser);
   const isSelf = editingUser?.id === currentUserId;
@@ -414,9 +418,15 @@ const UsersPage = () => {
         title={t("title")}
         subtitle={t("subtitle")}
         action={
-          <Button className="w-full sm:w-auto" onClick={openCreateDialog}>
-            {t("addUser")}
-          </Button>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+            <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPermissionsOpen(true)}>
+              <KeyIcon className="mr-2 h-4 w-4" aria-hidden />
+              {t("rolesAndPermissions")}
+            </Button>
+            <Button className="w-full sm:w-auto" onClick={openCreateDialog}>
+              {t("addUser")}
+            </Button>
+          </div>
         }
       />
 
@@ -561,6 +571,15 @@ const UsersPage = () => {
                                     <TransferIcon className="h-4 w-4" aria-hidden />
                                     {t(user.canTransferStock ? "disableTransfer" : "enableTransfer")}
                                   </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={user.role === "ADMIN" || user.isOrgOwner}
+                                    onSelect={() => setPermissionUser(user)}
+                                  >
+                                    <span className="flex items-center gap-2">
+                                      <KeyIcon className="h-4 w-4" aria-hidden />
+                                      {t("accessRights")}
+                                    </span>
+                                  </DropdownMenuItem>
                                   <DropdownMenuItem onSelect={() => setResetUser(user)}>
                                     <span className="flex items-center gap-2">
                                       <RestoreIcon className="h-4 w-4" aria-hidden />
@@ -634,6 +653,13 @@ const UsersPage = () => {
                     icon: TransferIcon,
                     onSelect: () => transferPermission.mutate({ userId: user.id, enabled: !user.canTransferStock }),
                     disabled: isUpdating || transferPermission.isLoading,
+                  },
+                  {
+                    key: "permissions",
+                    label: t("accessRights"),
+                    icon: KeyIcon,
+                    onSelect: () => setPermissionUser(user),
+                    disabled: isUpdating || user.role === "ADMIN" || user.isOrgOwner,
                   },
                   {
                     key: "reset",
@@ -1304,6 +1330,26 @@ const UsersPage = () => {
           </form>
         </Form>
       </Modal>
+
+      <PermissionPolicyDialog
+        open={permissionsOpen}
+        onOpenChange={setPermissionsOpen}
+        onSaved={() => {
+          void usersQuery.refetch();
+          router.refresh();
+        }}
+      />
+      <UserPermissionDialog
+        userId={permissionUser?.id ?? null}
+        open={Boolean(permissionUser)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPermissionUser(null);
+        }}
+        onSaved={() => {
+          void usersQuery.refetch();
+          router.refresh();
+        }}
+      />
       {confirmDialog}
     </div>
   );

@@ -8,7 +8,7 @@ import {
   normalizeLocale,
   type Locale,
 } from "./lib/locales";
-import { canAccessAppRoute, getRoleHomePath } from "./lib/roleAccess";
+import { canAccessAppRoute, canEnforceRouteInMiddleware, getRoleHomePath } from "./lib/roleAccess";
 import { legalDraftPreviewAllowed } from "./lib/legalPreview";
 import { legalPublicationState } from "./lib/legalPublication";
 import { applePurchaseLegalPublication, applePurchaseLegalPreviewAllowed, APPLE_PURCHASE_TERMS_PATH } from "./lib/applePurchaseLegal";
@@ -163,7 +163,7 @@ const routeRequest = async (request: NextRequest) => {
       isPlatformOwner: Boolean(token.isPlatformOwner),
       isOrgOwner: Boolean(token.isOrgOwner),
     };
-    if (!canAccessAppRoute(pathname, access)) {
+    if (canEnforceRouteInMiddleware(pathname) && !canAccessAppRoute(pathname, access)) {
       const nextPath = pathname === "/" ? "/" : pathname;
       const nextParam = request.nextUrl.search ? `${nextPath}${request.nextUrl.search}` : nextPath;
       const deniedUrl = new URL(getRoleHomePath(access), request.url);
@@ -177,6 +177,7 @@ const routeRequest = async (request: NextRequest) => {
   const forwardedHeaders = new Headers(request.headers);
   forwardedHeaders.delete(marketingLocaleHeader);
   forwardedHeaders.delete(dashboardEntryMessagesHeader);
+  forwardedHeaders.set("x-pathname", pathname);
   if (marketingLocale) forwardedHeaders.set(marketingLocaleHeader, marketingLocale);
   if (pathname === "/dashboard") forwardedHeaders.set(dashboardEntryMessagesHeader, "1");
   const response = NextResponse.next({ request: { headers: forwardedHeaders } });

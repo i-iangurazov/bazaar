@@ -5,6 +5,7 @@ import { exportProductsInputSchema } from "@/server/trpc/routers/products.schema
 import { exportProductTableBatch } from "@/server/services/products/read";
 import { toCsv, sanitizeSpreadsheetValue } from "@/server/services/csv";
 import type { StoreAccessUser } from "@/server/services/storeAccess";
+import { loadEffectivePermissionSnapshot } from "@/server/services/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +19,21 @@ export async function POST(request: Request) {
   const parsed = exportProductsInputSchema.safeParse(payload);
   const format = data.get("format");
   if (!parsed.success || !["csv", "xlsx"].includes(String(format))) return Response.json({ message: "invalidInput" }, { status: 400 });
-  const user: StoreAccessUser = { id: String(token.sub), organizationId: String(token.organizationId), role: String(token.role), isOrgOwner: Boolean(token.isOrgOwner), isPlatformOwner: Boolean(token.isPlatformOwner) };
+  const snapshot = await loadEffectivePermissionSnapshot(prisma, {
+    id: String(token.sub),
+    role: String(token.role ?? "STAFF"),
+    organizationId: String(token.organizationId),
+    isPlatformOwner: Boolean(token.isPlatformOwner),
+  });
+  const user: StoreAccessUser = {
+    id: String(token.sub),
+    organizationId: snapshot.organizationId,
+    role: snapshot.role,
+    isOrgOwner: snapshot.isOrgOwner,
+    isPlatformOwner: snapshot.isPlatformOwner,
+    canTransferStock: snapshot.canTransferStock,
+    permissions: snapshot.permissions,
+  };
   const options = { prisma, organizationId: user.organizationId, user, input: parsed.data, storeId: parsed.data?.storeId, columns: parsed.data?.columns, ids: parsed.data?.ids };
   try {
     // Validate access and read the first batch before sending any file bytes.

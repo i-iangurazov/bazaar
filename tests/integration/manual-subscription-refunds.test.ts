@@ -676,7 +676,7 @@ describeDb("manual bank accounting for GoPay subscription refunds", () => {
           ? { ...user, organizationId: f.org.id, isOrgOwner: user.id === f.adminUser.id }
           : undefined,
       );
-      const code = user ? "FORBIDDEN" : "UNAUTHORIZED";
+      const code = user && user.id === f.adminUser.id ? "FORBIDDEN" : "UNAUTHORIZED";
       await expect(
         caller.platformOwner.refundInvoice({ orderId: invoice.providerOrderId! }),
       ).rejects.toHaveProperty("code", code);

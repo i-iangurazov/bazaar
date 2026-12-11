@@ -1,8 +1,10 @@
 import { Readable } from "node:stream";
 
 import { getServerAuthToken } from "@/server/auth/token";
+import { prisma } from "@/server/db/prisma";
 import { AppError } from "@/server/services/errors";
 import { resolveExportJobDownload } from "@/server/services/exports";
+import { loadEffectivePermissionSnapshot } from "@/server/services/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,15 +39,31 @@ export const GET = async (_request: Request, { params: paramsPromise }: RoutePar
   }
 
   try {
+    let snapshot;
+    try {
+      snapshot = await loadEffectivePermissionSnapshot(prisma, {
+        id: token.sub,
+        role: String(token.role ?? "STAFF"),
+        organizationId: String(token.organizationId),
+        isPlatformOwner: Boolean((token as { isPlatformOwner?: boolean | null }).isPlatformOwner),
+      });
+    } catch (error) {
+      if (error instanceof AppError && error.code === "FORBIDDEN") {
+        return textResponse("exportJobNotFound", 404);
+      }
+      throw error;
+    }
     const download = await resolveExportJobDownload({
       organizationId: String(token.organizationId),
       jobId: params.id,
       user: {
         id: token.sub,
-        organizationId: String(token.organizationId),
-        role: String(token.role ?? "STAFF"),
-        isOrgOwner: Boolean((token as { isOrgOwner?: boolean | null }).isOrgOwner),
-        isPlatformOwner: Boolean((token as { isPlatformOwner?: boolean | null }).isPlatformOwner),
+        organizationId: snapshot.organizationId,
+        role: snapshot.role,
+        isOrgOwner: snapshot.isOrgOwner,
+        isPlatformOwner: snapshot.isPlatformOwner,
+        canTransferStock: snapshot.canTransferStock,
+        permissions: snapshot.permissions,
       },
     });
 

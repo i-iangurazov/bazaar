@@ -27,6 +27,7 @@ import {
 } from "@prisma/client";
 
 import { prisma } from "@/server/db/prisma";
+import { assertEffectivePermission } from "@/server/services/permissions";
 import { eventBus } from "@/server/events/eventBus";
 import type { FiscalReceiptDraft } from "@/server/kkm/adapter";
 import { getLogger } from "@/server/logging";
@@ -5961,6 +5962,7 @@ export const editCompletedSaleReturn = async (input: {
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    if (input.user) await assertEffectivePermission(tx, input.user, "refundPaidSale");
     const { result: editResult, replayed } = await withIdempotency(
       tx,
       {
@@ -6374,6 +6376,7 @@ export const completeSaleReturn = async (input: {
   const normalizedPayments = normalizePayments(input.payments, {requirePayment: false});
 
   const result = await prisma.$transaction(async (tx) => {
+    await assertEffectivePermission(tx, input.user, "refundPaidSale");
     const target = await tx.saleReturn.findFirst({
       where: { id: input.saleReturnId, organizationId: input.organizationId },
       select: { storeId: true, createdById: true },

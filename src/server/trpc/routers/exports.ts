@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { ExportType } from "@prisma/client";
 
-import { managerProcedure, rateLimit, router, type Context } from "@/server/trpc/trpc";
+import { TRPCError } from "@trpc/server";
+import { managerProcedure, rateLimit, requirePermission, router, type Context } from "@/server/trpc/trpc";
+import { hasPermission } from "@/lib/roleAccess";
+import { costSensitiveExportTypes } from "@/server/services/exportPolicy";
 import { toTRPCError } from "@/server/trpc/errors";
 import {
   listExportJobs,
@@ -25,6 +28,12 @@ const exportRequestSchema = z.object({
 });
 
 type AuthedContext = Context & { user: NonNullable<Context["user"]> };
+
+const assertCostExportAllowed = (ctx: AuthedContext, type: ExportType) => {
+  if (costSensitiveExportTypes.has(type) && !hasPermission(ctx.user, "viewProductCost")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "costAccessRequired" });
+  }
+};
 type StoreScope = { storeId?: string; storeIds?: string[] };
 
 const resolveExportStoreScope = async (
@@ -43,6 +52,7 @@ const resolveExportStoreScope = async (
 
 export const exportsRouter = router({
   list: managerProcedure
+    .use(requirePermission("exportReports"))
     .input(
       z
         .object({
@@ -63,7 +73,10 @@ export const exportsRouter = router({
         throw toTRPCError(error);
       }
     }),
-  get: managerProcedure.input(z.object({ jobId: z.string() })).query(async ({ ctx, input }) => {
+  get: managerProcedure
+    .use(requirePermission("exportReports"))
+    .input(z.object({ jobId: z.string() }))
+    .query(async ({ ctx, input }) => {
     try {
       await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "exports" });
       const storeScope = await resolveExportStoreScope(ctx);
@@ -73,11 +86,13 @@ export const exportsRouter = router({
     }
   }),
   create: managerProcedure
+    .use(requirePermission("exportReports"))
     .use(rateLimit({ windowMs: 60_000, max: 6, prefix: "exports-create" }))
     .input(exportRequestSchema)
     .mutation(async ({ ctx, input }) => {
       try {
         await assertFeatureEnabled({ organizationId: ctx.user.organizationId, feature: "exports" });
+        assertCostExportAllowed(ctx, input.type);
         await assertUserCanAccessStore(ctx.prisma, ctx.user, input.storeId);
         return await requestExport({
           organizationId: ctx.user.organizationId,
@@ -94,6 +109,7 @@ export const exportsRouter = router({
       }
     }),
   retry: managerProcedure
+    .use(requirePermission("exportReports"))
     .use(rateLimit({ windowMs: 60_000, max: 4, prefix: "exports-retry" }))
     .input(z.object({ jobId: z.string() }))
     .mutation(async ({ ctx, input }) => {

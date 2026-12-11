@@ -52,9 +52,11 @@ import { loyaltyRouter } from "@/server/trpc/routers/loyalty";
 
 import { priceBooksRouter } from "./priceBooks";
 import { whatsappAiRouter } from "./whatsappAi";
+import { permissionsRouter } from "./permissions";
 
 export const appRouter = router({
   whatsappAi: whatsappAiRouter,
+  permissions: permissionsRouter,
   priceBooks: priceBooksRouter,
   baam: baamRouter,
   inventory: inventoryRouter,

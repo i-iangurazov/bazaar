@@ -18,9 +18,13 @@ export const usersRouter = router({
         name: true,
         role: true,
         isActive: true,
+        isOrgOwner: true,
         canTransferStock: true,
         preferredLocale: true,
         createdAt: true,
+        permissionOverrides: {
+          select: { permission: true, allowed: true },
+        },
         storeAccesses: {
           select: {
             store: {

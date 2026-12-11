@@ -26,6 +26,14 @@ import { AppError } from "@/server/services/errors";
 import { withAiPrivacyIdentity } from "@/server/services/aiPrivacy";
 import { getAuthTokenFromCookieHeader } from "@/server/auth/token";
 import { isBaamIosRequest } from "@/server/services/baamIosPolicy";
+import type { AppPermission } from "@/lib/roleAccess";
+import { hasPermission } from "@/lib/roleAccess";
+import { redactSensitiveFields } from "@/lib/sensitiveFields";
+import {
+  loadEffectivePermissionSnapshot,
+  type PermissionSnapshot,
+  type PermissionSource,
+} from "@/server/services/permissions";
 
 export type AuthUser = {
   id: string;
@@ -34,6 +42,10 @@ export type AuthUser = {
   organizationId: string;
   isPlatformOwner: boolean;
   isOrgOwner: boolean;
+  canTransferStock?: boolean;
+  permissions?: ReadonlySet<AppPermission>;
+  permissionSources?: Partial<Record<AppPermission, PermissionSource>>;
+  permissionRevision?: number;
 };
 
 export type ImpersonationContext = {
@@ -126,6 +138,7 @@ export const createContext = async ({ req }: FetchCreateContextFnOptions) => {
 export type Context = Omit<Awaited<ReturnType<typeof createContext>>, "acquisition" | "nativeIosBaam"> & {
   acquisition?: Acquisition;
   nativeIosBaam?: boolean;
+  permissionSnapshot?: PermissionSnapshot;
 };
 
 const t = initTRPC.context<Context>().create({
@@ -228,6 +241,59 @@ const isAuthed = t.middleware(({ ctx, next }) => {
   return next({ ctx: { ...ctx, user: ctx.user } });
 });
 
+/**
+ * Reads the current role, membership and organization permission policy for
+ * every authenticated business request. A stale JWT is never authorization:
+ * the fresh database row replaces token role/owner fields before any role or
+ * permission gate runs.
+ */
+const withPermissions = t.middleware(async ({ ctx, next }) => {
+  if (!ctx.user) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: "unauthorized" });
+  }
+  const context = ctx as Context;
+  try {
+    if (!context.permissionSnapshot) {
+      context.permissionSnapshot = await loadEffectivePermissionSnapshot(ctx.prisma, {
+        ...ctx.user,
+        suppressPlatformOwner: Boolean(ctx.impersonator),
+      });
+    }
+  } catch (error) {
+    throw toTRPCError(error);
+  }
+  const snapshot = context.permissionSnapshot;
+  return next({
+    ctx: {
+      ...ctx,
+      permissionSnapshot: snapshot,
+      user: {
+        ...ctx.user,
+        role: snapshot.role,
+        organizationId: snapshot.organizationId,
+        isOrgOwner: snapshot.isOrgOwner,
+        isPlatformOwner: snapshot.isPlatformOwner,
+        canTransferStock: snapshot.canTransferStock,
+        permissions: snapshot.permissions,
+        permissionSources: snapshot.sources,
+        permissionRevision: snapshot.revision,
+      },
+    },
+  });
+});
+
+const redactSensitiveResponse = t.middleware(async ({ ctx, next }) => {
+  const result = await next();
+  if (!result.ok || !ctx.user) return result;
+  const hideCost = !hasPermission(ctx.user, "viewProductCost");
+  const hideProfit = hideCost || !hasPermission(ctx.user, "viewProfitMetrics");
+  if (!hideCost && !hideProfit) return result;
+  return {
+    ...result,
+    data: redactSensitiveFields(result.data, { hideCost, hideProfit }),
+  };
+});
+
 const ensureActivePlan = t.middleware(async ({ ctx, next, type, path }) => {
   const feature = requiredPlanFeature(path);
   if (!ctx.user || (type !== "mutation" && !feature)) {
@@ -271,26 +337,52 @@ export const personalAccountProcedure = baseProcedure.use(isAuthed).use(({ ctx, 
   if (ctx.impersonator) throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
   return next();
 });
-export const protectedProcedure = baseProcedure.use(isAuthed).use(ensureActivePlan);
+const authedProcedure = baseProcedure
+  .use(isAuthed)
+  .use(withPermissions)
+  .use(redactSensitiveResponse);
+
+/**
+ * Role procedures keep the legacy FORBIDDEN response for an absent session,
+ * then re-check the fresh database role after the permission snapshot loads.
+ */
+const roleAuthedProcedure = (roles: Role[]) => baseProcedure
+  .use(hasRole(roles))
+  .use(withPermissions)
+  .use(redactSensitiveResponse)
+  .use(hasRole(roles));
+
+export const requirePermission = (permission: AppPermission) =>
+  t.middleware(({ ctx, next }) => {
+    if (!ctx.user || !hasPermission(ctx.user, permission)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
+    }
+    return next();
+  });
+export const protectedProcedure = authedProcedure.use(ensureActivePlan);
 // WhatsApp recovery (stop, human takeover, read history) remains available after expiry.
 // Each service independently checks current role/store and requires a paid plan for costly actions.
 export const whatsappProcedure = baseProcedure.use(isAuthed).use(async ({ ctx, next, type }) => {
   if (type === "mutation" && ctx.impersonator) throw new TRPCError({ code: "FORBIDDEN", message: "forbidden" });
   try { return await next(); } catch (error) { throw toTRPCError(error); }
 });
-export const managerProcedure = baseProcedure
-  .use(hasRole([Role.ADMIN, Role.MANAGER]))
+export const managerProcedure = roleAuthedProcedure([Role.ADMIN, Role.MANAGER])
   .use(ensureActivePlan);
 // Read-only POST endpoints keep large ID batches out of URLs and preserve the
 // same historical read access as queries. Never use this for business writes.
-export const managerReadProcedure = baseProcedure.use(hasRole([Role.ADMIN, Role.MANAGER]));
-export const adminProcedure = baseProcedure.use(hasRole([Role.ADMIN])).use(ensureActivePlan);
-export const cashierProcedure = baseProcedure
-  .use(hasRole([Role.ADMIN, Role.MANAGER, Role.STAFF, Role.CASHIER]))
-  .use(ensureActivePlan);
-export const printingProcedure = baseProcedure
-  .use(hasRole([Role.ADMIN, Role.MANAGER, Role.CASHIER]))
-  .use(ensureActivePlan);
+export const managerReadProcedure = roleAuthedProcedure([Role.ADMIN, Role.MANAGER]);
+export const adminProcedure = roleAuthedProcedure([Role.ADMIN]).use(ensureActivePlan);
+export const cashierProcedure = roleAuthedProcedure([
+  Role.ADMIN,
+  Role.MANAGER,
+  Role.STAFF,
+  Role.CASHIER,
+]).use(ensureActivePlan);
+export const printingProcedure = roleAuthedProcedure([
+  Role.ADMIN,
+  Role.MANAGER,
+  Role.CASHIER,
+]).use(ensureActivePlan);
 
 const isPlatformOwner = t.middleware(({ ctx, next }) => {
   if (!ctx.user || !ctx.user.isPlatformOwner) {
@@ -313,9 +405,8 @@ const isAdminOrOrgOwner = t.middleware(({ ctx, next }) => {
   return next({ ctx: { ...ctx, user: ctx.user } });
 });
 
-export const platformOwnerProcedure = baseProcedure.use(isAuthed).use(isPlatformOwner);
-export const orgOwnerProcedure = baseProcedure.use(isAuthed).use(isOrgOwner).use(ensureActivePlan);
-export const adminOrOrgOwnerProcedure = baseProcedure
-  .use(isAuthed)
+export const platformOwnerProcedure = authedProcedure.use(isPlatformOwner);
+export const orgOwnerProcedure = authedProcedure.use(isOrgOwner).use(ensureActivePlan);
+export const adminOrOrgOwnerProcedure = authedProcedure
   .use(isAdminOrOrgOwner)
   .use(ensureActivePlan);

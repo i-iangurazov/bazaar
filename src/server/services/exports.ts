@@ -36,6 +36,7 @@ import { registerJob, runJob, type JobPayload } from "@/server/jobs";
 import { keepBackgroundTaskAlive } from "@/server/jobs/background";
 import { assertUserCanAccessStore, type StoreAccessUser } from "@/server/services/storeAccess";
 import { getBlobStoragePath, putManagedBlob, readManagedBlob, statManagedBlob } from "./vercelBlobStorage";
+import { costSensitiveExportTypes } from "./exportPolicy";
 
 type ExportRequestInput = {
   organizationId: string;
@@ -2489,6 +2490,9 @@ export const resolveExportJobDownload = async (input: {
   await assertUserCanAccessStore(prisma, input.user, job.storeId);
   if (job.status !== ExportJobStatus.DONE) {
     throw new AppError("exportNotReady", "CONFLICT", 409);
+  }
+  if (costSensitiveExportTypes.has(job.type) && !hasPermission(input.user, "viewProductCost")) {
+    throw new AppError("costAccessRequired", "FORBIDDEN", 403);
   }
 
   const scope = { organizationId: input.organizationId, jobId: input.jobId };

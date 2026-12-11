@@ -914,7 +914,7 @@ describeDb("GoPay checkout, settlement and provider isolation with real PostgreS
       createTestCaller({ ...f.adminUser, organizationId: other.id }).billing.payments.check({
         invoiceId: result.invoice.id,
       }),
-    ).rejects.toHaveProperty("code", "NOT_FOUND");
+    ).rejects.toHaveProperty("code", "FORBIDDEN");
     expect(fixture.transport).not.toHaveBeenCalled();
   });
 

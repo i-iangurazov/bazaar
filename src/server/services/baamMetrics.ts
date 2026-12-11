@@ -12,6 +12,8 @@ import {
   resolveSalesAnalyticsDateRange,
   type SalesAnalyticsDateInput,
 } from "@/server/services/salesAnalytics";
+import { loadPolicySnapshotForFreshActor } from "@/server/services/permissions";
+import { isPlatformOwnerEmail } from "@/server/auth/platformOwner";
 
 export const BAAM_METRIC_VERSION = "completed-sales-kgs-v1";
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -29,10 +31,12 @@ export const readBaamAccessScope = async (
     where: { id: actorId },
     select: {
       id: true,
+      email: true,
       organizationId: true,
       role: true,
       isActive: true,
       isOrgOwner: true,
+      canTransferStock: true,
       sessionVersion: true,
     },
   });
@@ -66,10 +70,21 @@ export const readBaamAccessScope = async (
   if (storeId && !stores.some((store) => store.id === storeId)) {
     throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
   }
+  const permissionSnapshot = await loadPolicySnapshotForFreshActor(tx, {
+    id: actor.id,
+    organizationId: actor.organizationId,
+    role: actor.role,
+    isOrgOwner: actor.isOrgOwner,
+    isPlatformOwner: isPlatformOwnerEmail(actor.email),
+    canTransferStock: actor.canTransferStock,
+  });
+  const permissionKeys = [...permissionSnapshot.permissions].sort();
   const storeIds = storeId ? [storeId] : stores.map((store) => store.id);
   return {
     role: actor.role,
     isOrgOwner: actor.isOrgOwner,
+    permissions: permissionSnapshot.permissions,
+    permissionRevision: permissionSnapshot.revision,
     planFeatures: Object.entries(organization.entitlements.features).filter(([,enabled]) => enabled).map(([feature]) => feature),
     authorizationFingerprint: createHash("sha256")
       .update(
@@ -77,6 +92,8 @@ export const readBaamAccessScope = async (
           role: actor.role,
           owner: actor.isOrgOwner,
           sessionVersion: actor.sessionVersion,
+          permissions: permissionKeys,
+          permissionRevision: permissionSnapshot.revision,
           organization: { plan: organization.plan, subscriptionStatus: organization.subscriptionStatus,
             trialEndsAt: organization.trialEndsAt, currentPeriodEndsAt: organization.currentPeriodEndsAt,
             subscriptionBillingMode: organization.subscriptionBillingMode, lifetimeAccess: organization.lifetimeAccess,

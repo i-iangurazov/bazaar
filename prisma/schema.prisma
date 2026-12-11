@@ -533,10 +533,13 @@ model Organization {
   currentPeriodEndsAt     DateTime?
   subscriptionBillingMode SubscriptionBillingMode        @default(MANUAL)
   billingAnchorDay        Int?
+  permissionRevision      Int                            @default(0)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt
 
   users                         User[]
+  rolePermissions               OrganizationRolePermission[]
+  permissionOverrides           UserPermissionOverride[]
   baamConversations             BaamConversation[]
   userStoreAccesses             UserStoreAccess[]
   stores                        Store[]
@@ -988,8 +991,46 @@ model User {
   initialProductImportSessions  InitialProductImportSession[]
   subscriptionReminders         SubscriptionReminder[]
   subscriptionPaymentNotifications SubscriptionPaymentNotification[]
+  permissionOverrides            UserPermissionOverride[]          @relation("permissionOverrides")
+  permissionOverridesUpdated     UserPermissionOverride[]          @relation("permissionOverridesUpdatedBy")
+  rolePermissionsUpdated         OrganizationRolePermission[]      @relation("rolePermissionsUpdatedBy")
 
   @@index([organizationId, isActive])
+}
+
+model OrganizationRolePermission {
+  id             String   @id @default(cuid())
+  organizationId String
+  role           Role
+  permission     String
+  allowed        Boolean
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  updatedBy    User?        @relation("rolePermissionsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, role, permission])
+  @@index([organizationId, role])
+}
+
+model UserPermissionOverride {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  permission     String
+  allowed        Boolean
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation("permissionOverrides", fields: [userId], references: [id], onDelete: Cascade)
+  updatedBy    User?        @relation("permissionOverridesUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, userId, permission])
+  @@index([organizationId, userId])
 }
 
 model UserLoginPhone {

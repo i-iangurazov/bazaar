@@ -409,7 +409,7 @@ describeDb("subscription payments with real database and signed provider protoco
       createTestCaller({ ...f.adminUser, organizationId: other.id }).billing.payments.check({
         invoiceId: invoice.id,
       }),
-    ).rejects.toHaveProperty("code", "NOT_FOUND");
+    ).rejects.toHaveProperty("code", "FORBIDDEN");
     expect(transport).not.toHaveBeenCalled();
   });
   it("does not shorten a period on early renewal and preserves a month-end anchor", async () => {
@@ -657,7 +657,7 @@ describeDb("subscription payments with real database and signed provider protoco
       createTestCaller({ ...f.adminUser, organizationId: other.id }).billing.payments.invoices({
         cursor: invoice.id,
       }),
-    ).rejects.toThrow("recordNotFound");
+    ).rejects.toThrow("forbidden");
   });
   it("retains separately extended trial days when the stored billing end is older", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

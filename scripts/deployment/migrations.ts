@@ -8,6 +8,8 @@ import { resolveMigrationDatabaseUrl } from "../../src/server/db/connection";
 
 // Review each additive migration before adding it to the production rollout.
 export const approvedProductionMigrations = {
+  "20261211150000_permission_overrides":
+    "6b25b2782cf142684dcf299a28ed5b9c1228c4b2eecbb04884fd69148d6424ba",
   "20261125190000_user_login_phone":
     "cee515c3c95b969a76a575441eb88fa12f2715d6dcc2d4cfebe3067d5197cedb",
   "20261125200000_o_market_product_descriptions":

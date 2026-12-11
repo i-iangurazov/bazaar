@@ -536,7 +536,7 @@ describeDb("immediate ordinary sales and explicit declined-item corrections", ()
     await prisma.userStoreAccess.deleteMany({ where: { userId: f.managerUser.id } });
     await expect(manager.salesOrders.postSale({ customerOrderId: ready.id, idempotencyKey: randomUUID() })).rejects.toMatchObject({ message: "storeAccessDenied" });
     const foreignCaller = createTestCaller({ ...asUser(f.adminUser), organizationId: foreignOrg.id });
-    await expect(foreignCaller.salesOrders.postSale({ customerOrderId: ready.id, idempotencyKey: randomUUID() })).rejects.toMatchObject({ message: "salesOrderNotFound" });
+    await expect(foreignCaller.salesOrders.postSale({ customerOrderId: ready.id, idempotencyKey: randomUUID() })).rejects.toMatchObject({ message: "forbidden" });
     expect((await savedOrder(ready.id)).status).toBe("READY");
   });
 

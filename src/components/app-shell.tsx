@@ -165,6 +165,8 @@ type AppShellProps = {
     organizationId?: string | null;
     isPlatformOwner?: boolean;
     isOrgOwner?: boolean;
+    canTransferStock?: boolean;
+    permissions?: readonly AppPermission[] | ReadonlySet<AppPermission>;
     emailVerified?: boolean;
   };
   impersonation?: {
@@ -280,8 +282,10 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
       role: user.role,
       isPlatformOwner: Boolean(user.isPlatformOwner),
       isOrgOwner,
+      canTransferStock: Boolean(user.canTransferStock),
+      permissions: user.permissions,
     }),
-    [isOrgOwner, user.isPlatformOwner, user.role],
+    [isOrgOwner, user.canTransferStock, user.isPlatformOwner, user.permissions, user.role],
   );
   const storageKey = useMemo(
     () =>
