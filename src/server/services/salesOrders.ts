@@ -1,4 +1,4 @@
-import { assertProductQuantity } from "./productQuantity";
+import { assertExistingLineQuantity, assertProductQuantity } from "./productQuantity";
 import { createHash } from "node:crypto";
 import { roundQuantity } from "@/lib/quantity";
 import { releaseLoyaltyForOrder } from "@/server/services/loyalty/apply";
@@ -1755,8 +1755,13 @@ export const updateCustomerOrder = async (input: {
           if (!Number.isFinite(line.qty) || line.qty <= 0) {
             throw new AppError("invalidSalesQuantity", "BAD_REQUEST", 400);
           }
-          await assertProductQuantity(tx, input.organizationId, line.productId, line.qty);
-          const existing = line.lineId ? existingById.get(line.lineId) : undefined;
+          const existing = line.lineId
+            ? existingById.get(line.lineId)
+            : editableLines.find(
+                (row) =>
+                  row.productId === line.productId &&
+                  (row.variantId ?? null) === (line.variantId ?? null),
+              );
           if (line.lineId && !existing) {
             throw new AppError("salesOrderLineNotFound", "NOT_FOUND", 404);
           }
@@ -1766,22 +1771,9 @@ export const updateCustomerOrder = async (input: {
           if (existing && (existing.variantId ?? null) !== (line.variantId ?? null)) {
             throw new AppError("salesOrderLineProductChangeUnsupported", "CONFLICT", 409);
           }
-          const resolved = await resolveUnitPrice({
-            tx,
-            organizationId: input.organizationId,
-            storeId: order.storeId,
-            productId: line.productId,
-            variantId: line.variantId ?? null,
-            priceMode,
-            retailWholesaleEnabled,
-          });
-          const dedupeKey = `${line.productId}:${resolved.variantKey}`;
-          if (seenKeys.has(dedupeKey)) {
-            throw new AppError("duplicateLineItem", "CONFLICT", 409);
-          }
-          seenKeys.add(dedupeKey);
-          if (existing) keepLineIds.push(existing.id);
 
+          const quantityDelta = existing ? roundQuantity(line.qty - existing.qty) : line.qty;
+          const quantityIncreased = !existing || quantityDelta > 0;
           const existingManual = existing
             ? existing.manualPrice ||
               existing.priceSource === "MANUAL" ||
@@ -1791,9 +1783,46 @@ export const updateCustomerOrder = async (input: {
           const repriceForMode = Boolean(
             existing && modeChanged && !existingManual && line.unitPriceKgs === undefined,
           );
-          const explicitSource = line.priceSource ?? (line.unitPriceKgs !== undefined ? "MANUAL" : undefined);
+          const explicitSource =
+            line.priceSource ?? (line.unitPriceKgs !== undefined ? "MANUAL" : undefined);
+          const catalogueReprice =
+            explicitSource === "RETAIL" || explicitSource === "WHOLESALE";
+          if (quantityIncreased) {
+            await assertProductQuantity(tx, input.organizationId, line.productId, line.qty);
+          } else if (existing && quantityDelta < 0) {
+            // Reducing a historical line keeps its stored price/cost snapshot;
+            // only the unit precision still has to match the product.
+            await assertExistingLineQuantity(tx, input.organizationId, line.productId, line.qty);
+          }
+
+          // A saved line is a historical snapshot. Re-reading its catalogue
+          // price and store assortment would turn a metadata-only save into a
+          // new sale and fail after the product left the assortment. Live
+          // availability/pricing rules apply only to new lines, added
+          // quantities and explicit catalogue repricing.
+          const needsLiveResolution =
+            !existing || repriceForMode || catalogueReprice || quantityIncreased;
+          const resolved = needsLiveResolution
+            ? await resolveUnitPrice({
+                tx,
+                organizationId: input.organizationId,
+                storeId: order.storeId,
+                productId: line.productId,
+                variantId: line.variantId ?? null,
+                priceMode,
+                retailWholesaleEnabled,
+              })
+            : undefined;
+          const variantKey = existing?.variantKey ?? resolved!.variantKey;
+          const dedupeKey = `${line.productId}:${variantKey}`;
+          if (seenKeys.has(dedupeKey)) {
+            throw new AppError("duplicateLineItem", "CONFLICT", 409);
+          }
+          seenKeys.add(dedupeKey);
+          if (existing) keepLineIds.push(existing.id);
+
           if (explicitSource === "RETAIL" || explicitSource === "WHOLESALE") {
-            if (!resolved.hasConfiguredPrice || resolved.priceMode !== explicitSource) {
+            if (!resolved?.hasConfiguredPrice || resolved.priceMode !== explicitSource) {
               throw new AppError("salesOrderPriceRequired", "BAD_REQUEST", 400);
             }
             const requested = normalizeOrderUnitPrice(line.unitPriceKgs ?? -1);
@@ -1805,7 +1834,7 @@ export const updateCustomerOrder = async (input: {
           if (
             (!existing || repriceForMode) &&
             line.unitPriceKgs === undefined &&
-            !resolved.hasConfiguredPrice
+            !resolved!.hasConfiguredPrice
           ) {
             throw new AppError("salesOrderPriceRequired", "BAD_REQUEST", 400);
           }
@@ -1814,7 +1843,7 @@ export const updateCustomerOrder = async (input: {
             line.unitPriceKgs === undefined
               ? existing && !repriceForMode
                 ? Number(existing.unitPriceKgs)
-                : resolved.unitPrice
+                : resolved!.unitPrice
               : normalizeOrderUnitPrice(line.unitPriceKgs);
           const manualPrice =
             explicitSource === "MANUAL" ||
@@ -1829,42 +1858,42 @@ export const updateCustomerOrder = async (input: {
                 organizationId: input.organizationId,
                 productId: line.productId,
                 variantId: line.variantId ?? null,
-                isBundle: resolved.isBundle,
+                isBundle: resolved!.isBundle,
               });
           lineOps.push({
             existingId: existing?.id ?? null,
             productId: line.productId,
             variantId: line.variantId ?? null,
-            variantKey: resolved.variantKey,
+            variantKey,
             qty: line.qty,
             unitPriceKgs,
             baseUnitPriceKgs: manualPrice
               ? unitPriceKgs
               : existing && !repriced
                 ? Number(existing.baseUnitPriceKgs ?? existing.unitPriceKgs)
-                : Number(resolved.baseUnitPriceKgs),
+                : Number(resolved!.baseUnitPriceKgs),
             priceSource: manualPrice
               ? "MANUAL"
               : existing && !repriced
                 ? existing.priceSource
-                : resolved.priceSource,
+                : resolved!.priceSource,
             manualPrice,
             repriced,
             discountType: manualPrice
               ? null
               : existing && !repriced
                 ? existing.appliedDiscountType
-                : resolved.appliedDiscountType,
+                : resolved!.appliedDiscountType,
             discountPercentage: manualPrice
               ? null
               : existing && !repriced
                 ? toMoneyOrNull(existing.appliedDiscountPercentage)
-                : toMoneyOrNull(resolved.appliedDiscountPercentage),
+                : toMoneyOrNull(resolved!.appliedDiscountPercentage),
             discountAmountKgs: manualPrice
               ? null
               : existing && !repriced
                 ? toMoneyOrNull(existing.appliedDiscountAmountKgs)
-                : toMoneyOrNull(resolved.appliedDiscountAmountKgs),
+                : toMoneyOrNull(resolved!.appliedDiscountAmountKgs),
             unitCostKgs,
             lineTotalKgs: orderLineTotal(unitPriceKgs, line.qty),
             lineCostTotalKgs: unitCostKgs === null ? null : roundMoney(unitCostKgs * line.qty),
@@ -2269,7 +2298,23 @@ export const updateCustomerOrderLine = async (input: {
     if (input.qty === undefined && input.unitPriceKgs === undefined) {
       throw new AppError("invalidInput", "BAD_REQUEST", 400);
     }
-    await assertProductQuantity(tx, input.organizationId, line.productId, input.qty ?? line.qty);
+    const lineQtyDelta = input.qty === undefined ? 0 : roundQuantity(input.qty - line.qty);
+    if (lineQtyDelta > 0) {
+      await assertProductQuantity(tx, input.organizationId, line.productId, input.qty!);
+      // Added units are a new sale even when the line itself is historical.
+      await resolveUnitPrice({
+        tx,
+        organizationId: input.organizationId,
+        storeId: line.customerOrder.storeId,
+        productId: line.productId,
+        variantId: line.variantId,
+        priceMode: normalizeOrderPriceMode(line.customerOrder.priceMode),
+      });
+    } else if (lineQtyDelta < 0) {
+      // A historical line can still be reduced after its product leaves the
+      // assortment; only new units require the current assortment.
+      await assertExistingLineQuantity(tx, input.organizationId, line.productId, input.qty!);
+    }
     if (input.unitPriceKgs !== undefined) normalizeOrderUnitPrice(input.unitPriceKgs);
 
     if (await tx.salePayment.findFirst({ where: { customerOrderId: line.customerOrderId } })) throw new AppError("loyaltyReceiptFinancialEdit", "CONFLICT", 409);
