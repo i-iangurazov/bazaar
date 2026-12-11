@@ -353,6 +353,8 @@ describeDb("cashier completion of a ready customer order", () => {
     const denied = await manager.permissions.mine();
     expect(denied.permissions).not.toContain("manageSalesOrderLifecycle");
     expect(denied.permissions).not.toContain("completeCustomerOrder");
+    const deniedPolicy = await admin.permissions.policy();
+    expect(deniedPolicy.roles.MANAGER.effective.completeCustomerOrder).toBe(false);
     await expect(
       manager.salesOrders.complete({
         customerOrderId: ready.id,
@@ -368,6 +370,8 @@ describeDb("cashier completion of a ready customer order", () => {
     const allowed = await manager.permissions.mine();
     expect(allowed.permissions).toContain("completeCustomerOrder");
     expect(allowed.permissions).not.toContain("manageSalesOrderLifecycle");
+    const allowedPolicy = await admin.permissions.policy();
+    expect(allowedPolicy.roles.MANAGER.effective.completeCustomerOrder).toBe(true);
     await expect(
       manager.salesOrders.complete({
         customerOrderId: ready.id,

@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { useConfirmDialog } from "@/components/ui/use-confirm-dialog";
 import { useToast } from "@/components/ui/toast";
 import { permissionGroups } from "@/lib/permissionUi";
-import { delegablePermissions, type DelegablePermission } from "@/lib/roleAccess";
+import { delegablePermissions, permissionDependsOn, type DelegablePermission } from "@/lib/roleAccess";
 import { translateError } from "@/lib/translateError";
 import { trpc } from "@/lib/trpc";
 
@@ -56,11 +56,47 @@ const PermissionPolicyDialogContent = ({
   const rolePolicy = policyQuery.data?.roles[role];
   const revision = policyQuery.data?.revision ?? 0;
 
+  const preview = useMemo(() => {
+    if (!rolePolicy) return {} as Record<DelegablePermission, boolean>;
+    const overrides = new Map<DelegablePermission, boolean>(
+      Object.entries(rolePolicy.overrides) as Array<[DelegablePermission, boolean]>,
+    );
+    for (const permission of delegablePermissions) {
+      if (!Object.prototype.hasOwnProperty.call(draft, permission)) continue;
+      const value = draft[permission];
+      if (value === undefined) continue;
+      if (value === null) overrides.delete(permission);
+      else overrides.set(permission, value);
+    }
+    const result = { ...rolePolicy.defaults };
+    for (const [permission, value] of overrides) result[permission] = value;
+    for (const permission of delegablePermissions) {
+      if (!result[permission]) continue;
+      if (
+        permissionDependsOn(permission).some(
+          (dependency) => !result[dependency as DelegablePermission],
+        )
+      ) {
+        result[permission] = false;
+      }
+    }
+    // Completion follows an existing lifecycle deny only while completion is
+    // inherited. An explicit allow is a separate grant.
+    if (
+      result.completeCustomerOrder &&
+      !result.manageSalesOrderLifecycle &&
+      !overrides.has("completeCustomerOrder")
+    ) {
+      result.completeCustomerOrder = false;
+    }
+    return result;
+  }, [draft, rolePolicy]);
+
   const changed = useMemo(() => {
     if (!rolePolicy) return [] as Array<{ permission: DelegablePermission; allowed: boolean | null }>;
     return delegablePermissions
       .filter((permission) => {
-        if (!(permission in draft)) return false;
+        if (!Object.prototype.hasOwnProperty.call(draft, permission)) return false;
         const previous = rolePolicy.overrides[permission] ?? null;
         return draft[permission] !== previous;
       })
@@ -229,11 +265,23 @@ const PermissionPolicyDialogContent = ({
                   <h3 className="text-sm font-semibold text-foreground">{t(`groups.${group.key}`)}</h3>
                   <div className="divide-y divide-border rounded-lg border border-border">
                     {group.permissions.map((permission) => {
-                      const baseValue = rolePolicy?.overrides[permission] ?? rolePolicy?.defaults[permission] ?? false;
-                      const value = draft[permission] ?? baseValue;
-                      const overridden = draft[permission] !== undefined
-                        ? draft[permission] !== (rolePolicy?.overrides[permission] ?? null)
-                        : rolePolicy?.overrides[permission] !== undefined;
+                      const savedOverride = rolePolicy?.overrides[permission];
+                      const hasDraft = Object.prototype.hasOwnProperty.call(draft, permission);
+                      const draftValue = hasDraft ? draft[permission] : undefined;
+                      const value = preview[permission] ?? false;
+                      const overridden = hasDraft
+                        ? draftValue !== (savedOverride ?? null)
+                        : savedOverride !== undefined;
+                      const source = hasDraft
+                        ? draftValue === null
+                          ? t("inherit")
+                          : t("explicit")
+                        : savedOverride !== undefined
+                          ? t("custom")
+                          : t("default");
+                      const showInheritAction =
+                        (savedOverride !== undefined || (hasDraft && draftValue !== null)) &&
+                        !(hasDraft && draftValue === null);
                       return (
                         <div key={permission} className="flex items-start justify-between gap-4 p-3">
                           <div className="min-w-0">
@@ -255,14 +303,30 @@ const PermissionPolicyDialogContent = ({
                               onCheckedChange={(checked) =>
                                 setDraft((current) => ({
                                   ...current,
-                                  [permission]: checked === rolePolicy?.defaults[permission] ? null : checked,
+                                  [permission]: checked,
                                 }))
                               }
                               aria-label={label(permission)}
                             />
-                            <span className="text-[11px] text-muted-foreground">
-                              {rolePolicy?.overrides[permission] === undefined ? t("default") : t("custom")}
-                            </span>
+                            <span className="text-[11px] text-muted-foreground">{source}</span>
+                            {showInheritAction ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-1 text-[11px]"
+                                aria-label={`${t("inherit")}: ${label(permission)}`}
+                                disabled={isSaving}
+                                onClick={() =>
+                                  setDraft((current) => ({
+                                    ...current,
+                                    [permission]: null,
+                                  }))
+                                }
+                              >
+                                {t("inherit")}
+                              </Button>
+                            ) : null}
                           </div>
                         </div>
                       );
@@ -330,7 +394,7 @@ const UserPermissionDialogContent = ({
     () =>
       delegablePermissions
         .filter((permission) => {
-          if (!(permission in draft)) return false;
+          if (!Object.prototype.hasOwnProperty.call(draft, permission)) return false;
           return draft[permission] !== (savedOverrides[permission] ?? null);
         })
         .map((permission) => ({ permission, allowed: draft[permission] ?? null })),

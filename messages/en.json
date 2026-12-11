@@ -6385,6 +6385,7 @@
     },
     "dependsOnCost": "Depends on cost read",
     "custom": "Changed",
+    "explicit": "Explicitly set",
     "default": "Default",
     "resetRole": "Reset role",
     "save": "Save",

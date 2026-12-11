@@ -306,6 +306,7 @@ export type RolePermissionPolicy = {
   roles: Record<"MANAGER" | "STAFF" | "CASHIER", {
     defaults: Record<DelegablePermission, boolean>;
     overrides: Partial<Record<DelegablePermission, boolean>>;
+    effective: Record<DelegablePermission, boolean>;
     employeeCount: number;
   }>;
 };
@@ -351,14 +352,28 @@ export const loadRolePermissionPolicy = async (
       );
     }
     const overrides: Partial<Record<DelegablePermission, boolean>> = {};
-    for (const row of organization.rolePermissions) {
-      if (row.role === role && isDelegablePermission(row.permission as AppPermission)) {
+    const roleRows = organization.rolePermissions.filter((row) => row.role === role);
+    for (const row of roleRows) {
+      if (isDelegablePermission(row.permission as AppPermission)) {
         overrides[row.permission as DelegablePermission] = row.allowed;
       }
+    }
+    const { permissions: effectivePermissions } = resolveEffectivePermissions({
+      role,
+      isOrgOwner: false,
+      isPlatformOwner: false,
+      canTransferStock: false,
+      roleOverrides: roleRows,
+      userOverrides: [],
+    });
+    const effective = {} as Record<DelegablePermission, boolean>;
+    for (const permission of delegablePermissions) {
+      effective[permission] = effectivePermissions.has(permission);
     }
     roles[role] = {
       defaults,
       overrides,
+      effective,
       employeeCount: countsByRole.get(role) ?? 0,
     };
   }
