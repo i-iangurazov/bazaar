@@ -2107,6 +2107,22 @@
       "branchGuide": "Find the branch ID",
       "branchForStore": "Branch ID for {store}"
     },
+    "photos": {
+      "hint": "Bazaar fits photos into a 1:1 square without cropping during export. Select a photo to preview the result and category.",
+      "preview": "Preview MMarket photos for {name}",
+      "title": "MMarket photos",
+      "loading": "Preparing square photos…",
+      "failed": "Could not prepare the photos. Check the original files and try again.",
+      "retry": "Retry",
+      "category": "Category sent to MMarket",
+      "missingCategory": "Set a product category",
+      "alt": "{name}, photo {index}",
+      "originals": "1200 × 1200 copies with white padding. The original product photos stay unchanged.",
+      "missing": "{count} of {required} distinct photos. Add the missing photos to the product.",
+      "replacement": "Previously submitted. To replace photos, MMarket requires removing the old images in the seller portal first. Check the assigned category there too.",
+      "issue": "{sku} · Could not prepare photo {index}. Export stopped.",
+      "duplicates": "{sku} · Three different photos are required. Export stopped."
+    },
     "productsSelection": {
       "title": "Products for MMarket",
       "subtitle": "Select a Bazaar store and include products to send.",
@@ -6668,6 +6684,8 @@
     "mMarketDuplicateBranchMapping": "This MMarket branch is already linked to another Bazaar store.",
     "mMarketExportInProgress": "Wait for the MMarket export to finish before changing connection settings.",
     "mMarketRemoteRequestFailed": "M market remote request failed.",
+    "mMarketPhotoFailed": "Could not prepare the photos. Check the original files and try again.",
+    "mMarketPhotoCount": "Three different photos are required. Export stopped.",
     "mMarketExportFailed": "M market export failed.",
     "bakaiStoreNotConfigured": "Bakai store not configured",
     "bakaiStorePreflightFailed": "Bakai store preflight failed.",

@@ -883,6 +883,32 @@ const fetchAllowedRemoteImage = async (sourceUrl: string, signal: AbortSignal) =
   return null;
 };
 
+// Some manufacturer CDNs omit Content-Type. Only the raster decoder may
+// consume these bytes. Keep the existing network and redirect restrictions.
+export const readCatalogPhotoBytes = async (url: string) => {
+  const response = await fetchAllowedRemoteImage(url, AbortSignal.timeout(15_000));
+  if (!response?.ok || !response.body || Number(response.headers.get("content-length")) > maxImageBytes) {
+    await response?.body?.cancel();
+    throw new Error("imageDownloadFailed");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxImageBytes) throw new Error("imageTooLarge");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (!length) throw new Error("imageInvalidType");
+  return Buffer.concat(chunks, length);
+};
+
 export const downloadRemoteImage = async (url: string) => {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), remoteImageFetchTimeoutMs);

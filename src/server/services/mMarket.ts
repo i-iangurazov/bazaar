@@ -1,3 +1,5 @@
+import { directMMarketPhoto, mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
+import { prepareMMarketPhotos } from "./mMarketPhotos";
 import { withAiOperationBudget } from "@/server/billing/aiOperationBudget";
 import {
   reserveSubscriptionUsageBatch,
@@ -71,12 +73,10 @@ const MMARKET_EXPORT_JOB_TIMEOUT_MS = Math.max(
 const MMARKET_MIN_NAME_LEN = 7;
 const MMARKET_MAX_NAME_LEN = 250;
 const MMARKET_MIN_DESCRIPTION_LEN = 50;
-const MMARKET_MIN_IMAGES = 3;
 const MMARKET_EXPORT_PRICE_MULTIPLIER = 1.1;
 const MMARKET_EXPORT_PRICE_SURCHARGE_KGS = 100;
 const MMARKET_PRODUCT_SELECTION_AUDIT_ACTION = "MMARKET_PRODUCT_SELECTION_UPDATED";
 
-const IMAGE_EXTENSION_PATTERN = /\.(jpg|png|webp)$/i;
 
 export type MMarketOverviewStatus = "NOT_CONFIGURED" | "READY" | "ERROR";
 export type MMarketProductSelectionFilter = "all" | "included" | "excluded";
@@ -292,7 +292,7 @@ const resolveMMarketListImageUrl = (product: {
   photoUrl: string | null;
   images: Array<{ url: string }>;
 }) => {
-  for (const candidate of [product.images[0]?.url, product.photoUrl]) {
+  for (const candidate of [product.photoUrl, product.images[0]?.url]) {
     const normalized = normalizeProductImageUrl(candidate);
     if (normalized && !nonDataImagePattern.test(normalized)) {
       return normalized;
@@ -395,31 +395,10 @@ const buildStoreProductWhere = (storeId: string): Prisma.ProductWhereInput => ({
   },
 });
 
-const hasAllowedImageExtension = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return false;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-      !parsed.username && !parsed.password &&
-      IMAGE_EXTENSION_PATTERN.test(parsed.pathname);
-  } catch {
-    return false;
-  }
-};
-
-const buildMMarketImageUrls = (inputUrls: string[]) => {
-  const nonDirectImageUrls = inputUrls.filter((url) => !hasAllowedImageExtension(url));
-  const directImageUrls = inputUrls.filter((url) => hasAllowedImageExtension(url));
-
-  return {
-    nonDirectImageUrls,
-    directImageUrls,
-    exportImageUrls: [...directImageUrls],
-  };
-};
+const buildMMarketImageUrls = (inputUrls: string[]) => ({
+  nonDirectImageUrls: inputUrls.filter((url) => !directMMarketPhoto(url)),
+  exportImageUrls: inputUrls.filter((url) => directMMarketPhoto(url)),
+});
 
 const buildMMarketProductListWhere = async (input: {
   organizationId: string;
@@ -692,27 +671,6 @@ const decryptToken = (encrypted: string) => {
   decipher.setAuthTag(fromBase64Url(tagPart));
   const decrypted = Buffer.concat([decipher.update(fromBase64Url(dataPart)), decipher.final()]);
   return decrypted.toString("utf8");
-};
-
-const collectImageUrls = (product: {
-  photoUrl: string | null;
-  images: Array<{ url: string; position: number }>;
-}) => {
-  const ordered = [...product.images]
-    .sort((a, b) => a.position - b.position)
-    .map((item) => item.url?.trim() ?? "")
-    .filter(Boolean);
-  const source = [product.photoUrl?.trim() ?? "", ...ordered].filter(Boolean);
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const value of source) {
-    if (seen.has(value)) {
-      continue;
-    }
-    seen.add(value);
-    result.push(value);
-  }
-  return result;
 };
 
 const resolveStoredIntegrationStatus = (input: {
@@ -1088,6 +1046,7 @@ const buildMMarketErrorReport = (input: {
   payloadBytes: number;
   payloadStats: Record<string, unknown>;
   reason?: string;
+  photoIssue?: Record<string, unknown>;
   remoteResponse?: MMarketRemoteErrorResponse | null;
   networkError?: MMarketNetworkErrorDetails | null;
 }) => ({
@@ -1096,6 +1055,7 @@ const buildMMarketErrorReport = (input: {
   endpoint: MMARKET_IMPORT_ENDPOINTS[input.environment],
   requestIdempotencyKey: input.requestIdempotencyKey,
   reason: input.reason,
+  ...(input.photoIssue ? { photoIssue: input.photoIssue } : {}),
   store: input.preflight.store,
   payloadBytes: input.payloadBytes,
   summary: input.preflight.summary,
@@ -1350,12 +1310,12 @@ const buildMMarketExportPlan = async (input: {
       addIssue(issues, "SHORT_DESCRIPTION");
     }
 
-    const imageUrls = collectImageUrls(product);
+    const imageUrls = mMarketPhotoSources(product);
     const { nonDirectImageUrls, exportImageUrls } = buildMMarketImageUrls(imageUrls);
     if (nonDirectImageUrls.length > 0) {
       addIssue(issues, "NON_DIRECT_IMAGE_URL");
     }
-    if (exportImageUrls.length < MMARKET_MIN_IMAGES) {
+    if (exportImageUrls.length < MMARKET_REQUIRED_PHOTOS) {
       addIssue(issues, "INVALID_IMAGES_COUNT");
     }
 
@@ -1694,6 +1654,39 @@ export const getMMarketSavedToken = async (organizationId: string) => {
 
   return {
     apiToken: decryptToken(integration.apiTokenEncrypted),
+  };
+};
+
+export const previewMMarketPhotos = async (input: {
+  organizationId: string;
+  storeId: string;
+  productId: string;
+}) => {
+  await assertMarketplaceFeature(input.organizationId);
+  const product = await prisma.product.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      id: input.productId,
+      isDeleted: false,
+      ...buildStoreProductWhere(input.storeId),
+    },
+    select: {
+      sku: true,
+      category: true,
+      photoUrl: true,
+      images: { select: { url: true, position: true }, orderBy: { position: "asc" } },
+    },
+  });
+  if (!product) throw new AppError("productNotFound", "NOT_FOUND", 404);
+  const [result] = await prepareMMarketPhotos(
+    input.organizationId,
+    [{ sku: product.sku, images: mMarketPhotoSources(product) }],
+    true,
+  );
+  return {
+    ...result,
+    category: product.category?.trim() || null,
+    required: MMARKET_REQUIRED_PHOTOS,
   };
 };
 
@@ -3481,6 +3474,20 @@ export const runMMarketExportJob = async (
       throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
     }
 
+    const prepared = await prepareMMarketPhotos(job.orgId, plan.payload.products);
+    // The catalog can change while we download images. Never send stale stock
+    // or prices, even if the connection and worker lease are still valid.
+    const current = await readMMarketExportConnection(job.orgId);
+    if (!current || exportConnectionRevision(current) !== reviewed.revision) {
+      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
+    }
+    const checked = await buildReviewedMMarketCatalog(job.orgId, current);
+    if (!checked.plan.preflight.canExport || checked.reviewKey !== reviewed.reviewKey) {
+      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
+    }
+    plan.payload = { products: prepared };
+    plan.payloadStats = { ...plan.payloadStats, payloadBytes: getPayloadBytes(plan.payload) };
+
     await authorizeMarketplaceExchange({
       organizationId: job.orgId,
       channel: "MMARKET",
@@ -3621,6 +3628,8 @@ export const runMMarketExportJob = async (
             payloadBytes: getPayloadBytes(plan.payload),
             payloadStats: plan.payloadStats,
             reason: message,
+            ...(error instanceof AppError && error.message.startsWith("mMarketPhoto")
+              ? { photoIssue: error.details } : {}),
             remoteResponse,
             networkError,
           })

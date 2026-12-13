@@ -10,7 +10,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
 import { MMarketEnvironment, MMarketExportJobStatus } from "@prisma/client";
 
-import { InventoryProductThumbnail } from "@/components/inventory/inventory-line-presentation";
+import { MMarketPhotoIssue, MMarketPhotoPreview } from "./photo-preview";
 import { PageHeader } from "@/components/page-header";
 import { QueryErrorState } from "@/components/query-error-state";
 import {
@@ -105,8 +105,6 @@ type MMarketBulkProgressState = {
   items: MMarketBulkProgressItem[];
 };
 
-const productThumbnailClassName =
-  "flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-secondary/60";
 const sectionClassName =
   "bazaar-admin-surface scroll-mt-[calc(9rem+var(--mobile-top-safe-area))] md:scroll-mt-24";
 
@@ -1377,6 +1375,7 @@ const MMarketSettingsPage = () => {
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">{t("productsSelection.subtitle")}</p>
           <p className="text-xs text-muted-foreground">{t("productsSelection.note")}</p>
+          <p className="text-sm text-muted-foreground">{t("photos.hint")}</p>
 
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <Field label={t("storeScope.bazaarStore")} htmlFor="m-market-store">
@@ -1639,10 +1638,7 @@ const MMarketSettingsPage = () => {
                               ) : null}
                               <TableCell className="font-mono text-xs">{product.sku}</TableCell>
                               <TableCell>
-                                <InventoryProductThumbnail
-                                  imageUrl={product.imageUrl}
-                                  className={productThumbnailClassName}
-                                />
+                                <MMarketPhotoPreview key={activeStoreId} product={product} storeId={activeStoreId} />
                               </TableCell>
                               <TableCell className="font-medium">{product.name}</TableCell>
                               <TableCell>{product.category ?? "-"}</TableCell>
@@ -1706,7 +1702,7 @@ const MMarketSettingsPage = () => {
                 <div className="bazaar-admin-mobile-card p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-start gap-3">
-                      <InventoryProductThumbnail imageUrl={product.imageUrl} className={productThumbnailClassName} />
+                      <MMarketPhotoPreview key={activeStoreId} product={product} storeId={activeStoreId} />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-foreground">
                           {product.name}
@@ -2099,6 +2095,7 @@ const MMarketSettingsPage = () => {
                         </span>
                       </div>
                       <MarketplaceSubscriptionFailure report={job.errorReportJson} />
+                      <MMarketPhotoIssue report={job.errorReportJson} />
                       {job.status === MMarketExportJobStatus.TIMED_OUT ? (
                         <p className="text-xs text-muted-foreground">{t("history.timedOutHint")}</p>
                       ) : null}

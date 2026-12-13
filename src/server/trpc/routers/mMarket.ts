@@ -11,6 +11,7 @@ import {
   getMMarketSavedToken,
   getMMarketSettings,
   getMMarketExportJob,
+  previewMMarketPhotos,
   listMMarketProductIds,
   listMMarketProducts,
   listMMarketExportJobs,
@@ -170,6 +171,18 @@ export const mMarketRouter = router({
           page: input?.page,
           pageSize: input?.pageSize,
         });
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  previewPhotos: managerProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 30, prefix: "mmarket-photos" }))
+    .input(z.object({ storeId: z.string().min(1), productId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      try {
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
+        return await previewMMarketPhotos({ organizationId: ctx.user.organizationId, ...input });
       } catch (error) {
         throw toTRPCError(error);
       }

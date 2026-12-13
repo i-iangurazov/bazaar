@@ -119,6 +119,7 @@ vi.mock("@/lib/trpc", async () => {
     "mMarket.jobs",
     "mMarket.overview",
     "mMarket.preflight",
+    "mMarket.previewPhotos",
     "mMarket.products",
     "mMarket.revealToken",
     "mMarket.saveBranchMappings",

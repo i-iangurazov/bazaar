@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import sharp from "sharp";
+import { readCatalogPhotoBytes } from "@/server/services/productImageStorage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AttributeType,
@@ -11,6 +14,7 @@ import { runJob } from "@/server/jobs";
 import {
   __buildMMarketExportPlanForTests,
   assignDefaultCategoryToMMarketProducts,
+  previewMMarketPhotos,
   listMMarketProducts,
   requestMMarketExport,
   runMMarketCatalogPreflight,
@@ -21,6 +25,20 @@ import {
   updateMMarketProductSelection,
 } from "@/server/services/mMarket";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
+
+vi.mock("@/server/services/productImageStorage", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/server/services/productImageStorage")>(),
+  readCatalogPhotoBytes: vi.fn(async (url: string) => {
+    const [r, g, b] = createHash("sha256").update(url).digest();
+    return sharp({ create: { width: 20, height: 10, channels: 3, background: { r, g, b } } })
+      .png().toBuffer();
+  }),
+  uploadProductImageBuffer: vi.fn(async ({ buffer }: { buffer: Buffer }) => {
+    const { width, height, format } = await sharp(buffer).metadata();
+    expect({ width, height, format }).toEqual({ width: 1200, height: 1200, format: "jpeg" });
+    return { url: "https://media.example.com/" + createHash("sha256").update(buffer).digest("hex") + ".jpg", managed: true };
+  }),
+}));
 
 const describeDb = shouldRunDbTests ? describe : describe.skip;
 
@@ -626,6 +644,66 @@ describeDb("m-market integration", () => {
     expect(finished.status).toBe(MMarketExportJobStatus.FAILED);
     expect(finished.errorReportJson).toMatchObject({ outcomeUnknown: false });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("previews the same ordered squares as export without changing the product or stock", async () => {
+    const { org, product, store, adminUser } = await prepareReadyMMarketData();
+    const input = { organizationId: org.id, productId: product.id, storeId: store.id };
+    const readState = () => prisma.product.findUniqueOrThrow({
+      where: { id: product.id },
+      include: { images: { orderBy: { position: "asc" } }, storePrices: true, inventorySnapshots: true },
+    });
+    const before = await readState();
+    await expect(previewMMarketPhotos({ ...input, storeId: "other" })).rejects.toMatchObject({
+      message: "productNotFound",
+    });
+    const review = await previewMMarketPhotos(input);
+    expect(review.category).toBe("Phones");
+    expect(review.images).toHaveLength(3);
+    const original = (await __buildMMarketExportPlanForTests(org.id)).payload.products[0];
+    const post = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", post);
+    const { job } = await requestReviewedExport({
+      organizationId: org.id, actorId: adminUser.id, requestId: "square-photos",
+    });
+    await runMMarketExportJob({ jobId: job.id });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(post.mock.calls[0][1].body).products).toEqual([
+      { ...original, images: review.images },
+    ]);
+    expect(await readState()).toEqual(before);
+  });
+
+  it("stops before dispatch if stock changes while images are being prepared", async () => {
+    const { org, product, adminUser, store } = await prepareReadyMMarketData();
+    const { job } = await requestReviewedExport({
+      organizationId: org.id, actorId: adminUser.id, requestId: "changed-during-photos",
+    });
+    vi.mocked(readCatalogPhotoBytes).mockImplementationOnce(async () => {
+      await prisma.inventorySnapshot.update({
+        where: { storeId_productId_variantKey: { storeId: store.id, productId: product.id, variantKey: "BASE" } },
+        data: { onHand: { increment: 1 } },
+      });
+      return sharp({ create: { width: 12, height: 8, channels: 3, background: "black" } }).png().toBuffer();
+    });
+    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketExportPlanChanged");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("never sends a partial snapshot on a photo failure and reports the SKU", async () => {
+    const { org, product, adminUser } = await prepareReadyMMarketData();
+    const post = vi.fn();
+    vi.stubGlobal("fetch", post);
+    const { job } = await requestReviewedExport({
+      organizationId: org.id, actorId: adminUser.id, requestId: "photo-error",
+    });
+    vi.mocked(readCatalogPhotoBytes).mockRejectedValueOnce(new Error("broken image"));
+    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketPhotoFailed");
+    expect(post).not.toHaveBeenCalled();
+    const failed = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(failed.errorReportJson).toMatchObject({
+      reason: "mMarketPhotoFailed", photoIssue: { sku: product.sku, photo: 1 },
+    });
   });
 
   it("claims a queued export once under concurrent worker dispatch", async () => {
