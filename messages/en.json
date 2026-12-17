@@ -2149,6 +2149,7 @@
       "clearToken": "Remove token",
       "showToken": "Show token",
       "hideToken": "Hide token",
+      "editSavedToken": "Replace token",
       "replaceToken": "Paste a new token to replace it",
       "modeHelp": "Select the mode that MMarket issued the token for.",
       "changeModeHint": "Use a new token to switch modes.",

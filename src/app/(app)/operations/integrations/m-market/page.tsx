@@ -5,7 +5,7 @@ import {
 } from "@/components/billing/marketplace-plan-notice";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
 import { MMarketEnvironment, MMarketExportJobStatus } from "@prisma/client";
@@ -213,6 +213,7 @@ const MMarketSettingsPage = () => {
     onSuccess: async () => {
       setPreflightFresh(false);
       setApiToken("");
+      setEditingToken(false);
       setShowApiToken(false);
       await Promise.all([settingsQuery.refetch(), jobsQuery.refetch()]);
       toast({ variant: "success", description: t("connection.saved") });
@@ -348,6 +349,7 @@ const MMarketSettingsPage = () => {
 
   const [environment, setEnvironment] = useState<MMarketEnvironment>(MMarketEnvironment.DEV);
   const [apiToken, setApiToken] = useState("");
+  const [editingToken, setEditingToken] = useState(false);
   const [showApiToken, setShowApiToken] = useState(false);
   const [branchMappings, setBranchMappings] = useState<Record<string, string>>({});
   const [preflightFresh, setPreflightFresh] = useState(false);
@@ -360,6 +362,9 @@ const MMarketSettingsPage = () => {
   >("all");
   const [productsPage, setProductsPage] = useState(1);
   const [productsPageSize, setProductsPageSize] = useState(10);
+  const selectionScope = JSON.stringify([activeStoreId, productSearch.trim(), productSelectionFilter]);
+  const currentSelectionScope = useRef(selectionScope);
+  currentSelectionScope.current = selectionScope;
   const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
   const [selectingAllProducts, setSelectingAllProducts] = useState(false);
   const hasActiveExportJob =
@@ -379,7 +384,7 @@ const MMarketSettingsPage = () => {
     },
     {
       enabled: canView && Boolean(activeStoreId),
-      keepPreviousData: true,
+      keepPreviousData: false,
       refetchInterval: hasActiveExportJob ? 5_000 : false,
     },
   );
@@ -460,6 +465,7 @@ const MMarketSettingsPage = () => {
 
   useEffect(() => {
     setProductsPage(1);
+    setSelectedProductIds(new Set());
   }, [productSearch, productSelectionFilter]);
 
   useEffect(() => {
@@ -895,7 +901,7 @@ const MMarketSettingsPage = () => {
         search: productSearch.trim() || undefined,
         selection: productSelectionFilter,
       });
-      setSelectedProductIds(new Set(ids));
+      if (currentSelectionScope.current === selectionScope) setSelectedProductIds(new Set(ids));
     } catch (error) {
       toast({
         variant: "error",
@@ -971,7 +977,7 @@ const MMarketSettingsPage = () => {
         search: productSearch.trim() || undefined,
         selection: productSelectionFilter,
       });
-      await startDescriptionGenerationForIds(ids);
+      if (currentSelectionScope.current === selectionScope) await startDescriptionGenerationForIds(ids);
     } catch (error) {
       toast({
         variant: "error",
@@ -1249,22 +1255,35 @@ const MMarketSettingsPage = () => {
                 </Select>
               </Field>
               <Field label={t("connection.token")} htmlFor="m-market-token">
-                <PasswordInput
-                  id="m-market-token"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  maxLength={4096}
-                  visible={showApiToken}
-                  onVisibleChange={setShowApiToken}
-                  value={apiToken}
-                  onChange={(event) => setApiToken(event.target.value)}
-                  placeholder={t(hasToken ? "connection.replaceToken" : "connection.tokenPlaceholder")}
-                  disabled={saveConnectionMutation.isLoading}
-                  toggleDisabled={!apiToken.length || saveConnectionMutation.isLoading}
-                  showLabel={t("connection.showToken")}
-                  hideLabel={t("connection.hideToken")}
-                />
+                {hasToken && !editingToken ? (
+                  <Button
+                    id="m-market-token"
+                    aria-label={t("connection.editSavedToken")}
+                    type="button"
+                    variant="secondary"
+                    disabled={saveConnectionMutation.isLoading || hasActiveExportJob}
+                    onClick={() => setEditingToken(true)}
+                  >
+                    {t("connection.editSavedToken")}
+                  </Button>
+                ) : (
+                  <PasswordInput
+                    id="m-market-token"
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={4096}
+                    visible={showApiToken}
+                    onVisibleChange={setShowApiToken}
+                    value={apiToken}
+                    onChange={(event) => setApiToken(event.target.value)}
+                    placeholder={t(hasToken ? "connection.replaceToken" : "connection.tokenPlaceholder")}
+                    disabled={saveConnectionMutation.isLoading}
+                    toggleDisabled={!apiToken.length || saveConnectionMutation.isLoading}
+                    showLabel={t("connection.showToken")}
+                    hideLabel={t("connection.hideToken")}
+                  />
+                )}
                 {hasToken && environment !== savedEnvironment ? (
                   <p className="text-xs text-muted-foreground">{t("connection.changeModeHint")}</p>
                 ) : null}
@@ -1275,7 +1294,19 @@ const MMarketSettingsPage = () => {
           )}
 
           <FormActions className="flex-col justify-start">
-            {canManageConnection ? (
+            {canManageConnection && hasToken && editingToken ? (
+              <Button type="button" variant="secondary" disabled={saveConnectionMutation.isLoading}
+                onClick={() => {
+                  setApiToken("");
+                  setShowApiToken(false);
+                  setEditingToken(false);
+                  if (savedEnvironment) setEnvironment(savedEnvironment);
+                }}
+              >
+                {tCommon("cancel")}
+              </Button>
+            ) : null}
+            {canManageConnection && (!hasToken || editingToken) ? (
               <Button
                 type="button"
                 onClick={handleSaveConnection}
@@ -1420,19 +1451,19 @@ const MMarketSettingsPage = () => {
               <p className="text-xs text-muted-foreground">
                 {t("productsSelection.metrics.total")}
               </p>
-              <p className="text-lg font-semibold">{productSummary?.totalProducts ?? 0}</p>
+              <p className="text-lg font-semibold">{productSummary?.totalProducts ?? "…"}</p>
             </div>
             <div className="bazaar-admin-info-tile">
               <p className="text-xs text-muted-foreground">
                 {t("productsSelection.metrics.included")}
               </p>
-              <p className="text-lg font-semibold">{productSummary?.includedProducts ?? 0}</p>
+              <p className="text-lg font-semibold">{productSummary?.includedProducts ?? "…"}</p>
             </div>
             <div className="bazaar-admin-info-tile">
               <p className="text-xs text-muted-foreground">
                 {t("productsSelection.metrics.excluded")}
               </p>
-              <p className="text-lg font-semibold">{productSummary?.excludedProducts ?? 0}</p>
+              <p className="text-lg font-semibold">{productSummary?.excludedProducts ?? "…"}</p>
             </div>
           </div>
 

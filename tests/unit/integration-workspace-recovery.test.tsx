@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   role: "ADMIN",
   failed: "",
   emptyStores: false,
+  existingToken: false,
   retries: [] as string[],
   queries: [] as Array<{ path: string; enabled: boolean }>,
   mutate: vi.fn(),
@@ -187,7 +188,7 @@ vi.mock("@/lib/trpc", async () => {
         if (path === "mMarket.settings")
           data = {
             canManageConnection: state.role === "ADMIN",
-            integration: { environment: "DEV", hasToken: false, configured: false },
+            integration: { environment: "DEV", hasToken: state.existingToken, configured: state.existingToken },
             stores: state.emptyStores ? noMMarketStores : mMarketStores,
             cooldown: { active: false, remainingSeconds: 0, nextAllowedAt: null },
           };
@@ -248,6 +249,18 @@ import OMarket from "@/app/(app)/operations/integrations/o-market/page";
 import Studio from "@/app/(app)/operations/integrations/product-image-studio/page";
 import { EmailMarketingWorkspace as Email } from "@/app/(app)/operations/integrations/email-marketing/workspace";
 
+it("keeps the saved MMarket token out of browser autofill unless replacement is requested", () => {
+  state.existingToken = true;
+  render(<MMarket />);
+  const tokenInput = () => screen.queryByPlaceholderText("mMarketSettings.connection.replaceToken");
+  expect(tokenInput()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "mMarketSettings.connection.editSavedToken" }));
+  expect(tokenInput()?.getAttribute("autocomplete")).toBe("new-password");
+  fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+  expect(tokenInput()).toBeNull();
+  expect(state.mutate).not.toHaveBeenCalled();
+});
+
 it("loads the MMarket preparation on demand and retries it without writing or exporting", () => {
   state.failed = "mMarket.preparation";
   render(<MMarket />);
@@ -266,6 +279,7 @@ beforeEach(() => {
   state.role = "ADMIN";
   state.failed = "";
   state.emptyStores = false;
+  state.existingToken = false;
   state.retries = [];
   state.queries = [];
   Object.defineProperty(window, "matchMedia", {
