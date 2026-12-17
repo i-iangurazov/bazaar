@@ -1,5 +1,10 @@
 # Working agreement for Bazaar improvements
 
+## MMarket catalog
+
+- One usable product photo is sufficient (provider clarification, 2026-12-17). Keep preparation, preview, export and translations consistent. Preserve additional distinct images, never pad with duplicates, and fit copies to 1200 × 1200 without cropping or changing originals.
+- Verify the complete catalog by SKU and mapped branch before submission. Retain previously sent products, surface price conflicts and missing facts, and verify moderation in the seller portal. Keep the merchant's prices and inventory unchanged.
+
 ## Shared improvement branch
 
 - Collect product improvements on `codex/playground`. It was created from the freshly fetched `origin/main` at `6aadb6c8947b82df7632fdd0ef4d82eddbd72e47` on 2026-10-21.

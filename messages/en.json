@@ -2108,7 +2108,7 @@
       "branchForStore": "Branch ID for {store}"
     },
     "photos": {
-      "hint": "Bazaar fits photos into a 1:1 square without cropping during export. Select a photo to preview the result and category.",
+      "hint": "One photo is enough. Bazaar fits it into a square without cropping. Select a photo to preview it.",
       "preview": "Preview MMarket photos for {name}",
       "title": "MMarket photos",
       "loading": "Preparing square photos…",
@@ -2118,10 +2118,10 @@
       "missingCategory": "Set a product category",
       "alt": "{name}, photo {index}",
       "originals": "1200 × 1200 copies with white padding. The original product photos stay unchanged.",
-      "missing": "{count} of {required} distinct photos. Add the missing photos to the product.",
+      "missing": "Photos {count}/{required}. Add a photo to the product.",
       "replacement": "Previously submitted. To replace photos, MMarket requires removing the old images in the seller portal first. Check the assigned category there too.",
       "issue": "{sku} · Could not prepare photo {index}. Export stopped.",
-      "duplicates": "{sku} · Three different photos are required. Export stopped."
+      "duplicates": "{sku} · No usable photo. Export stopped."
     },
     "productsSelection": {
       "title": "Products for MMarket",
@@ -2232,7 +2232,7 @@
       "MISSING_PRICE": "Missing price",
       "MISSING_CATEGORY": "Missing category",
       "SHORT_DESCRIPTION": "The description needs at least 50 characters",
-      "INVALID_IMAGES_COUNT": "At least 3 direct photo URLs are required",
+      "INVALID_IMAGES_COUNT": "Add at least one product photo",
       "NON_DIRECT_IMAGE_URL": "Use direct photo links ending in .jpg, .png or .webp",
       "MISSING_STOCK_MAPPING": "At least one store is missing an MMarket branch ID",
       "MISSING_SPECS": "Required product specifications are missing",
@@ -6685,7 +6685,7 @@
     "mMarketExportInProgress": "Wait for the MMarket export to finish before changing connection settings.",
     "mMarketRemoteRequestFailed": "M market remote request failed.",
     "mMarketPhotoFailed": "Could not prepare the photos. Check the original files and try again.",
-    "mMarketPhotoCount": "Three different photos are required. Export stopped.",
+    "mMarketPhotoCount": "No usable photo. Export stopped.",
     "mMarketExportFailed": "M market export failed.",
     "bakaiStoreNotConfigured": "Bakai store not configured",
     "bakaiStorePreflightFailed": "Bakai store preflight failed.",

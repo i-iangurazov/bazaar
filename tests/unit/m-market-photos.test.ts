@@ -95,7 +95,7 @@ describe("MMarket channel photos", () => {
 });
 
 describe("MMarket photo cache", () => {
-  it("reuses only this organization's versioned channel files and blocks repeated content", async () => {
+  it("reuses only this organization's versioned channel files and collapses repeats to one valid image", async () => {
     const redis = await import("@/server/redis");
     const { prepareMMarketPhotos } = await import("@/server/services/mMarketPhotos");
     const host = "https://photos.example.org";
@@ -116,7 +116,11 @@ describe("MMarket photo cache", () => {
       const [prepared] = await prepareMMarketPhotos("one", [listing]);
       expect(prepared.images).toEqual(hashes.map((x) => root + "mmarket-v1/" + x + ".jpg"));
       expect(listing.images[0]).toContain("product/");
-      await expect(prepareMMarketPhotos("one", [listing])).rejects.toThrow("mMarketPhotoCount");
+      const [single] = await prepareMMarketPhotos("one", [listing]);
+      expect(single.images).toEqual([root + "mmarket-v1/" + hashes[0] + ".jpg"]);
+      await expect(prepareMMarketPhotos("one", [{ sku: "empty", images: [] }])).rejects.toThrow(
+        "mMarketPhotoCount",
+      );
       expect(mget).toHaveBeenCalledTimes(2);
     } finally {
       vi.restoreAllMocks();

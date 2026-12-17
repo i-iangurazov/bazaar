@@ -19,7 +19,7 @@ Send one HTTPS `POST` with `Authorization: Token <token>`, `Content-Type: applic
 | `price` | Numeric selling price. |
 | `category` | Category name. |
 | `description` | At least 50 characters. |
-| `images` | At least 3 direct image URLs ending in `.jpg`, `.png`, or `.webp`. MMarket instructs sellers to remove prior images in its cabinet before importing replacements. |
+| `images` | One or more direct image URLs (provider clarification, 2026-12-17) ending in `.jpg`, `.png`, or `.webp`. MMarket instructs sellers to remove prior images in its cabinet before importing replacements. |
 | `stock` | Branch entries with a string `branch_id` and numeric `quantity`. |
 | `specs` | Key/value pairs. The listed mandatory keys are `Тип`, `Производители`, `Модель`, and `Цвет`. |
 | `discount` | Optional numeric amount to subtract from the price. |
@@ -57,6 +57,6 @@ The Авантехник pilot awaits confirmation of seller approval, the match
 
 In the MMarket integration, select the product thumbnail to see its outgoing category and square JPEG copies. This step does not send the catalog. Export also prepares these copies automatically, including when nobody opened the preview. The cover comes first. Bazaar honours camera orientation and fits each full image onto a white 1200 × 1200 canvas. It keeps product photos, prices, stock and other channels unchanged.
 
-Preflight checks distinct direct URLs. The worker verifies the actual raster and rejects a set with fewer than three distinct rendered images. If a photo fails to load, decode or save to public HTTPS storage, the worker stops before the marketplace request. The job report identifies the SKU and, where applicable, the photo number. Correct the input in Bazaar and check the preview again. Managed copies live in the organization’s dedicated `products/mmarket-v1` prefix. Mutable external URLs are read again at export.
+Preflight checks distinct direct URLs. The worker verifies the actual raster and requires at least one rendered image and removes duplicates without padding. If a photo fails to load, decode or save to public HTTPS storage, the worker stops before the marketplace request. The job report identifies the SKU and, where applicable, the photo number. Correct the input in Bazaar and check the preview again. Managed copies live in the organization’s dedicated `products/mmarket-v1` prefix. Mutable external URLs are read again at export.
 
 For an existing listing, the [MMarket import guide](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532) requires removal of previous images before importing replacements. Bazaar does not delete remote photos. The outgoing category is a name. Check the seller portal for the actual classification and moderation result. A completed import alone does not establish either.

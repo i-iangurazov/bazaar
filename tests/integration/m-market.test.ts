@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
+import type * as ProductImageStorage from "@/server/services/productImageStorage";
 import { readCatalogPhotoBytes } from "@/server/services/productImageStorage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,7 +28,7 @@ import {
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
 vi.mock("@/server/services/productImageStorage", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/server/services/productImageStorage")>(),
+  ...await importOriginal<typeof ProductImageStorage>(),
   readCatalogPhotoBytes: vi.fn(async (url: string) => {
     const [r, g, b] = createHash("sha256").update(url).digest();
     return sharp({ create: { width: 20, height: 10, channels: 3, background: { r, g, b } } })
@@ -405,25 +406,25 @@ describeDb("m-market integration", () => {
     expect(refreshedExcludedProduct?.category).toBeNull();
   });
 
-  it("requires three direct images without padding placeholders", async () => {
-    const { org, product } = await prepareReadyMMarketData();
+  it("accepts one photo without padding and preserves additional images in order", async () => {
+    const { org, product, store } = await prepareReadyMMarketData();
     const ready = await __buildMMarketExportPlanForTests(org.id);
     expect(ready.payload.products[0]?.images).toEqual([
       "https://cdn.example.com/images/test-1.jpg",
       "https://cdn.example.com/images/test-2.jpg",
       "https://cdn.example.com/images/test-3.png",
     ]);
-    const firstImage = await prisma.productImage.findFirst({ where: { productId: product.id } });
-    if (!firstImage) {
-      throw new Error("missing image");
-    }
-
-    await prisma.productImage.delete({ where: { id: firstImage.id } });
-
+    await prisma.productImage.deleteMany({ where: { productId: product.id } });
     const plan = await __buildMMarketExportPlanForTests(org.id);
-    expect(plan.preflight.canExport).toBe(false);
-    expect(plan.preflight.failedProducts[0]?.issues).toContain("INVALID_IMAGES_COUNT");
-    expect(plan.payload.products).toHaveLength(0);
+    expect(plan.preflight.canExport).toBe(true);
+    expect(plan.payload.products[0]?.images).toEqual(["https://cdn.example.com/images/test-1.jpg"]);
+    const preview = await previewMMarketPhotos({
+      organizationId: org.id,
+      productId: product.id,
+      storeId: store.id,
+    });
+    expect(preview.required).toBe(1);
+    expect(preview.images).toHaveLength(1);
   });
 
   it("enforces the 50-character description threshold", async () => {
@@ -646,8 +647,11 @@ describeDb("m-market integration", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("previews the same ordered squares as export without changing the product or stock", async () => {
+  it.each([1, 3])("previews and sends %i photos without changing the product or stock", async (count) => {
     const { org, product, store, adminUser } = await prepareReadyMMarketData();
+    if (count === 1) {
+      await prisma.productImage.deleteMany({ where: { productId: product.id } });
+    }
     const input = { organizationId: org.id, productId: product.id, storeId: store.id };
     const readState = () => prisma.product.findUniqueOrThrow({
       where: { id: product.id },
@@ -659,7 +663,7 @@ describeDb("m-market integration", () => {
     });
     const review = await previewMMarketPhotos(input);
     expect(review.category).toBe("Phones");
-    expect(review.images).toHaveLength(3);
+    expect(review.images).toHaveLength(count);
     const original = (await __buildMMarketExportPlanForTests(org.id)).payload.products[0];
     const post = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", post);

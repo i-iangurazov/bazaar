@@ -1,5 +1,5 @@
 // The preparation screen, store selection and the export worker share this contract.
-export const MMARKET_REQUIRED_PHOTOS = 3;
+export const MMARKET_REQUIRED_PHOTOS = 1;
 
 export const directMMarketPhoto = (value: string) => {
   try {
