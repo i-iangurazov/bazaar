@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useSession } from "next-auth/react";
 import { MMarketEnvironment, MMarketExportJobStatus } from "@prisma/client";
 
+import { MMarketCatalogPreparation } from "./catalog-preparation";
 import { MMarketPhotoIssue, MMarketPhotoPreview } from "./photo-preview";
 import { PageHeader } from "@/components/page-header";
 import { QueryErrorState } from "@/components/query-error-state";
@@ -1367,6 +1368,16 @@ const MMarketSettingsPage = () => {
           {hasActiveExportJob ? <p className="text-xs text-muted-foreground">{t("export.inProgress")}</p> : null}
         </CardContent>
       </Card>
+
+      <MMarketCatalogPreparation
+        key={session?.user?.organizationId}
+        busy={hasActiveExportJob || updateProductsMutation.isLoading}
+        onInclude={canEdit ? (storeId, productIds) => {
+          if (hasActiveExportJob || updateProductsMutation.isLoading) return;
+          setActiveStoreId(storeId);
+          updateProductsMutation.mutate({ storeId, productIds, included: true });
+        } : undefined}
+      />
 
       <Card id={mMarketSection("products")} tabIndex={-1} className={sectionClassName}>
         <CardHeader className="bazaar-admin-section-header">

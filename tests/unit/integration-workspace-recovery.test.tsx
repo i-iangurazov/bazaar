@@ -119,6 +119,7 @@ vi.mock("@/lib/trpc", async () => {
     "mMarket.jobs",
     "mMarket.overview",
     "mMarket.preflight",
+    "mMarket.preparation",
     "mMarket.previewPhotos",
     "mMarket.products",
     "mMarket.revealToken",
@@ -216,6 +217,7 @@ vi.mock("@/lib/trpc", async () => {
         return {
           data: error ? undefined : data,
           error,
+          isError: Boolean(error),
           isLoading: !error && data === undefined,
           isFetching: enabled && !error && data === undefined,
           refetch: () => {
@@ -245,6 +247,18 @@ import MMarket from "@/app/(app)/operations/integrations/m-market/page";
 import OMarket from "@/app/(app)/operations/integrations/o-market/page";
 import Studio from "@/app/(app)/operations/integrations/product-image-studio/page";
 import { EmailMarketingWorkspace as Email } from "@/app/(app)/operations/integrations/email-marketing/workspace";
+
+it("loads the MMarket preparation on demand and retries it without writing or exporting", () => {
+  state.failed = "mMarket.preparation";
+  render(<MMarket />);
+  const read = () => state.queries.some((entry) => entry.path === state.failed && entry.enabled);
+  expect(read()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "mMarketPreparation.start" }));
+  expect(read()).toBe(true);
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "common.tryAgain" }));
+  expect(state.retries).toEqual(["mMarket.preparation"]);
+  expect(state.mutate).not.toHaveBeenCalled();
+});
 
 afterEach(cleanup);
 beforeEach(() => {

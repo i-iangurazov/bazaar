@@ -1,3 +1,4 @@
+import { MMARKET_BASE_TEMPLATE_DEFINITIONS, normalizeSpecLabel, toSpecString } from "./mMarketCatalogFields";
 import { directMMarketPhoto, mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
 import { prepareMMarketPhotos } from "./mMarketPhotos";
 import { withAiOperationBudget } from "@/server/billing/aiOperationBudget";
@@ -327,33 +328,6 @@ const hasExplicitMMarketProductSelection = async (
   return Boolean(scopedSelection);
 };
 
-const MMARKET_BASE_TEMPLATE_DEFINITIONS = [
-  {
-    key: "mmarket_type",
-    labelRu: "Тип",
-    labelKg: "Түрү",
-    type: "TEXT" as const,
-  },
-  {
-    key: "mmarket_color",
-    labelRu: "Цвет",
-    labelKg: "Түсү",
-    type: "TEXT" as const,
-  },
-  {
-    key: "mmarket_manufacturer",
-    labelRu: "Производители",
-    labelKg: "Өндүрүүчү",
-    type: "TEXT" as const,
-  },
-  {
-    key: "mmarket_model",
-    labelRu: "Модель",
-    labelKg: "Модели",
-    type: "TEXT" as const,
-  },
-] as const;
-
 const normalizeBranchId = (value?: string | null) => value?.trim() ?? "";
 
 const normalizeStoreId = (value?: string | null) => value?.trim() ?? "";
@@ -494,13 +468,6 @@ const loadMMarketRetailPrices = async (
   return retailPrices;
 };
 
-const normalizeSpecLabel = (value?: string | null) =>
-  (value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/ё/g, "е")
-    .replace(/[^\p{L}\p{N}]+/gu, "");
-
 const resolveAutofillKind = (input: {
   labelRu?: string | null;
   attributeKey?: string | null;
@@ -584,29 +551,6 @@ const normalizeNumber = (value: unknown) => {
   if (typeof value === "string") {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-};
-
-const toSpecString = (value: unknown): string | null => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed.length ? trimmed : null;
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (Array.isArray(value)) {
-    const normalized = value
-      .map((item) => toSpecString(item))
-      .filter((item): item is string => Boolean(item));
-    if (!normalized.length) {
-      return null;
-    }
-    return normalized.join(", ");
   }
   return null;
 };

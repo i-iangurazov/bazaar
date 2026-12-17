@@ -1,6 +1,7 @@
 import { MMarketEnvironment, ProductDescriptionGenerationSource } from "@prisma/client";
 import { z } from "zod";
 
+import { getMMarketPreparation } from "@/server/services/mMarketPreparation";
 import { locales } from "@/lib/locales";
 import {
   assignDefaultCategoryToMMarketProducts,
@@ -45,6 +46,17 @@ const assertMMarketOrganizationAccess = (user: AuthUser, impersonator: AuthUser 
 };
 
 export const mMarketRouter = router({
+  preparation: managerProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-preparation" }))
+    .query(async ({ ctx }) => {
+      try {
+        const storeIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
+        return await getMMarketPreparation(ctx.user.organizationId, storeIds);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
   overview: managerProcedure.query(async ({ ctx }) => {
     try {
       const accessibleStoreIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
@@ -217,7 +229,7 @@ export const mMarketRouter = router({
     .input(
       z.object({
         storeId: z.string().min(1),
-        productIds: z.array(z.string().min(1)).min(1).max(500),
+        productIds: z.array(z.string().min(1)).min(1).max(5_000),
         included: z.boolean(),
       }),
     )
