@@ -60,6 +60,8 @@ import { trpc } from "@/lib/trpc";
 import type { MMarketPreparation } from "@/server/services/mMarketPreparation";
 
 import { DraftPreview } from "./draft-preview";
+import { DraftPhotoJobNotice, useDraftPhotoJob } from "./draft-photo-job";
+import { translateError } from "@/lib/translateError";
 
 type Product = Pick<MMarketPreparation["rows"][number], "productId" | "name" | "sku"> & {
   reasons?: readonly string[];
@@ -978,7 +980,12 @@ export function Editor({
   );
 }
 
-type WorkspaceProps = { products: Product[]; back: () => void; autoPrepare?: boolean };
+type WorkspaceProps = {
+  products: Product[];
+  back: () => void;
+  autoPrepare?: boolean;
+  initialFilter?: string;
+};
 export function CatalogDrafts(props: WorkspaceProps) {
   const { data, status } = useSession();
   const scope = draftCheckpointKey(data?.user?.organizationId ?? "", data?.user?.id ?? "");
@@ -1007,17 +1014,20 @@ function DraftWorkspace({
   products,
   back,
   autoPrepare,
+  initialFilter,
   scope,
 }: WorkspaceProps & { scope: string }) {
   const t = useTranslations("mMarketDrafts");
   const utils = trpc.useUtils();
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(initialFilter ?? "all");
   const [brandsOpen, setBrandsOpen] = useState(false);
   const prepare = trpc.mMarket.drafts.prepare.useMutation({ retry: false });
   const [filled, setFilled] = useState<number>();
   const match = trpc.mMarket.drafts.matchCategories.useMutation({ retry: false });
   const create = trpc.mMarket.drafts.create.useMutation({ retry: false });
-  const fill = trpc.mMarket.drafts.fill.useMutation({ retry: false });
+  const startPhotoJob = trpc.mMarket.drafts.startPhotoJob.useMutation({ retry: false });
+  const errors = useTranslations("errors");
+  const requestId = useRef<string | undefined>(undefined);
   const [summaries, setSummaries] = useState<Map<string, DraftSummary>>();
   const [editor, setEditor] = useState<EditorProduct>();
   const [preview, setPreview] = useState(false);
@@ -1039,12 +1049,40 @@ function DraftWorkspace({
     [confirmation, products],
   );
   const approved = options[slice];
+  useEffect(() => {
+    requestId.current = undefined;
+  }, [confirmation, slice]);
   const [retry, refresh] = useState(0);
   const mounted = useRef(false);
   const reload = useCallback(() => {
     setSummaries(undefined);
     refresh((n) => n + 1);
   }, []);
+  const photoJob = useDraftPhotoJob(reload);
+  const startPhotos = async () => {
+    if (!approved.length || approved.length > 2000 || !photoJob.canStart || startPhotoJob.isLoading)
+      return;
+    requestId.current ??= crypto.randomUUID();
+    try {
+      await startPhotoJob.mutateAsync({
+        requestId: requestId.current,
+        targets: approved.map(asTarget),
+        allowProvider: true,
+      });
+      // Legacy client-side checkpoints are recovered only with a fresh consent action.
+      const ids = new Set(approved.map((row) => row.productId));
+      const remaining = checkpoint.filter(
+        (slot) => slot.action !== "fill" || !ids.has(slot.productId),
+      );
+      saveDraftCheckpoint(scope, remaining);
+      setCheckpoint(remaining);
+      setConfirmation(undefined);
+      void photoJob.query.refetch();
+    } catch {
+      // Preserve the selection and the idempotency key. A lost response may have started a job.
+      void photoJob.query.refetch();
+    }
+  };
   useEffect(() => {
     let active = true;
     mounted.current = true;
@@ -1125,10 +1163,14 @@ function DraftWorkspace({
         : [],
     [checkpoint, matches, summaries],
   );
-  const failures = useMemo(
-    () => new Map(recoverable.flatMap((r) => (r.issue ? [[r.productId, r.issue] as const] : []))),
-    [recoverable],
-  );
+  const failures = useMemo(() => {
+    const failed = new Map<string, string>();
+    for (const row of photoJob.job?.failures ?? [])
+      if (row.errorMessage && summaries?.get(row.productId)?.revision === row.revision)
+        failed.set(row.productId, row.errorMessage);
+    for (const row of recoverable) if (row.issue) failed.set(row.productId, row.issue);
+    return failed;
+  }, [recoverable, photoJob.job?.failures, summaries]);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
     for (const p of matches) {
@@ -1170,7 +1212,7 @@ function DraftWorkspace({
   });
   const run = useCallback(
     async (action: DraftAction, targets: ReturnType<typeof asTarget>[]) => {
-      if (running.current || !targets.length || !scope) return;
+      if (action === "fill" || running.current || !targets.length || !scope) return;
       const controller = new AbortController();
       running.current = controller;
       if (action === "prepare") setFilled(0);
@@ -1196,7 +1238,7 @@ function DraftWorkspace({
             if (action === "create")
               return create.mutateAsync({ productIds: items.map((i) => i.productId) });
             if (action === "match") return match.mutateAsync({ targets: items });
-            return fill.mutateAsync({ ...items[0], allowProvider: true });
+            throw new Error("Unsupported local action");
           },
           report: (state, remaining) => {
             if (!mounted.current || running.current !== controller) return;
@@ -1215,11 +1257,11 @@ function DraftWorkspace({
         running.current = undefined;
       }
     },
-    [scope, checkpoint, prepare, create, fill, match, reload],
+    [scope, checkpoint, prepare, create, match, reload],
   );
   // Only a click on "Prepare" may create missing drafts. Never resume a paid action on mount.
   useEffect(() => {
-    if (!autoPrepare || !summaries || !scope || started.current) return;
+    if (!autoPrepare || !summaries || !scope || started.current || photoJob.running) return;
     started.current = true;
     const queuedIds = new Set(
       resumeDrafts(checkpoint, new Set(products.map((p) => p.productId)), summaries).map(
@@ -1232,7 +1274,7 @@ function DraftWorkspace({
       return [{ productId, revision: row?.revision ?? 0 }];
     });
     if (targets.length) void run("prepare", targets);
-  }, [autoPrepare, summaries, scope, checkpoint, products, run]);
+  }, [autoPrepare, summaries, scope, checkpoint, products, run, photoJob.running]);
   const resume = (action: DraftAction, slots: DraftSlot[]) => {
     if (action === "fill") {
       setSlice("all");
@@ -1334,7 +1376,7 @@ function DraftWorkspace({
         </div>
         {row ? (
           <div className="flex shrink-0 items-center gap-1">
-            {aiEnabled && canFillDraft(row) ? (
+            {aiEnabled && photoJob.canStart && canFillDraft(row) ? (
               <Button
                 type="button"
                 size="icon"
@@ -1413,7 +1455,7 @@ function DraftWorkspace({
                 {t("create", { count: pending.length })}
               </Button>
             ) : null}
-            {aiEnabled && eligible.length ? (
+            {aiEnabled && photoJob.canStart && eligible.length ? (
               <Button
                 type="button"
                 variant={pending.length ? "secondary" : "primary"}
@@ -1446,6 +1488,13 @@ function DraftWorkspace({
             : t("private")}
         </p>
       </div>
+      <DraftPhotoJobNotice
+        state={photoJob}
+        onFailures={() => {
+          setFilter("batchFailed");
+          setSearch("");
+        }}
+      />
       {problem ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           {problem}
@@ -1477,7 +1526,7 @@ function DraftWorkspace({
                     className="flex flex-wrap items-center gap-2 text-sm"
                   >
                     <span>{t(`batch.${action}`)}</span>
-                    {action === "fill" && !aiEnabled ? (
+                    {action === "fill" && (!aiEnabled || !photoJob.canStart) ? (
                       t("batch.unavailable")
                     ) : (
                       <>
@@ -1530,7 +1579,7 @@ function DraftWorkspace({
                 </SelectItem>
                 {failures.size || filter === "batchFailed" ? (
                   <SelectItem value="batchFailed" disabled={!failures.size}>
-                    {t("batch.errors", { count: failures.size })}
+                    {t("photoJobReview", { count: failures.size })}
                   </SelectItem>
                 ) : null}
                 {(
@@ -1701,7 +1750,7 @@ function DraftWorkspace({
       <Dialog
         open={!!confirmation}
         onOpenChange={(open) => {
-          if (!open) setConfirmation(undefined);
+          if (!open && !startPhotoJob.isLoading) setConfirmation(undefined);
         }}
       >
         <DialogContent>
@@ -1731,16 +1780,38 @@ function DraftWorkspace({
               </Select>
             </DialogBody>
           ) : null}
+          {approved.length > 2000 ? (
+            <p role="alert" className="px-5 pb-3 text-sm text-danger">
+              {t("photoJobLimit", { count: 2000 })}
+            </p>
+          ) : null}
+          {startPhotoJob.isError ? (
+            <p role="alert" className="px-5 pb-3 text-sm text-danger">
+              {translateError(errors, startPhotoJob.error)}
+            </p>
+          ) : null}
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => setConfirmation(undefined)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={startPhotoJob.isLoading}
+              onClick={() => setConfirmation(undefined)}
+            >
               {t("cancel")}
             </Button>
             <Button
               type="button"
+              disabled={
+                startPhotoJob.isLoading ||
+                !photoJob.canStart ||
+                !approved.length ||
+                approved.length > 2000
+              }
               onClick={() => {
-                if (confirmation && approved.length) void run("fill", approved.map(asTarget));
+                if (confirmation && approved.length) void startPhotos();
               }}
             >
+              {startPhotoJob.isLoading ? <Spinner /> : null}
               {t("confirm")}
             </Button>
           </DialogFooter>

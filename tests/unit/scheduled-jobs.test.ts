@@ -19,6 +19,7 @@ describe("scheduled job recovery", () => {
         "kkm-retry-receipts",
         "order-confirmation-email",
         "mmarket-export",
+        "mmarket-draft-ai",
         "bakai-store-export",
         "o-market-export",
         "product-description-generation",

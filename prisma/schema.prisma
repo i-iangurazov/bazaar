@@ -593,6 +593,7 @@ model Organization {
   oMarketProductSyncStates      OMarketProductSyncState[]
   productImageStudioJobs        ProductImageStudioJob[]
   productDescriptionJobs        ProductDescriptionGenerationJob[]
+  mMarketDraftJobs               MMarketDraftJob[]
   productDescriptionJobItems    ProductDescriptionGenerationJobItem[]
   productCosts                  ProductCost[]
   productBundleComponents       ProductBundleComponent[]
@@ -981,6 +982,7 @@ model User {
   mMarketExportJobsRequested    MMarketExportJob[]                @relation("mMarketExportRequestedBy")
   productImageStudioJobsCreated ProductImageStudioJob[]           @relation("productImageStudioRequestedBy")
   productDescriptionJobsCreated ProductDescriptionGenerationJob[] @relation("productDescriptionGenerationRequestedBy")
+  mMarketDraftJobsCreated       MMarketDraftJob[]
   markingCodeCaptures           MarkingCodeCapture[]              @relation("markingCapturedBy")
   ettnReferencesCreated         EttnReference[]                   @relation("ettnReferenceCreatedBy")
   esfReferencesCreated          EsfReference[]                    @relation("esfReferenceCreatedBy")
@@ -1743,6 +1745,62 @@ model MMarketDraft {
 
   @@id([productId, organizationId])
   @@index([organizationId, updatedAt])
+}
+
+enum MMarketDraftJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum MMarketDraftJobItemStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+model MMarketDraftJob {
+  id                String                @id @default(cuid())
+  organizationId    String
+  createdById       String
+  requestId         String
+  targetDigest      String
+  status            MMarketDraftJobStatus @default(QUEUED)
+  stopReason        String?
+  cancelRequestedAt DateTime?
+  leaseToken        String?
+  leaseExpiresAt    DateTime?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User                @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  items        MMarketDraftJobItem[]
+
+  @@unique([organizationId, createdById, requestId])
+  @@index([organizationId, createdById, createdAt])
+  @@index([status, leaseExpiresAt, updatedAt])
+}
+
+model MMarketDraftJobItem {
+  jobId        String
+  productId    String
+  revision     Int
+  position     Int
+  status       MMarketDraftJobItemStatus @default(PENDING)
+  errorMessage String?
+  completedAt DateTime?
+
+  job MMarketDraftJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, productId])
+  @@index([jobId, status, position])
 }
 
 model MMarketIncludedProduct {

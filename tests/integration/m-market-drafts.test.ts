@@ -519,6 +519,97 @@ describeDb("MMarket private drafts", () => {
     expect((await api.list(ids))[0].stale).toBe(true);
     await expect(api.edit({ ...change, revision: 4, photoVerified: true })).rejects.toThrow();
   });
+  it("uses the listing title for category matching and rejects a shared source identity for custom titles", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await api.create(ids);
+    const item = await api.get({ productId });
+    await api.edit({
+      productId,
+      revision: item.revision,
+      hash: item.hash,
+      listing: { listingTitle: "Сверло по бетону A-16 NORTH", photoUrls: [] },
+      content: { ...item.content, type: "Сверло", model: "A-16", color: "Серый" },
+    });
+    const updated = await api.get({ productId });
+    expect(updated.brand).toBe("NORTH");
+    expect(
+      await api.matchCategories({ targets: [{ productId, revision: updated.revision }] }),
+    ).toEqual({ updated: 1 });
+    expect((await api.get({ productId })).categoryOption?.id).toBe(3905);
+    expect(await api.matches()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks the marketplace title against the photo and keeps unresolved checks until a separate save", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name: "Дрель AX-78 900 Вт SOUTH", photoUrl: "https://images.example.test/one.jpg" },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    const initial = await api.get({ productId });
+    const listing = { listingTitle: "Дрель AX-78 600 Вт NORTH", photoUrls: [] };
+    await api.edit({
+      productId,
+      revision: initial.revision,
+      hash: initial.hash,
+      content: initial.content,
+      listing,
+    });
+    expect((await api.get({ productId })).brand).toBe("NORTH");
+    provider.mockResolvedValueOnce(
+      responseFor({
+        ...suggestion,
+        ...evidence,
+        type: "Дрель",
+        category: "Дрель",
+        model: "AX-78",
+        label: "AX-78 900W",
+        rating: "900 W",
+      }),
+    );
+    await api.fill({ productId, revision: 2, allowProvider: true });
+    const item = await api.get({ productId });
+    const rating = { kind: "rating", title: "600 W", photo: "900 W" };
+    expect(item.review?.checks).toEqual([rating]);
+    expect(item.photoCheck).toBe(true);
+    expect((await api.preview()).rows[0]).toMatchObject({
+      name: listing.listingTitle,
+      reasons: expect.arrayContaining(["photoCheck"]),
+    });
+    const change = {
+      productId,
+      revision: item.revision,
+      hash: item.hash,
+      content: item.content,
+      listing: {
+        listingTitle: "Дрель AX-78 900 Вт EAST",
+        photoUrls: ["https://images.example.test/two.jpg"],
+      },
+    };
+    await expect(api.edit({ ...change, photoVerified: true })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await api.edit(change);
+    const pending = await api.get({ productId });
+    expect(pending.review?.checks).toContainEqual(rating);
+    expect(pending.brand).toBe("EAST");
+    await api.edit({ ...change, revision: pending.revision, photoVerified: true });
+    const verified = await api.get({ productId });
+    expect(verified.photoCheck).toBe(false);
+    await api.edit({
+      ...change,
+      revision: verified.revision,
+      listing: { ...change.listing, listingTitle: listing.listingTitle },
+    });
+    expect((await api.get({ productId })).photoCheck).toBe(true);
+    expect(await snapshot()).toEqual(before);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("does not silently fall back to text when a selected photo fails", async () => {
     const { api, ids, product } = await setup();
     const productId = product.id;
@@ -859,7 +950,11 @@ describeDb("MMarket private drafts", () => {
     const productId = product.id;
     await prisma.product.update({
       where: { id: productId },
-      data: { name: "Прожектор NORTH AA-121 12 Вт", category: "Прожекторы" },
+      data: {
+        name: "Прожектор NORTH AA-121 12 Вт",
+        category: "Прожекторы",
+        photoUrl: "https://example.invalid/aa121.jpg",
+      },
     });
     const before = await snapshot();
     await api.create(ids);
@@ -917,7 +1012,33 @@ describeDb("MMarket private drafts", () => {
       content: { ...item.content, model: "AA-122" },
     });
     expect((await record()).makerConfirmation).toBeNull();
-    expect((await api.get({ productId })).makerReference).toBeNull();
+    const changed = await api.get({ productId });
+    expect(changed).toMatchObject({
+      makerReference: null,
+      photoCheck: true,
+      content: { model: "AA-122", manufacturer: "Test Factory" },
+    });
+    expect((await api.preview()).rows[0].reasons).toContain("photoCheck");
+    const verify = {
+      productId,
+      hash: changed.hash,
+      revision: changed.revision,
+      content: changed.content,
+      photoVerified: true,
+    };
+    await expect(
+      api.edit({ ...verify, content: { ...changed.content, model: "AA-123" } }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await api.edit(verify);
+    const verified = await api.get({ productId });
+    expect(verified.photoCheck).toBe(false);
+    await api.edit({
+      productId,
+      revision: verified.revision,
+      hash: verified.hash,
+      content: { ...verified.content, color: "Синий" },
+    });
+    expect((await api.get({ productId })).photoCheck).toBe(true);
     expect(await snapshot()).toEqual(before);
     expect(fetch).not.toHaveBeenCalled();
   });

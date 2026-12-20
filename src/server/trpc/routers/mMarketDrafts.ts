@@ -1,3 +1,5 @@
+import { startDraftJob, readDraftJob, cancelDraftJob } from "@/server/services/mMarketDraftJobs";
+import { assertAiConsent } from "@/server/services/aiPrivacy";
 import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
 import { z } from "zod";
 import { draftCategories } from "@/server/services/mMarketDraftCatalog";
@@ -162,6 +164,29 @@ export const mMarketDraftRouter = router({
       }),
     )
     .mutation(({ ctx, input }) => handle(editDraft(ctx.draftScope, input))),
+  photoJob: scoped.query(({ ctx }) => handle(readDraftJob(ctx.draftScope))),
+  startPhotoJob: scoped
+    .use(rateLimit({ windowMs: 60000, max: 10, prefix: "mmarket-draft-photo-job" }))
+    .input(
+      z
+        .object({
+          requestId: z.string().uuid(),
+          targets: z
+            .array(target)
+            .min(1)
+            .max(2000)
+            .refine((items) => new Set(items.map((item) => item.productId)).size === items.length),
+          allowProvider: z.literal(true),
+        })
+        .strict(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await handle(assertAiConsent());
+      return handle(startDraftJob(ctx.draftScope, input));
+    }),
+  cancelPhotoJob: scoped
+    .input(z.object({ jobId: z.string().min(1).max(200) }).strict())
+    .mutation(({ ctx, input }) => handle(cancelDraftJob(ctx.draftScope, input.jobId))),
   fill: scoped
     .use(rateLimit({ windowMs: 60000, max: 30, prefix: "mmarket-draft-ai" }))
     .input(target.extend({ allowProvider: z.literal(true) }))

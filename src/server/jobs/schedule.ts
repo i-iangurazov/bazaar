@@ -10,6 +10,7 @@ export const scheduledJobGroups = {
     "kkm-retry-receipts",
     "order-confirmation-email",
     "mmarket-export",
+    "mmarket-draft-ai",
     "bakai-store-export",
     "bakai-store-api-sync",
     "o-market-export",

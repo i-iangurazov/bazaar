@@ -1,0 +1,271 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type * as AiProvider from "@/server/services/aiProvider";
+import type * as ProductAiImages from "@/server/services/productAiImages";
+import { AI_PRIVACY_CONSENT_VERSION } from "@/lib/aiPrivacy";
+import { prisma } from "@/server/db/prisma";
+import { createDrafts, readDraft } from "@/server/services/mMarketDrafts";
+import {
+  cancelDraftJob,
+  readDraftJob,
+  runMMarketDraftJob,
+  startDraftJob,
+} from "@/server/services/mMarketDraftJobs";
+import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
+
+const provider = vi.hoisted(() => vi.fn());
+vi.mock("@/server/services/aiProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof AiProvider>()),
+  resolveTextAiConfig: () => ({ provider: "openai", model: "offline-test" }),
+  fetchAiResponse: provider,
+}));
+vi.mock("@/server/services/productAiImages", async (importOriginal) => ({
+  ...(await importOriginal<typeof ProductAiImages>()),
+  prepareProductLabelViews: async () => ["data:image/jpeg;base64,abc"],
+}));
+
+const modelResponse = () =>
+  Response.json({
+    output: [
+      {
+        type: "message",
+        content: [
+          {
+            type: "output_text",
+            text: JSON.stringify({
+              category: "Отвёртки",
+              type: "Отвёртка",
+              description:
+                "Ручной инструмент с пластиковой рукояткой для установки крепёжных элементов.",
+              model: "A-16",
+              color: "Синий",
+              manufacturer: "",
+              label: "A-16",
+              brand: "",
+              makerSource: "",
+              rating: "",
+            }),
+          },
+        ],
+      },
+    ],
+  });
+
+async function setup(count = 1) {
+  const { org, adminUser, managerUser, store, product } = await seedBase({ plan: "ENTERPRISE" });
+  const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };
+  await prisma.user.update({
+    where: { id: adminUser.id },
+    data: {
+      aiConsentVersion: AI_PRIVACY_CONSENT_VERSION,
+      aiConsentGrantedAt: new Date(),
+      aiConsentRevokedAt: null,
+    },
+  });
+  await prisma.mMarketBranchMapping.create({
+    data: { orgId: org.id, storeId: store.id, mmarketBranchId: "101" },
+  });
+  await prisma.product.update({
+    where: { id: product.id },
+    data: {
+      name: "Отвёртка A-16",
+      photoUrl: "https://example.invalid/identity.jpg",
+      category: null,
+      description: null,
+    },
+  });
+  const additional = Array.from({ length: count - 1 }, (_, i) => ({
+    id: randomUUID(),
+    organizationId: org.id,
+    sku: "TEST-BATCH-" + i,
+    unit: product.unit,
+    baseUnitId: product.baseUnitId,
+    name: "Отвёртка A-16",
+    photoUrl: "https://example.invalid/identity.jpg",
+  }));
+  await prisma.product.createMany({ data: additional });
+  await prisma.storeProduct.createMany({
+    data: additional.map((row) => ({
+      organizationId: org.id,
+      storeId: store.id,
+      productId: row.id,
+      isActive: true,
+    })),
+  });
+  const targets = [product, ...additional].map((row) => ({ productId: row.id, revision: 1 }));
+  for (let i = 0; i < targets.length; i += 150) {
+    await createDrafts(
+      scope,
+      targets.slice(i, i + 150).map((target) => target.productId),
+    );
+  }
+  const request = {
+    targets,
+    allowProvider: true as const,
+    requestId: randomUUID(),
+    runImmediately: false,
+  };
+  return { org, scope, managerUser, store, targets, request };
+}
+
+const sourceSnapshot = () =>
+  Promise.all([
+    prisma.product.findMany({ orderBy: { id: "asc" } }),
+    prisma.storeProduct.findMany({ orderBy: { productId: "asc" } }),
+    prisma.inventorySnapshot.findMany(),
+    prisma.storePrice.findMany(),
+    prisma.mMarketIncludedProduct.findMany(),
+    prisma.mMarketExportJob.findMany(),
+  ]);
+
+const describeDb = shouldRunDbTests ? describe : describe.skip;
+describeDb("MMarket durable draft AI batch", () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    provider.mockReset().mockImplementation(async () => modelResponse());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        throw new Error("No network in draft job tests");
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("persists 1378 selected revisions, deduplicates the request and cancels without provider calls", async () => {
+    const { scope, request } = await setup(1378);
+    const before = await sourceSnapshot();
+    const started = await startDraftJob(scope, request);
+    expect(started).toMatchObject({ status: "QUEUED", totalCount: 1378, processedCount: 0 });
+    expect((await startDraftJob(scope, request))?.id).toBe(started?.id);
+    await expect(startDraftJob(scope, { ...request, requestId: randomUUID() })).rejects.toThrow(
+      "conflict",
+    );
+    await expect(
+      startDraftJob(scope, { ...request, targets: request.targets.slice(1) }),
+    ).rejects.toThrow("conflict");
+    const cancelled = await cancelDraftJob(scope, started!.id);
+    expect(cancelled).toMatchObject({
+      status: "CANCELLED",
+      processedCount: 1378,
+      skippedCount: 1378,
+    });
+    await runMMarketDraftJob({ jobId: started!.id });
+    expect(provider).not.toHaveBeenCalled();
+    expect(await sourceSnapshot()).toEqual(before);
+  }, 30000);
+
+  it("processes the selected revision once, isolates changes, and skips a changed listing", async () => {
+    const { scope, request, targets } = await setup(2);
+    await prisma.mMarketDraft.updateMany({
+      where: { organizationId: scope.organizationId, productId: targets[1].productId },
+      data: { revision: { increment: 1 }, color: "Зелёный" },
+    });
+    const before = await sourceSnapshot();
+    const started = await startDraftJob(scope, request);
+    await Promise.all([
+      runMMarketDraftJob({ jobId: started!.id }),
+      runMMarketDraftJob({ jobId: started!.id }),
+    ]);
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "COMPLETED",
+      successCount: 1,
+      skippedCount: 1,
+      failedCount: 0,
+      failures: [{ productId: targets[1].productId, errorMessage: "changed", status: "SKIPPED" }],
+    });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect((await readDraft(scope, targets[0].productId)).revision).toBe(2);
+    expect((await readDraft(scope, targets[1].productId)).content.color).toBe("Зелёный");
+    expect(await sourceSnapshot()).toEqual(before);
+  });
+
+  it("keeps batch status private and refuses provider calls after consent is revoked", async () => {
+    const { scope, managerUser, store, request } = await setup(2);
+    const started = await startDraftJob(scope, request);
+    const manager = { ...scope, userId: managerUser.id, storeIds: [store.id] };
+    expect(await readDraftJob(manager)).toBeNull();
+    await expect(cancelDraftJob(manager, started!.id)).rejects.toThrow("forbidden");
+    await prisma.user.update({
+      where: { id: scope.userId },
+      data: { aiConsentRevokedAt: new Date(Date.now() + 1) },
+    });
+    await runMMarketDraftJob({ jobId: started!.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "FAILED",
+      processedCount: 2,
+      errorMessage: "consent",
+    });
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("honors a newly revoked manager product permission in the queued job", async () => {
+    const {scope,managerUser,store,request}=await setup(2);
+    await prisma.user.update({where:{id:managerUser.id},data:{
+      aiConsentVersion:AI_PRIVACY_CONSENT_VERSION,aiConsentGrantedAt:new Date(),
+    }});
+    const manager={...scope,userId:managerUser.id,storeIds:[store.id]};
+    const job=await startDraftJob(manager,request);
+    await prisma.organizationRolePermission.create({data:{
+      organizationId:scope.organizationId,role:"MANAGER",permission:"manageProducts",allowed:false,
+    }});
+    await runMMarketDraftJob({jobId:job.id});
+    expect(await readDraftJob(manager)).toMatchObject({status:"FAILED",errorMessage:"access",processedCount:2});
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("cancels pending items while preserving the outcome of in-flight requests", async () => {
+    const { scope, request } = await setup(5);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    provider.mockImplementation(async () => {
+      await gate;
+      return modelResponse();
+    });
+    const started = await startDraftJob(scope, request);
+    const running = runMMarketDraftJob({ jobId: started!.id });
+    try {
+      await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(4), { timeout: 8000 });
+      expect(await cancelDraftJob(scope, started!.id)).toMatchObject({
+        status: "PROCESSING",
+        cancellationRequested: true,
+        skippedCount: 1,
+      });
+    } finally {
+      release();
+      await running;
+    }
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "CANCELLED",
+      successCount: 4,
+      skippedCount: 1,
+      processedCount: 5,
+    });
+    expect(provider).toHaveBeenCalledTimes(4);
+  }, 15000);
+
+  it("recovers an interrupted job without repeating a possibly paid request", async () => {
+    const { scope, request, targets } = await setup(2);
+    const started = await startDraftJob(scope, request);
+    await prisma.mMarketDraftJob.update({
+      where: { id: started!.id },
+      data: { status: "PROCESSING", leaseToken: randomUUID(), leaseExpiresAt: new Date(0) },
+    });
+    await prisma.mMarketDraftJobItem.update({
+      where: { jobId_productId: { jobId: started!.id, productId: targets[0].productId } },
+      data: { status: "RUNNING" },
+    });
+    await runMMarketDraftJob({ jobId: started!.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "FAILED",
+      errorMessage: "uncertain",
+      processedCount: 2,
+      failedCount: 1,
+      skippedCount: 1,
+    });
+    expect(provider).not.toHaveBeenCalled();
+  });
+});

@@ -3,6 +3,7 @@
 ## MMarket catalog
 
 - The main Prepare button fills empty fields locally for both new and untouched listings in the current selection. Preserve edits, evidence, pending reviews and paid AI consent. Repeating preparation must not change an unchanged draft. Report actual readiness separately from field gains.
+- Mass photo preparation uses an explicitly approved list of listing revisions and a durable background job. Recheck current access and AI consent for each item. Preserve processing status after navigation, report cancellation and incomplete results, and require a new user action for any retry that may consume AI credits.
 - One usable product photo is sufficient (provider clarification, 2026-12-17). Keep preparation, preview, export and translations consistent. Preserve additional distinct images, never pad with duplicates, and fit copies to 1200 × 1200 without cropping or changing originals.
 - Verify the complete catalog by SKU and mapped branch before submission. Retain previously sent products, surface price conflicts and missing facts, and verify moderation in the seller portal. Keep the merchant's prices and inventory unchanged.
 

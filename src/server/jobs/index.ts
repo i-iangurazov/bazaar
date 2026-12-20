@@ -291,6 +291,15 @@ const jobs: Record<string, JobDefinition> = {
     maxAttempts: 1,
     baseDelayMs: 1,
   },
+  "mmarket-draft-ai": {
+    lockScope: imageTaskScope,
+    handler: async (payload) => {
+      const { runMMarketDraftJob } = await import("@/server/services/mMarketDraftJobs");
+      return runMMarketDraftJob(payload);
+    },
+    maxAttempts: 1,
+    baseDelayMs: 1,
+  },
   "mmarket-export": {
     handler: async (payload) => {
       const { runMMarketExportJob } = await import("@/server/services/mMarket");

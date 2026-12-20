@@ -44,6 +44,7 @@ import { CatalogReview } from "./catalog-review";
 type Report = Awaited<ReturnType<typeof previewDraftCatalog>>["report"];
 
 import { CatalogDrafts, Editor } from "./catalog-drafts";
+import { DraftPhotoJobNotice, useDraftPhotoJob } from "./draft-photo-job";
 
 type Product = Report["rows"][number];
 type StatusFilter = "all" | "ready" | "needsData" | "selected";
@@ -127,6 +128,8 @@ const PreparationResults = ({
   const [status, setStatus] = useState<StatusFilter>("all");
   const draftText = useTranslations("mMarketDrafts");
   const [draftRows, setDraftRows] = useState<Product[]>();
+  const photoJob = useDraftPhotoJob(refresh);
+  const [showFailedDrafts, setShowFailedDrafts] = useState(false);
   const [downloading, setDownloading] = useState(false);
   useEffect(() => {
     mounted.current = true;
@@ -391,10 +394,12 @@ const PreparationResults = ({
   if (draftRows) {
     return (
       <CatalogDrafts
-        autoPrepare
+        autoPrepare={!showFailedDrafts}
+        initialFilter={showFailedDrafts ? "batchFailed" : undefined}
         products={draftRows}
         back={() => {
           setDraftRows(undefined);
+          setShowFailedDrafts(false);
           refresh();
         }}
       />
@@ -422,6 +427,13 @@ const PreparationResults = ({
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">{c("isolated")}</p>
+      <DraftPhotoJobNotice
+        state={photoJob}
+        onFailures={() => {
+          setShowFailedDrafts(true);
+          setDraftRows(data.rows);
+        }}
+      />
       {confirmDialog}
       {branchRow ? (
         <BranchDetails

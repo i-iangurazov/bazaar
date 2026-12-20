@@ -168,9 +168,16 @@ function pendingCheck(draft: MMarketDraft) {
   return evidence.verified ? null : (evidence.checks[0] ?? null);
 }
 
-function brandOf(draft: MMarketDraft, name: string) {
+// AI and review must inspect the title that would actually be published.
+const listingName = (draft: MMarketDraft, source: Source) =>
+  draft.listingTitle || source.name.trim();
+
+function brandOf(draft: MMarketDraft, source: Source) {
   const evidence = draft.review ? draftReview.parse(draft.review) : null;
-  return draftBrandKey(evidence?.brand || possibleBrand(name));
+  const titleBrand = possibleBrand(listingName(draft, source));
+  return draftBrandKey(
+    draft.listingTitle ? titleBrand || evidence?.brand || "" : evidence?.brand || titleBrand,
+  );
 }
 const available = (draft: MMarketDraft) =>
   !draft.aiLeaseUntil || draft.aiLeaseUntil.getTime() < Date.now();
@@ -208,14 +215,18 @@ function inheritedCategory(draft: MMarketDraft, source: Source, { labels }: Draf
   );
 }
 function proposeFromDraft(draft: MMarketDraft, source: Source, options: DraftTemplates) {
-  const hint = draft.review ? draftReview.parse(draft.review).categoryHint : "";
+  const prior = draft.review ? draftReview.parse(draft.review) : null;
+  // A new category would invalidate a reviewed identity. Only the editor can
+  // collect a fresh verification for those listings.
+  if (draft.makerConfirmation || prior?.verified) return null;
+  const hint = prior?.categoryHint ?? "";
   if (
     (draft.category && !inheritedCategory(draft, source, options)) ||
     !available(draft) ||
     (!draft.type && !hint)
   )
     return null;
-  const proposed = proposeCatalogCategory(source.name, draft.type, hint);
+  const proposed = proposeCatalogCategory(listingName(draft, source), draft.type, hint);
   return proposed && !requiresCategoryContext(proposed.name) ? proposed : null;
 }
 const summary = (
@@ -224,8 +235,7 @@ const summary = (
   options: DraftTemplates,
   source: Source,
 ): DraftSummary => {
-  const name = source.name;
-  const brand = brandOf(draft, name);
+  const brand = brandOf(draft, source);
   const category = draftCategory(draft.category, draft.categoryId);
   const check = pendingCheck(draft);
   return {
@@ -601,6 +611,21 @@ async function write(
   return { revision: target.revision + 1 };
 }
 
+function freshIdentityReview(
+  content: DraftContent,
+  pending: DraftReview["checks"],
+  filled?: DraftReview["filled"],
+): DraftReview {
+  return {
+    brand: "",
+    makerSource: "",
+    categoryHint: "",
+    ...(filled ? { filled } : {}),
+    // Never drop an unresolved label, model or rating discrepancy on save.
+    checks: pending.length ? pending : [{ kind: "identity", title: content.model, photo: "" }],
+  };
+}
+
 export async function editDraft(
   scope: Scope,
   target: Target & {
@@ -627,29 +652,8 @@ export async function editDraft(
   }
   const changedPhoto =
     !!listing && JSON.stringify(listing.photoUrls) !== JSON.stringify(draft.photoUrls);
-  if (target.photoVerified && (stale || !pendingCheck(draft))) throw conflict();
-  // A review only applies to the exact source that was examined.
+  const changedTitle = listing !== undefined && listing.listingTitle !== (draft.listingTitle ?? "");
   const previous = draft.review ? draftReview.parse(draft.review) : null;
-  const review = changedPhoto
-    ? {
-        brand: "",
-        makerSource: "",
-        categoryHint: "",
-        checks: [{ kind: "identity" as const, title: target.content.model, photo: "" }],
-      }
-    : stale
-      ? null
-      : previous
-        ? {
-            ...previous,
-            ...(previous.filled
-              ? { filled: previous.filled.filter((key) => target.content[key] === draft[key]) }
-              : {}),
-            ...(target.photoVerified
-              ? { verified: { userId: scope.userId, at: new Date().toISOString() } }
-              : {}),
-          }
-        : undefined;
   const categoryId =
     target.categoryId === undefined && draft.category === target.content.category
       ? draft.categoryId
@@ -657,16 +661,40 @@ export async function editDraft(
   if (categoryId != null && !draftCategory(target.content.category, categoryId)) throw conflict();
   const changedIdentity =
     changedPhoto ||
-    (listing !== undefined && listing.listingTitle !== (draft.listingTitle ?? "")) ||
+    changedTitle ||
     target.content.model !== draft.model ||
     target.content.type !== draft.type ||
     target.content.color !== draft.color ||
     target.content.category !== draft.category ||
     (categoryId ?? null) !== draft.categoryId;
+  // Attestation applies only to the exact revision and identity already seen.
+  const hasPhoto =
+    draft.photoUrls.length > 0 || mMarketPhotoSources(source).some(directMMarketPhoto);
+  if (target.photoVerified && (!hasPhoto || stale || changedIdentity || !pendingCheck(draft)))
+    throw conflict();
+  const reviewed = !!(previous?.verified || draft.makerConfirmation || (draft.aiAt && hasPhoto));
+  const reset = changedPhoto || ((stale || changedIdentity) && reviewed);
+  const pending = previous && !previous.verified ? previous.checks : [];
+  const filled = previous?.filled?.filter((key) => target.content[key] === draft[key]);
+  let review: DraftReview | null | undefined;
+  if (reset || (stale && pending.length)) {
+    review = freshIdentityReview(target.content, pending, filled);
+  } else if (stale) {
+    review = null;
+  } else if (previous) {
+    review = {
+      ...previous,
+      ...(filled ? { filled } : {}),
+      ...(changedTitle ? { brand: "", makerSource: "", categoryHint: "" } : {}),
+      ...(target.photoVerified
+        ? { verified: { userId: scope.userId, at: new Date().toISOString() } }
+        : {}),
+    };
+  }
   let proof: Prisma.InputJsonObject | undefined;
   if (target.reference) {
     const { sourceUrl, variant } = evidenceInput.parse(target.reference);
-    const brand = brandOf(draft, source.name);
+    const brand = brandOf(draft, source);
     if (
       changedIdentity ||
       !canConfirm(draft, stale, brand) ||
@@ -730,11 +758,12 @@ export async function fillDraft(scope: Scope, target: Target) {
   });
   if (!claimed.count) throw conflict();
   try {
+    const name = listingName(draft, source);
     const proposal = await suggestDraftContent({
       organizationId: scope.organizationId,
       operationKey: "mmarket-draft:" + source.id + ":" + target.revision,
-      name: source.name,
-      titleCategory: source.category,
+      name,
+      titleCategory: draft.category || null,
       imageUrl: draft.photoUrls[0] ?? mMarketPhotoSources(source)[0],
       categories: options.localCategories.filter((name) => !requiresCategoryContext(name)),
     });
@@ -750,13 +779,14 @@ export async function fillDraft(scope: Scope, target: Target) {
       }
     }
     if (!content.category || (inheritedLabel && !proposal.content.category)) {
-      const matched = proposeCatalogCategory(
-        source.name,
-        content.type,
-        proposal.review.categoryHint,
-      );
+      const matched = proposeCatalogCategory(name, content.type, proposal.review.categoryHint);
       if (matched && !requiresCategoryContext(matched.name)) content.category = matched.name;
     }
+    const filled = draftFields.filter((key) => content[key] !== draft[key]);
+    const verified = draft.review ? draftReview.parse(draft.review).verified : undefined;
+    const reset =
+      !!(draft.makerConfirmation || verified) &&
+      filled.some((key) => key !== "description" && key !== "manufacturer");
     const [current] = await sources(scope, [target.productId]);
     if (current.hash !== hash) throw conflict();
     return await write(
@@ -765,11 +795,15 @@ export async function fillDraft(scope: Scope, target: Target) {
       hash,
       content,
       lease,
-      {
-        ...proposal.review,
-        filled: draftFields.filter((key) => content[key] !== draft[key]),
-      },
+      reset
+        ? freshIdentityReview(content, proposal.review.checks, filled)
+        : {
+            ...proposal.review,
+            filled,
+            ...(verified && !proposal.review.checks.length ? { verified } : {}),
+          },
       content.category === draft.category ? draft.categoryId : null,
+      reset,
     );
   } catch (error) {
     await prisma.mMarketDraft.updateMany({
@@ -901,7 +935,7 @@ export async function confirmDraftManufacturer(
           });
           if (saved.count !== 1) throw conflict();
         } else if (
-          brandOf(draft, source.name) !== brand ||
+          brandOf(draft, source) !== brand ||
           (entry &&
             (entry.sourceHash !== hash ||
               entry.model !== draft.model ||
@@ -1006,10 +1040,13 @@ export async function draftMatches(scope: Scope) {
     );
     for (const { source, draft, hash, stale, barcodes, variants } of items) {
       if (stale || variants?.length || (draft && !available(draft))) continue;
+      // A custom channel title is not evidence that the source SKU still
+      // matches another variant. Never let a renamed listing donate or receive proof.
+      if (draft?.listingTitle && draft.listingTitle !== source.name.trim()) continue;
       const photos = (
         draft?.photoUrls.length ? draft.photoUrls : mMarketPhotoSources(source)
       ).filter((url) => directMMarketPhoto(url)?.startsWith("https://"));
-      const brand = draft ? brandOf(draft, source.name) : draftBrandKey(possibleBrand(source.name));
+      const brand = draft ? brandOf(draft, source) : draftBrandKey(possibleBrand(source.name));
       const categoryId = draft
         ? (draftCategory(draft.category, draft.categoryId)?.id ?? null)
         : null;

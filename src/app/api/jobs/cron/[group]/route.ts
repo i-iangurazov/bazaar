@@ -3,8 +3,12 @@ import { isScheduledJobGroup, runScheduledJobGroup } from "@/server/jobs/schedul
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
-export const GET = async (request: Request, { params: paramsPromise }: { params: Promise<{ group: string }> }) => {
+export const GET = async (
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ group: string }> },
+) => {
   const params = await paramsPromise;
 
   const secret = process.env.CRON_SECRET?.trim() ?? "";
