@@ -356,6 +356,7 @@ export async function listDrafts(scope: Scope, ids: string[]) {
       ? [
           {
             ...summary(draft, stale, options, source),
+            canPrepare: localContent(item, options) !== null,
             ...(lead ? { ...lead, canConfirmMaker: true } : {}),
             thumbnail:
               draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,

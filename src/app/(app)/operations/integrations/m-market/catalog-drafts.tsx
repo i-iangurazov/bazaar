@@ -201,7 +201,7 @@ function BrandConfirmation({
   close,
 }: {
   members: Member[];
-  close: (refresh: boolean) => void;
+  close: (refresh: boolean, productIds?: string[]) => void;
 }) {
   const t = useTranslations("mMarketDrafts");
   const mutation = trpc.mMarket.drafts.confirmManufacturer.useMutation();
@@ -252,7 +252,10 @@ function BrandConfirmation({
             }
           : {}),
       });
-      close(true);
+      close(
+        true,
+        selection.map(({ row }) => row.productId),
+      );
     } catch {
       /* Keep the form open, including the exact selection. */
     }
@@ -417,7 +420,7 @@ export function CategoryConfirmation({
   close,
 }: {
   members: Member[];
-  close: (refresh: boolean) => void;
+  close: (refresh: boolean, productIds?: string[]) => void;
 }) {
   const t = useTranslations("mMarketDrafts");
   const mutation = trpc.mMarket.drafts.confirmCategory.useMutation();
@@ -448,7 +451,10 @@ export function CategoryConfirmation({
         confirmed: true,
         targets: selection.map(({ row }) => asTarget(row)),
       });
-      close(true);
+      close(
+        true,
+        selection.map(({ row }) => row.productId),
+      );
     } catch {
       // Keep the failed selection visible until the operator refreshes.
     }
@@ -1251,10 +1257,56 @@ function DraftWorkspace({
   }, [confirmation, slice]);
   const [retry, refresh] = useState(0);
   const mounted = useRef(false);
+  const summaryEpoch = useRef(0);
+  const summarySequence = useRef(0);
+  const latestSummary = useRef(new Map<string, number>());
+  const [refreshingRows, setRefreshingRows] = useState(new Set<string>());
   const reload = useCallback(() => {
-    setSummaries(undefined);
     refresh((n) => n + 1);
-  }, []);
+    void utils.mMarket.drafts.matches.invalidate();
+  }, [utils]);
+  const refreshRows = useCallback(
+    async (productIds: string[]) => {
+      const ids = [...new Set(productIds)];
+      if (!ids.length || !mounted.current) return;
+      const epoch = summaryEpoch.current;
+      const sequence = ++summarySequence.current;
+      for (const id of ids) latestSummary.current.set(id, sequence);
+      setRefreshingRows((previous) => new Set([...previous, ...ids]));
+      // A changed card can also invalidate a matching reference on another card.
+      void utils.mMarket.drafts.matches.invalidate();
+      try {
+        const updated = new Map<string, DraftSummary>();
+        for (let start = 0; start < ids.length; start += draftReadLimit) {
+          const rows = await utils.client.mMarket.drafts.summaries.mutate({
+            productIds: ids.slice(start, start + draftReadLimit),
+          });
+          for (const row of rows) updated.set(row.productId, row);
+        }
+        if (!mounted.current || epoch !== summaryEpoch.current) return;
+        setSummaries((previous) => {
+          const next = new Map(previous);
+          for (const id of ids) {
+            if (latestSummary.current.get(id) !== sequence) continue;
+            const row = updated.get(id);
+            if (row) next.set(id, row);
+            else next.delete(id);
+          }
+          return next;
+        });
+      } catch {
+        if (mounted.current && epoch === summaryEpoch.current) setProblem(t("loadError"));
+      } finally {
+        if (mounted.current && epoch === summaryEpoch.current)
+          setRefreshingRows((previous) => {
+            const next = new Set(previous);
+            for (const id of ids) if (latestSummary.current.get(id) === sequence) next.delete(id);
+            return next;
+          });
+      }
+    },
+    [t, utils],
+  );
   const photoJob = useDraftPhotoJob(reload);
   const startPhotos = async () => {
     if (!approved.length || approved.length > 2000 || !photoJob.canStart || startPhotoJob.isLoading)
@@ -1283,6 +1335,11 @@ function DraftWorkspace({
   useEffect(() => {
     let active = true;
     mounted.current = true;
+    const epoch = ++summaryEpoch.current;
+    const sequence = ++summarySequence.current;
+    const allIds = products.map((row) => row.productId);
+    latestSummary.current = new Map(allIds.map((id) => [id, sequence]));
+    setRefreshingRows(new Set());
     const load = async () => {
       const next = new Map<string, DraftSummary>();
       try {
@@ -1294,7 +1351,17 @@ function DraftWorkspace({
           const rows = await utils.client.mMarket.drafts.summaries.mutate({ productIds });
           for (const row of rows) next.set(row.productId, row);
         }
-        if (active) setSummaries(next);
+        if (active && epoch === summaryEpoch.current)
+          setSummaries((previous) => {
+            const merged = new Map(previous);
+            for (const id of allIds) {
+              if (latestSummary.current.get(id) !== sequence) continue;
+              const row = next.get(id);
+              if (row) merged.set(id, row);
+              else merged.delete(id);
+            }
+            return merged;
+          });
       } catch {
         if (active) setProblem(t("loadError"));
       }
@@ -1392,22 +1459,30 @@ function DraftWorkspace({
   const toFill = waiting("fill");
   const members = visible.flatMap((product) => {
     const row = summaries?.get(product.productId);
-    return row?.canConfirmMaker ? [{ row, product }] : [];
+    return row?.canConfirmMaker && !refreshingRows.has(product.productId) ? [{ row, product }] : [];
   });
   const categoryMembers = visible.flatMap((product) => {
     const row = summaries?.get(product.productId);
-    return row?.categoryGroup ? [{ row, product }] : [];
+    return row?.categoryGroup && !refreshingRows.has(product.productId) ? [{ row, product }] : [];
   });
   const toMatch = visible.flatMap((product) => {
     const row = summaries?.get(product.productId);
-    return row?.canMatchCategory && !toCategorize.has(product.productId) ? [asTarget(row)] : [];
+    return row?.canMatchCategory &&
+      !refreshingRows.has(product.productId) &&
+      !toCategorize.has(product.productId)
+      ? [asTarget(row)]
+      : [];
   });
   const pending = visible
     .filter((p) => !summaries?.has(p.productId) && !toCreate.has(p.productId))
     .map(({ productId }) => ({ productId, revision: 0 }));
   const eligible = visible.flatMap((p) => {
     const row = summaries?.get(p.productId);
-    return row && canFillDraft(row) && !toFill.has(p.productId) && !resolvedByReference(row)
+    return row &&
+      !refreshingRows.has(p.productId) &&
+      canFillDraft(row) &&
+      !toFill.has(p.productId) &&
+      !resolvedByReference(row)
       ? [row]
       : [];
   });
@@ -1421,6 +1496,7 @@ function DraftWorkspace({
       setStopping(false);
       setProblem("");
       const selected = new Set(targets.map((t) => t.productId));
+      const attempted = new Set<string>();
       const preserved = checkpoint.filter(
         (slot) => slot.action !== action || !selected.has(slot.productId),
       );
@@ -1430,6 +1506,7 @@ function DraftWorkspace({
           targets,
           signal: controller.signal,
           execute: async (items) => {
+            for (const item of items) attempted.add(item.productId);
             if (action === "prepare") {
               const result = await prepare.mutateAsync({ targets: items });
               if (mounted.current && running.current === controller)
@@ -1451,14 +1528,16 @@ function DraftWorkspace({
         });
       } finally {
         if (mounted.current && running.current === controller) {
-          setProgress(undefined);
-          setStopping(false);
-          reload();
+          await refreshRows([...attempted]);
+          if (mounted.current && running.current === controller) {
+            setProgress(undefined);
+            setStopping(false);
+          }
         }
-        running.current = undefined;
+        if (running.current === controller) running.current = undefined;
       }
     },
-    [scope, checkpoint, prepare, create, match, reload],
+    [scope, checkpoint, prepare, create, match, refreshRows],
   );
   // Only a click on "Prepare" may create missing drafts. Never resume a paid action on mount.
   useEffect(() => {
@@ -1471,7 +1550,7 @@ function DraftWorkspace({
     );
     const targets = products.flatMap(({ productId }) => {
       const row = summaries.get(productId);
-      if (queuedIds.has(productId) || row?.stale || row?.photoCheck || row?.aiUsed) return [];
+      if (queuedIds.has(productId) || (row && !row.canPrepare)) return [];
       return [{ productId, revision: row?.revision ?? 0 }];
     });
     if (targets.length) void run("prepare", targets);
@@ -1582,7 +1661,7 @@ function DraftWorkspace({
                 type="button"
                 size="icon"
                 variant="ghost"
-                disabled={!!progress}
+                disabled={!!progress || refreshingRows.has(p.productId)}
                 title={t("one")}
                 aria-label={t("one") + " · " + p.sku}
                 onClick={() => {
@@ -1597,7 +1676,7 @@ function DraftWorkspace({
               type="button"
               size="icon"
               variant="ghost"
-              disabled={!!progress}
+              disabled={!!progress || refreshingRows.has(p.productId)}
               title={label}
               aria-label={label}
               onClick={() => setEditor(p)}
@@ -1937,18 +2016,24 @@ function DraftWorkspace({
       {brandsOpen ? (
         <BrandConfirmation
           members={members}
-          close={(refresh) => {
+          close={(refresh, productIds) => {
             setBrandsOpen(false);
-            if (refresh) reload();
+            if (refresh) {
+              if (productIds) void refreshRows(productIds);
+              else reload();
+            }
           }}
         />
       ) : null}
       {categoriesOpen ? (
         <CategoryConfirmation
           members={categoryMembers}
-          close={(refresh) => {
+          close={(refresh, productIds) => {
             setCategoriesOpen(false);
-            if (refresh) reload();
+            if (refresh) {
+              if (productIds) void refreshRows(productIds);
+              else reload();
+            }
           }}
         />
       ) : null}
@@ -1958,7 +2043,7 @@ function DraftWorkspace({
           suggestion={found.get(editor.productId)}
           close={(saved) => {
             setEditor(undefined);
-            if (saved) reload();
+            if (saved) void refreshRows([editor.productId]);
           }}
         />
       ) : null}

@@ -45,6 +45,7 @@ export type DraftSummary = {
   brand: string;
   canConfirmMaker: boolean;
   canMatchCategory: boolean;
+  canPrepare?: boolean;
   categoryGroup?: { key: string; label: string };
 };
 

@@ -129,6 +129,7 @@ describeDb("MMarket private drafts", () => {
     const before = await snapshot();
     await api.create(ids);
     const productIds = [productId, other.id];
+    expect((await api.summaries({ productIds: [productId] }))[0].canPrepare).toBe(true);
     const targets = [
       { productId, revision: 1 },
       { productId: other.id, revision: 0 },
@@ -138,6 +139,7 @@ describeDb("MMarket private drafts", () => {
     ).rejects.toThrow();
     expect((await api.get({ productId })).revision).toBe(1);
     expect(await api.prepare({ targets })).toEqual({ created: 1, updated: 1, filled: 2 });
+    expect((await api.summaries({ productIds })).every((row) => !row.canPrepare)).toBe(true);
     // Manufacturer sources use the exact catalogue model and may spell the
     // same brand in another alphabet. A distinct brand is still a conflict.
     const review = { brand: "OPPIO", checks: [], makerSource: "", categoryHint: "" };

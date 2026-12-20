@@ -76,7 +76,7 @@ describe("MMarket category group review", () => {
       "true",
     );
     fireEvent.click(screen.getByRole("button", { name: "Подтвердить категорию · 1" }));
-    await waitFor(() => expect(close).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(true, ["1"]));
     expect(mutateAsync).toHaveBeenCalledWith({
       groupKey: firstGroup,
       categoryId: 3948,
