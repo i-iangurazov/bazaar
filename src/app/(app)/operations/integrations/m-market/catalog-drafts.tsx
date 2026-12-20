@@ -925,6 +925,7 @@ export function Editor({
                         {t(key)}
                         {!draft.stale &&
                         draft.review?.filled?.includes(key) &&
+                        !(key === "manufacturer" && draft.review.makerKind === "label-brand") &&
                         draft.content[key] === original?.content[key] ? (
                           <span className="ml-2 text-xs text-primary">{t("batch.auto")}</span>
                         ) : null}
