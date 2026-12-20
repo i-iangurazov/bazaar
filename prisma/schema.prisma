@@ -1717,7 +1717,37 @@ model MMarketExportJob {
   @@index([status, leaseExpiresAt])
 }
 
+// Organization-owned marketplace content. Only reviewed listings can be exported.
+model MMarketDraft {
+  listingTitle String?
+  photoUrls String[] @default([])
+  organizationId String
+  productId      String
+  product        Product  @relation(fields: [productId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  category       String   @default("")
+  description    String   @default("") @db.Text
+  type           String   @default("")
+  color          String   @default("")
+  manufacturer   String   @default("")
+  model          String   @default("")
+  revision       Int      @default(1)
+  sourceHash     String
+  updatedById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  aiAt           DateTime?
+  aiLeaseUntil   DateTime?
+  review         Json?
+  categoryId     Int?
+  makerConfirmation Json?
+
+  @@id([productId, organizationId])
+  @@index([organizationId, updatedAt])
+}
+
 model MMarketIncludedProduct {
+  sentSku String?
+  sentBranchId String?
   id             String    @id @default(cuid())
   orgId          String
   storeId        String?
@@ -2169,6 +2199,7 @@ model Product {
   attributeValues        VariantAttributeValue[]
   images                 ProductImage[]
   complianceFlags        ProductComplianceFlags?
+  mMarketDraft           MMarketDraft?
   mMarketInclusions      MMarketIncludedProduct[]
   bakaiStoreInclusions   BakaiStoreIncludedProduct[]
   bakaiStoreSyncStates   BakaiStoreProductSyncState[]

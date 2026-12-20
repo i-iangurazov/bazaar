@@ -25,6 +25,7 @@ type ResponsiveDataListProps<T> = {
   mobileItemsClassName?: string;
   desktopBreakpoint?: "md" | "lg";
   paginationKey?: string;
+  compactPagination?: boolean;
   defaultPageSize?: number;
   pageSizeOptions?: number[];
   page?: number;
@@ -45,6 +46,7 @@ export const ResponsiveDataList = <T,>({
   mobileItemsClassName,
   desktopBreakpoint = "md",
   paginationKey,
+  compactPagination = false,
   defaultPageSize = 25,
   pageSizeOptions = [10, 25, 50, 100],
   page: externalPage,
@@ -124,7 +126,9 @@ export const ResponsiveDataList = <T,>({
       return;
     }
     containerRef.current?.scrollIntoView({
-      behavior: "smooth",
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
       block: "start",
     });
   }, [page, scrollToTopOnPageChange]);
@@ -142,7 +146,9 @@ export const ResponsiveDataList = <T,>({
       ? Math.min((page - 1) * pageSize + pagedItems.length, totalCount)
       : Math.min(page * pageSize, totalCount)
     : 0;
-  const showPagination = totalCount > 0 || isServerPagination;
+  const showPagination = compactPagination
+    ? totalCount > Math.min(pageSize, ...pageSizeOptions)
+    : totalCount > 0 || isServerPagination;
   const desktopVisibility = desktopBreakpoint === "lg" ? "hidden lg:block" : "hidden md:block";
   const mobileVisibility = desktopBreakpoint === "lg" ? "lg:hidden" : "md:hidden";
 
@@ -170,11 +176,21 @@ export const ResponsiveDataList = <T,>({
           <p className="text-xs text-muted-foreground">
             {tCommon("pagination.items", { from: startItem, to: endItem, total: totalCount })}
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-2",
+              compactPagination && "max-sm:grid max-sm:w-full max-sm:grid-cols-[1fr_auto_auto]",
+            )}
+          >
             <span className="text-xs text-muted-foreground">
               {tCommon("pagination.rowsPerPage")}
             </span>
-            <div className="w-20">
+            <div
+              className={cn(
+                "w-20",
+                compactPagination && "max-sm:col-span-2 max-sm:justify-self-end",
+              )}
+            >
               <Select
                 value={String(pageSize)}
                 onValueChange={(value) => {

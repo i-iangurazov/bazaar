@@ -82,3 +82,25 @@ it("changes the server page size once without a stale page reset and restores th
   await waitFor(() => expect(screen.getByRole("combobox").textContent).toBe("50"));
   expect(onPageChange).not.toHaveBeenCalled();
 });
+
+it("keeps compact controls only when pagination can change the results", async () => {
+  const list = (count: number) => (
+    <ResponsiveDataList
+      compactPagination
+      defaultPageSize={10}
+      items={Array.from({ length: count }, (_, i) => i + 1)}
+      renderDesktop={(items) => <div>{items.join(",")}</div>}
+      renderMobile={(item) => <div>{item}</div>}
+    />
+  );
+  const view = render(list(10));
+  expect(screen.queryByRole("combobox")).toBeNull();
+  view.rerender(list(11));
+  fireEvent.click(screen.getByRole("button", { name: "pagination.next" }));
+  await waitFor(() =>
+    expect(screen.getByText('pagination.page:{"page":2,"totalPages":2}')).toBeTruthy(),
+  );
+  view.rerender(list(1));
+  await waitFor(() => expect(screen.getAllByText("1")).toHaveLength(2));
+  expect(screen.queryByRole("button", { name: "pagination.previous" })).toBeNull();
+});

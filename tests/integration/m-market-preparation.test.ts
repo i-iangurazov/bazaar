@@ -188,7 +188,7 @@ describeDb("MMarket catalog preparation", () => {
     vi.stubGlobal("fetch", externalFetch);
 
     const admin = callerFor(adminUser);
-    const all = await admin.preparation();
+    const all = await admin.drafts.preview();
     expect(all.requiredPhotos).toBe(1);
     expect(all.stores.map(({ id }) => id)).toEqual(
       expect.arrayContaining([store.id, secondStore.id]),
@@ -197,31 +197,37 @@ describeDb("MMarket catalog preparation", () => {
     expect(all.rows).toHaveLength(4);
     const find = (id: string) => all.rows.find((row) => row.productId === id);
     expect(find(product.id)).toMatchObject({
+      price: null,
+      branchOffers:expect.arrayContaining([expect.objectContaining({storeId:store.id,price:125,quantity:4}),expect.objectContaining({storeId:secondStore.id,price:121,quantity:6})]),
       storeIds: expect.arrayContaining([store.id, secondStore.id]),
       barcodes: ["0012345678"],
       missingPhotos: 0,
-      issues: expect.arrayContaining(["priceConflict", "duplicateSku"]),
+      reasons: expect.arrayContaining(["priceConflict", "duplicateSku"]),
     });
     expect(find(noPhotos.id)).toMatchObject({
       missingPhotos: 1,
-      issues: expect.arrayContaining(["missingPhotos", "invalidPhotoLinks"]),
+      reasons: expect.arrayContaining(["missingPhotos", "invalidPhotoLinks"]),
     });
-    expect(find(variantsOnly.id)?.issues).toContain("variantStock");
-    expect(find(duplicate.id)?.issues).toContain("duplicateSku");
+    expect(find(variantsOnly.id)?.reasons).toContain("variantStock");
+    expect(find(duplicate.id)?.reasons).toContain("duplicateSku");
     expect(find(inactive.id)).toBeUndefined();
     expect(find(unmapped.id)).toBeUndefined();
 
     const manager = callerFor(managerUser);
-    const scoped = await manager.preparation();
+    const scoped = await manager.drafts.preview();
     expect(scoped.stores.map(({ id }) => id)).toEqual([store.id]);
     expect(scoped.rows.map(({ productId }) => productId)).toEqual(
       expect.arrayContaining([noPhotos.id, product.id]),
     );
     expect(scoped.rows).toHaveLength(2);
-    expect(scoped.rows.find(({ productId }) => productId === product.id)?.issues).toEqual([]);
-    await expect(callerFor(staffUser).preparation()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(scoped.rows.find(({ productId }) => productId === product.id)?.reasons).toEqual([
+      "absent",
+    ]);
+    await expect(callerFor(staffUser).drafts.preview()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
     await expect(
-      callerFor({ ...managerUser, role: Role.CASHIER }).preparation(),
+      callerFor({ ...managerUser, role: Role.CASHIER }).drafts.preview(),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
     await prisma.productImage.create({
@@ -232,8 +238,10 @@ describeDb("MMarket catalog preparation", () => {
         position: 2,
       },
     });
-    const refreshed = await manager.preparation();
-    expect(refreshed.rows.find(({ productId }) => productId === product.id)?.issues).toEqual([]);
+    const refreshed = await manager.drafts.preview();
+    expect(refreshed.rows.find(({ productId }) => productId === product.id)?.reasons).toEqual([
+      "absent",
+    ]);
     expect(externalFetch).not.toHaveBeenCalled();
     expect(await prisma.mMarketIntegration.count()).toBe(0);
     expect(await prisma.mMarketIncludedProduct.count()).toBe(0);
@@ -243,10 +251,10 @@ describeDb("MMarket catalog preparation", () => {
   it("distinguishes missing branch mappings from a connected branch with no available stock", async () => {
     const { org, store, adminUser } = await seedBase({ plan: "ENTERPRISE" });
     const caller = callerFor(adminUser);
-    expect(await caller.preparation()).toMatchObject({ stores: [], rows: [] });
+    expect(await caller.drafts.preview()).toMatchObject({ stores: [], rows: [] });
     await prisma.mMarketBranchMapping.create({
       data: { orgId: org.id, storeId: store.id, mmarketBranchId: "11" },
     });
-    expect(await caller.preparation()).toMatchObject({ stores: [{ id: store.id }], rows: [] });
+    expect(await caller.drafts.preview()).toMatchObject({ stores: [{ id: store.id }], rows: [] });
   });
 });

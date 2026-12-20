@@ -27,7 +27,6 @@
 - Public catalog: already uses the catalog store currency through `bazaarCatalog`.
 - Billing/platform/admin metrics: remain base KGS because plan pricing and platform revenue analytics are KGS-denominated.
 - Marketplace integrations:
-  - M-Market export price surcharge is explicitly KGS-based.
   - Bakai/M-Market integration pages now call the centralized base accounting formatter for those provider/export prices.
 
 ## Important Fixes In This Slice
@@ -66,8 +65,7 @@ The review searched for `KGS`, `сом`, `formatCurrencyKGS`, `currency: "KGS"`,
   - Import templates and field names that include `*Kgs` describe persisted base-accounting fields.
 - Allowed billing/platform:
   - README billing notes, `docs/subscriptions-v2.md`, billing tests, billing page number formatting, admin metrics, and platform metrics are KGS-denominated because plan pricing/platform accounting is not store-currency-aware.
-- Allowed integration rules:
-  - M-Market surcharge tests/docs mention `100 KGS`; that surcharge is an explicit provider/export rule.
+- M-Market uses the unmodified selling price from the selected store.
 - Allowed test fixtures:
   - Receipt, label, printing-adapter, and currency unit tests use `KGS` fixtures to verify fallback and non-KGS conversion behavior.
 - Bug fixed now:
@@ -87,7 +85,6 @@ The review searched for `KGS`, `сом`, `formatCurrencyKGS`, `currency: "KGS"`,
 - Prisma defaults and migrations use `KGS` as the safe base fallback for existing production data.
 - `src/lib/currency.ts` defines KGS as the default/base accounting currency.
 - Billing plan environment variables remain named `PLAN_PRICE_*_KGS`.
-- M-Market surcharge constant remains KGS because the integration business rule is KGS-denominated.
 - Existing docs for subscription billing may still describe billing as RU/KGS because billing is not store-currency-aware.
 
 ## Remaining Risks

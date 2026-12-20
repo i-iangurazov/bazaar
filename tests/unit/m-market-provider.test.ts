@@ -21,7 +21,11 @@ const payload = {
       category: "Инструменты",
       description: "Набор для ремонта с ручными инструментами в прочном кейсе.",
       price: 490,
-      images: ["https://example.com/a.jpg", "https://example.com/b.png", "https://example.com/c.webp"],
+      images: [
+        "https://example.com/a.jpg",
+        "https://example.com/b.png",
+        "https://example.com/c.webp",
+      ],
       stock: [{ branch_id: "019", quantity: 2 }],
       specs: { Тип: "Набор", Производители: "Example", Модель: "01", Цвет: "Чёрный" },
     },
@@ -43,18 +47,22 @@ describe("MMarket import transport", () => {
   });
 
   it("sends the whole payload once with Token authentication and returns the provider acknowledgement", async () => {
-    const fetchMock = mockResponse(Response.json({ receipt: "sent" }, { status: 202 }));
+    const fetchMock = mockResponse(Response.json({ accepted: true }, { status: 202 }));
 
     await expect(sendMMarketPayload({ ...request, environment: "PROD" })).resolves.toEqual({
       status: 202,
-      body: { receipt: "sent" },
+      body: { accepted: true },
     });
 
     expect(assertExternalProviderCallAllowed).toHaveBeenCalledWith("m-market");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, options] = fetchMock.mock.calls[0]!;
     expect(url).toBe(MMARKET_IMPORT_ENDPOINTS.PROD);
-    expect(options).toMatchObject({ method: "POST", redirect: "manual", body: JSON.stringify(payload) });
+    expect(options).toMatchObject({
+      method: "POST",
+      redirect: "manual",
+      body: JSON.stringify(payload),
+    });
     expect(options.headers.get("authorization")).toBe(`Token ${token}`);
     expect(options.headers.get("content-type")).toBe("application/json");
   });
@@ -73,7 +81,10 @@ describe("MMarket import transport", () => {
 
   it.each([
     new Response("<!doctype html><title>Sign in</title>", { status: 200 }),
-    new Response("Sign in", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+    new Response("Sign in", {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    }),
     new Response("{incomplete", { status: 200, headers: { "content-type": "application/json" } }),
   ])("rejects obvious non-API success pages or malformed JSON", async (response) => {
     mockResponse(response);
@@ -85,18 +96,20 @@ describe("MMarket import transport", () => {
     });
   });
 
-  it.each([{ ok: false }, { success: false }, { status: "FAILED" }, { errors: [{ sku: "TOOL-1" }] }])(
-    "recognizes an explicit provider error even on a successful HTTP status",
-    async (body) => {
-      mockResponse(Response.json(body));
+  it.each([
+    { ok: false },
+    { success: false },
+    { status: "FAILED" },
+    { errors: [{ sku: "TOOL-1" }] },
+  ])("recognizes an explicit provider error even on a successful HTTP status", async (body) => {
+    mockResponse(Response.json(body));
 
-      await expect(sendMMarketPayload(request)).rejects.toMatchObject({
-        status: 200,
-        reason: "REJECTED",
-        body,
-      });
-    },
-  );
+    await expect(sendMMarketPayload(request)).rejects.toMatchObject({
+      status: 200,
+      reason: "REJECTED",
+      body,
+    });
+  });
 
   it("redacts exact token echoes and credential fields in both error and acknowledgement bodies", async () => {
     const body = {
@@ -111,29 +124,40 @@ describe("MMarket import transport", () => {
     };
     const fetchMock = mockResponse(Response.json(body, { status: 401 }));
 
-    await expect(sendMMarketPayload(request)).rejects.toMatchObject({ status: 401, body: safeBody });
+    await expect(sendMMarketPayload(request)).rejects.toMatchObject({
+      status: 401,
+      body: safeBody,
+    });
 
     fetchMock.mockResolvedValueOnce(Response.json({ result: { refresh_token: "secret" } }));
-    await expect(sendMMarketPayload(request)).resolves.toMatchObject({
+    await expect(sendMMarketPayload(request)).rejects.toMatchObject({
       status: 200,
+      reason: "UNEXPECTED_RESPONSE",
       body: { result: { refresh_token: "[redacted]" } },
     });
   });
 
-  it("does not require a fabricated JSON schema for an empty provider acknowledgement", async () => {
-    mockResponse(new Response(null, { status: 204 }));
+  it("treats an empty 204 as uncertain without retrying", async () => {
+    const fetchMock = mockResponse(new Response(null, { status: 204 }));
 
-    await expect(sendMMarketPayload(request)).resolves.toEqual({ status: 204, body: null });
+    await expect(sendMMarketPayload(request)).rejects.toMatchObject({
+      status: 204,
+      body: null,
+      reason: "UNEXPECTED_RESPONSE",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("cancels an oversized provider body and does not record a successful import", async () => {
     const cancel = vi.fn();
-    const response = new Response(new ReadableStream({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(40 * 1024));
-      },
-      cancel,
-    }));
+    const response = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(40 * 1024));
+        },
+        cancel,
+      }),
+    );
     mockResponse(response);
 
     await expect(sendMMarketPayload(request)).rejects.toMatchObject({
@@ -146,12 +170,17 @@ describe("MMarket import transport", () => {
 
   it("times out once without retrying an import that may already have been processed", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
-      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-    }));
+    const fetchMock = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
-    const outcome = expect(sendMMarketPayload(request)).rejects.toMatchObject({ name: "AbortError" });
+    const outcome = expect(sendMMarketPayload(request)).rejects.toMatchObject({
+      name: "AbortError",
+    });
     await vi.advanceTimersByTimeAsync(MMARKET_REQUEST_TIMEOUT_MS);
     await outcome;
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -161,7 +190,9 @@ describe("MMarket import transport", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(sendMMarketPayload({ ...request, token: "fixture\ninvalid" })).rejects.toThrow("mMarketInvalidToken");
+    await expect(sendMMarketPayload({ ...request, token: "fixture\ninvalid" })).rejects.toThrow(
+      "mMarketInvalidToken",
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

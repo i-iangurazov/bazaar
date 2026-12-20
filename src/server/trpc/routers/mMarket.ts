@@ -1,15 +1,10 @@
-import { MMarketEnvironment, ProductDescriptionGenerationSource } from "@prisma/client";
+import { MMarketEnvironment } from "@prisma/client";
 import { z } from "zod";
+import { mMarketSellerSnapshot } from "@/lib/mMarketSeller";
 
-import { getMMarketPreparation } from "@/server/services/mMarketPreparation";
-import { locales } from "@/lib/locales";
+import { mMarketDraftRouter } from "./mMarketDrafts";
 import {
-  assignDefaultCategoryToMMarketProducts,
-  bulkAutofillMMarketSpecs,
-  bulkCreateMMarketBaseTemplates,
-  bulkGenerateMMarketShortDescriptions,
   getMMarketOverview,
-  getMMarketSavedToken,
   getMMarketSettings,
   getMMarketExportJob,
   previewMMarketPhotos,
@@ -17,7 +12,6 @@ import {
   listMMarketProducts,
   listMMarketExportJobs,
   requestMMarketExport,
-  runMMarketCatalogPreflight,
   runMMarketPreflight,
   updateMMarketProductSelection,
   updateMMarketBranchMappings,
@@ -25,38 +19,39 @@ import {
   validateMMarketLocally,
 } from "@/server/services/mMarket";
 import { toTRPCError } from "@/server/trpc/errors";
-import { type AuthUser, managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
-import { startProductDescriptionGenerationJob } from "@/server/services/productDescriptionGenerationJobs";
+import { managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
 import {
+  assertCommercePermission,
   assertCommerceStoreAccess,
   assertCommerceStoreIdsAccess,
   resolveCommerceAccessibleStoreIds,
   resolveCommerceStoreScope,
 } from "@/server/services/commerceAccess";
-import { AppError } from "@/server/services/errors";
+
 import { userHasAllStoreAccess } from "@/server/services/storeAccess";
-
-const canManageMMarketOrganization = (user: AuthUser, impersonator: AuthUser | null) =>
-  !impersonator && userHasAllStoreAccess(user);
-
-const assertMMarketOrganizationAccess = (user: AuthUser, impersonator: AuthUser | null) => {
-  if (!canManageMMarketOrganization(user, impersonator)) {
-    throw new AppError("forbidden", "FORBIDDEN", 403);
+import { AppError } from "@/server/services/errors";
+const catalogProcedure = managerProcedure.use(async ({ ctx, next }) => {
+  try {
+    assertCommercePermission(ctx.user, "manageProducts");
+    assertCommercePermission(ctx.user, "manageIntegrations");
+    // A full seller statement includes every branch, even when only one is selected in the UI.
+    if (ctx.impersonator || !userHasAllStoreAccess(ctx.user))
+      throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
+    return next();
+  } catch (error) {
+    throw toTRPCError(error);
   }
-};
-
+});
+const confirmation = z
+  .object({
+    storeId: z.string().min(1),
+    fingerprint: z.string().length(64),
+    confirmed: z.literal(true),
+    snapshot: mMarketSellerSnapshot,
+  })
+  .strict();
 export const mMarketRouter = router({
-  preparation: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-preparation" }))
-    .query(async ({ ctx }) => {
-      try {
-        const storeIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
-        return await getMMarketPreparation(ctx.user.organizationId, storeIds);
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
+  drafts: mMarketDraftRouter,
   overview: managerProcedure.query(async ({ ctx }) => {
     try {
       const accessibleStoreIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
@@ -72,38 +67,25 @@ export const mMarketRouter = router({
       const settings = await getMMarketSettings(ctx.user.organizationId, accessibleStoreIds);
       return {
         ...settings,
-        canManageConnection: canManageMMarketOrganization(ctx.user, ctx.impersonator),
+        canConfigure: settings.canConfigure && !ctx.impersonator && userHasAllStoreAccess(ctx.user),
       };
     } catch (error) {
       throw toTRPCError(error);
     }
   }),
 
-  // Retain the explicit endpoint for older clients during rollout. The settings
-  // page only sends new credentials and never reads back a stored token.
-  revealToken: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 3, prefix: "mmarket-reveal-token" }))
-    .query(async ({ ctx }) => {
-      try {
-        assertMMarketOrganizationAccess(ctx.user, ctx.impersonator);
-        return await getMMarketSavedToken(ctx.user.organizationId);
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
   validateLocal: managerProcedure
     .use(rateLimit({ windowMs: 60_000, max: 10, prefix: "mmarket-validate-local" }))
     .mutation(async ({ ctx }) => {
       try {
-        const accessibleStoreIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
-        return await validateMMarketLocally(ctx.user.organizationId, accessibleStoreIds);
+        const ids = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
+        return await validateMMarketLocally(ctx.user.organizationId, ids);
       } catch (error) {
         throw toTRPCError(error);
       }
     }),
 
-  saveConnection: managerProcedure
+  saveConnection: catalogProcedure
     .use(rateLimit({ windowMs: 60_000, max: 6, prefix: "mmarket-save-connection" }))
     .input(
       z.object({
@@ -114,7 +96,6 @@ export const mMarketRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        assertMMarketOrganizationAccess(ctx.user, ctx.impersonator);
         return await updateMMarketConnection({
           organizationId: ctx.user.organizationId,
           actorId: ctx.user.id,
@@ -128,7 +109,7 @@ export const mMarketRouter = router({
       }
     }),
 
-  saveBranchMappings: managerProcedure
+  saveBranchMappings: catalogProcedure
     .use(rateLimit({ windowMs: 60_000, max: 6, prefix: "mmarket-save-mappings" }))
     .input(
       z.object({
@@ -142,7 +123,6 @@ export const mMarketRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        const accessibleStoreIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
         await assertCommerceStoreIdsAccess(
           ctx.prisma,
           ctx.user,
@@ -152,7 +132,6 @@ export const mMarketRouter = router({
           organizationId: ctx.user.organizationId,
           actorId: ctx.user.id,
           requestId: ctx.requestId,
-          accessibleStoreIds,
           mappings: input.mappings,
         });
       } catch (error) {
@@ -236,6 +215,7 @@ export const mMarketRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
+        assertCommercePermission(ctx.user, "manageProducts");
         return await updateMMarketProductSelection({
           organizationId: ctx.user.organizationId,
           storeId: input.storeId,
@@ -249,7 +229,7 @@ export const mMarketRouter = router({
       }
     }),
 
-  preflight: managerProcedure
+  preflight: catalogProcedure
     .input(z.object({ storeId: z.string().min(1).optional() }).optional())
     .query(async ({ ctx, input }) => {
       try {
@@ -260,144 +240,30 @@ export const mMarketRouter = router({
       }
     }),
 
-  bulkGenerateDescriptions: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 30, prefix: "mmarket-descriptions-bulk" }))
-    .input(
-      z.object({
-        storeId: z.string().min(1),
-        locale: z.enum(locales).optional(),
-        productIds: z.array(z.string().min(1)).min(1).max(25).optional(),
-      }),
-    )
+  // Never embed a full supplier statement in query strings or browser history.
+  compareSeller: catalogProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-compare-seller" }))
+    .input(z.object({ storeId: z.string().min(1), snapshot: mMarketSellerSnapshot }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
         await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
-        return await bulkGenerateMMarketShortDescriptions({
-          organizationId: ctx.user.organizationId,
-          storeId: input.storeId,
-          actorId: ctx.user.id,
-          requestId: ctx.requestId,
-          locale: input.locale,
-          productIds: input.productIds,
-          logger: ctx.logger,
-        });
+        return await runMMarketPreflight(ctx.user.organizationId, input.storeId, input.snapshot);
       } catch (error) {
         throw toTRPCError(error);
       }
     }),
 
-  startDescriptionGenerationJob: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 10, prefix: "mmarket-descriptions-job-start" }))
-    .input(
-      z.object({
-        storeId: z.string().min(1),
-        locale: z.enum(locales).optional(),
-        productIds: z.array(z.string().min(1)).min(1).max(5000),
-        overwriteExisting: z.boolean().optional(),
-      }),
-    )
-    .mutation(async ({ ctx, input }) => {
-      try {
-        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
-        return await startProductDescriptionGenerationJob({
-          organizationId: ctx.user.organizationId,
-          storeId: input.storeId,
-          actorId: ctx.user.id,
-          requestId: ctx.requestId,
-          source: ProductDescriptionGenerationSource.M_MARKET,
-          locale: input.locale,
-          productIds: input.productIds,
-          overwriteExisting: input.overwriteExisting,
-          logger: ctx.logger,
-        });
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
-  bulkAutofillSpecs: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 30, prefix: "mmarket-specs-bulk" }))
-    .input(
-      z.object({
-        storeId: z.string().min(1),
-        productIds: z.array(z.string().min(1)).min(1).max(25).optional(),
-      }),
-    )
-    .mutation(async ({ ctx, input }) => {
-      try {
-        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
-        return await bulkAutofillMMarketSpecs({
-          organizationId: ctx.user.organizationId,
-          storeId: input.storeId,
-          actorId: ctx.user.id,
-          requestId: ctx.requestId,
-          productIds: input.productIds,
-          logger: ctx.logger,
-        });
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
-  bulkCreateBaseTemplates: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 1, prefix: "mmarket-templates-bulk" }))
-    .input(z.object({ storeId: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      try {
-        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
-        return await bulkCreateMMarketBaseTemplates({
-          organizationId: ctx.user.organizationId,
-          storeId: input.storeId,
-          actorId: ctx.user.id,
-          requestId: ctx.requestId,
-          logger: ctx.logger,
-        });
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
-  assignMissingCategory: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 2, prefix: "mmarket-category-bulk" }))
-    .input(z.object({ storeId: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      try {
-        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
-        return await assignDefaultCategoryToMMarketProducts({
-          organizationId: ctx.user.organizationId,
-          storeId: input.storeId,
-          actorId: ctx.user.id,
-          requestId: ctx.requestId,
-          logger: ctx.logger,
-        });
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
-  catalogPreflight: managerProcedure
-    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-catalog-preflight" }))
-    .query(async ({ ctx }) => {
-      try {
-        assertMMarketOrganizationAccess(ctx.user, ctx.impersonator);
-        return await runMMarketCatalogPreflight(ctx.user.organizationId);
-      } catch (error) {
-        throw toTRPCError(error);
-      }
-    }),
-
-  exportNow: managerProcedure
+  exportNow: catalogProcedure
     .use(rateLimit({ windowMs: 60_000, max: 2, prefix: "mmarket-export-now" }))
-    .input(z.object({
-      storeId: z.string().min(1).optional(),
-      reviewKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    }))
+    .input(confirmation)
     .mutation(async ({ ctx, input }) => {
       try {
-        assertMMarketOrganizationAccess(ctx.user, ctx.impersonator);
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
         return await requestMMarketExport({
+          fingerprint: input.fingerprint,
+          snapshot: input.snapshot,
           organizationId: ctx.user.organizationId,
-          reviewKey: input.reviewKey,
+          storeId: input.storeId,
           actorId: ctx.user.id,
           requestId: ctx.requestId,
         });
@@ -406,11 +272,24 @@ export const mMarketRouter = router({
       }
     }),
 
-  exportReadyNow: managerProcedure
+  exportReadyNow: catalogProcedure
     .use(rateLimit({ windowMs: 60_000, max: 2, prefix: "mmarket-export-ready" }))
-    .input(z.object({ storeId: z.string().min(1) }))
-    .mutation(() => {
-      throw toTRPCError(new AppError("mMarketFullCatalogReviewRequired", "CONFLICT", 409));
+    .input(confirmation)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
+        return await requestMMarketExport({
+          fingerprint: input.fingerprint,
+          snapshot: input.snapshot,
+          organizationId: ctx.user.organizationId,
+          storeId: input.storeId,
+          actorId: ctx.user.id,
+          requestId: ctx.requestId,
+          mode: "READY_ONLY",
+        });
+      } catch (error) {
+        throw toTRPCError(error);
+      }
     }),
 
   jobs: managerProcedure
@@ -443,11 +322,7 @@ export const mMarketRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         const accessibleStoreIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
-        return await getMMarketExportJob(
-          ctx.user.organizationId,
-          input.jobId,
-          accessibleStoreIds,
-        );
+        return await getMMarketExportJob(ctx.user.organizationId, input.jobId, accessibleStoreIds);
       } catch (error) {
         throw toTRPCError(error);
       }

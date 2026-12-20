@@ -1,0 +1,124 @@
+import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import { z } from "zod";
+import { draftCategories } from "@/server/services/mMarketDraftCatalog";
+import { assertMarketplaceFeature } from "@/server/services/marketplaceSubscription";
+import {
+  listingFields,
+  evidenceInput,
+  draftContent,
+  draftBatchLimit,
+  manufacturerInput,
+} from "@/lib/mMarketDraft";
+import {
+  assertCommercePermission,
+  resolveCommerceAccessibleStoreIds,
+} from "@/server/services/commerceAccess";
+import {
+  createDrafts,
+  draftMatches,
+  confirmDraftManufacturer,
+  matchDraftCategories,
+  editDraft,
+  fillDraft,
+  listDrafts,
+  readDraft,
+} from "@/server/services/mMarketDrafts";
+import { toTRPCError } from "@/server/trpc/errors";
+import { managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
+
+const scoped = managerProcedure.use(async ({ ctx, next }) => {
+  try {
+    assertCommercePermission(ctx.user, "manageProducts");
+    const storeIds = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
+    return next({
+      ctx: {
+        draftScope: { organizationId: ctx.user.organizationId, userId: ctx.user.id, storeIds },
+      },
+    });
+  } catch (error) {
+    throw toTRPCError(error);
+  }
+});
+const handle = async <T>(promise: Promise<T>) => {
+  try {
+    return await promise;
+  } catch (error) {
+    throw toTRPCError(error);
+  }
+};
+const productId = z.string().min(1).max(100);
+const target = z.object({ productId, revision: z.number().int().positive() }).strict();
+const batch = z
+  .object({
+    productIds: z
+      .array(productId)
+      .min(1)
+      .max(150)
+      .refine((ids) => new Set(ids).size === ids.length),
+  })
+  .strict();
+const targets = z
+  .array(target)
+  .min(1)
+  .max(draftBatchLimit)
+  .refine((items) => new Set(items.map((t) => t.productId)).size === items.length);
+export const mMarketDraftRouter = router({
+  preview: scoped
+    .use(rateLimit({ windowMs: 60000, max: 15, prefix: "mmarket-draft-preview" }))
+    .input(z.object({ includeUnavailable: z.boolean() }).strict().optional())
+    .query(
+      async ({ ctx, input }) =>
+        (await handle(previewDraftCatalog(ctx.draftScope, false, input?.includeUnavailable)))
+          .report,
+    ),
+  categories: scoped.query(async ({ ctx }) => {
+    await handle(assertMarketplaceFeature(ctx.draftScope.organizationId));
+    return draftCategories;
+  }),
+  matchCategories: scoped
+    .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-match" }))
+    .input(z.object({ targets }).strict())
+    .mutation(({ ctx, input }) => handle(matchDraftCategories(ctx.draftScope, input))),
+  confirmManufacturer: scoped
+    .use(rateLimit({ windowMs: 60000, max: 45, prefix: "mmarket-draft-maker" }))
+    .input(
+      z
+        .object({
+          targets,
+          brand: z.string().trim().min(1).max(250),
+          manufacturer: manufacturerInput,
+          confirmed: z.literal(true),
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input }) => handle(confirmDraftManufacturer(ctx.draftScope, input))),
+  matches: scoped
+    .use(rateLimit({ windowMs: 60000, max: 20, prefix: "mmarket-draft-sources" }))
+    .query(({ ctx }) => handle(draftMatches(ctx.draftScope))),
+  list: scoped
+    .input(batch)
+    .query(({ ctx, input }) => handle(listDrafts(ctx.draftScope, input.productIds))),
+  get: scoped
+    .input(z.object({ productId }).strict())
+    .query(({ ctx, input }) => handle(readDraft(ctx.draftScope, input.productId))),
+  create: scoped
+    .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-create" }))
+    .input(batch)
+    .mutation(({ ctx, input }) => handle(createDrafts(ctx.draftScope, input.productIds))),
+  edit: scoped
+    .input(
+      target.extend({
+        hash: z.string().length(64),
+        content: draftContent,
+        listing: listingFields.optional(),
+        categoryId: z.number().int().positive().nullable().optional(),
+        reference: evidenceInput.optional(),
+        photoVerified: z.boolean().optional(),
+      }),
+    )
+    .mutation(({ ctx, input }) => handle(editDraft(ctx.draftScope, input))),
+  fill: scoped
+    .use(rateLimit({ windowMs: 60000, max: 30, prefix: "mmarket-draft-ai" }))
+    .input(target.extend({ allowProvider: z.literal(true) }))
+    .mutation(({ ctx, input }) => handle(fillDraft(ctx.draftScope, input))),
+});

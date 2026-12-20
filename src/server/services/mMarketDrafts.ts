@@ -1,0 +1,829 @@
+import { createHash } from "node:crypto";
+
+import { Prisma, type MMarketDraft } from "@prisma/client";
+import { z } from "zod";
+
+import {
+  draftContent,
+  makerSourceUrl,
+  evidenceInput,
+  listingFields,
+  type ListingFields,
+  draftBatchLimit,
+  draftBrandKey,
+  manufacturerInput,
+  draftFields,
+  draftReview,
+  type DraftReview,
+  missingDraftFields,
+  type DraftContent,
+  type DraftSummary,
+} from "@/lib/mMarketDraft";
+import { localMatches, type MatchSource } from "@/lib/mMarketMatches";
+import { prisma } from "@/server/db/prisma";
+import { AppError } from "./errors";
+import {
+  MMARKET_BASE_TEMPLATE_DEFINITIONS,
+  normalizeSpecLabel,
+  normalizeMMarketSpec,
+  toSpecString,
+} from "./mMarketCatalogFields";
+import {
+  catalogCategory,
+  proposeCatalogCategory,
+  requiresCategoryContext,
+} from "./mMarketDraftCatalog";
+import { draftSpecTemplates } from "./mMarketDraftTemplates";
+import { possibleBrand } from "./mMarketDraftEvidence";
+import { suggestDraftContent } from "./mMarketDraftAi";
+import { normalizeProductImageUrl } from "./productImageStorage";
+import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
+import { assertMarketplaceFeature } from "./marketplaceSubscription";
+
+type Scope = { organizationId: string; userId: string; storeIds: string[] | null };
+const denied = () => new AppError("forbidden", "FORBIDDEN", 403);
+const conflict = () => new AppError("conflict", "CONFLICT", 409);
+
+async function mappedProducts(scope: Scope, db: Prisma.TransactionClient) {
+  const { organizationId, storeIds } = scope;
+  await assertMarketplaceFeature(organizationId, "LIVE", db);
+  const branches = await db.mMarketBranchMapping.findMany({
+    where: {
+      orgId: organizationId,
+      store: { organizationId },
+      ...(storeIds ? { storeId: { in: storeIds } } : {}),
+    },
+    select: { storeId: true, mmarketBranchId: true },
+  });
+  const mapped = branches.filter((b) => b.mmarketBranchId.trim()).map((b) => b.storeId);
+  return {
+    organizationId,
+    isDeleted: false,
+    storeProducts: { some: { organizationId, isActive: true, storeId: { in: mapped } } },
+  };
+}
+async function sources(
+  scope: Scope,
+  ids: string[],
+  db: Prisma.TransactionClient = prisma,
+  lookup?: Awaited<ReturnType<typeof mappedProducts>>,
+) {
+  const { organizationId } = scope;
+  const products = await db.product.findMany({
+    where: { ...(lookup ?? (await mappedProducts(scope, db))), id: { in: ids } },
+    select: {
+      id: true,
+      sku: true,
+      name: true,
+      category: true,
+      description: true,
+      photoUrl: true,
+      images: {
+        where: { organizationId },
+        orderBy: [{ position: "asc" }, { id: "asc" }],
+        take: 12,
+        select: { url: true, position: true },
+      },
+      attributeValues: {
+        where: { organizationId },
+        orderBy: [{ key: "asc" }, { id: "asc" }],
+        select: { key: true, value: true },
+      },
+      barcodes: !!lookup && { where: { organizationId }, select: { value: true } },
+      variants: !!lookup && { where: { isActive: true }, take: 1, select: { id: true } },
+      mMarketDraft: true,
+    },
+  });
+  if (products.length !== ids.length) throw denied();
+  return products.map(({ mMarketDraft: stored, barcodes, variants, ...source }) => {
+    // Legacy creation inferred a leaf ID from the source name alone. A real selection
+    // advances the revision. Keep that choice and never silently migrate old data.
+    const draft =
+      stored &&
+      stored.revision === 1 &&
+      stored.categoryId != null &&
+      stored.category === source.category?.trim() &&
+      requiresCategoryContext(stored.category)
+        ? { ...stored, categoryId: null }
+        : stored;
+    // Drafts created before photo verification only hashed the product text.
+    // Untouched manual drafts can upgrade on their next save. Legacy AI output needs review.
+    const { photoUrl, images, ...text } = source;
+    const photo = mMarketPhotoSources({ photoUrl, images: images.slice(0, 1) })[0];
+    const digest = (value: object) =>
+      createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    const hash = digest({ ...text, photo: photo ?? null });
+    const stale =
+      !!draft &&
+      draft.sourceHash !== hash &&
+      (!!draft.aiAt || !!draft.review || draft.sourceHash !== digest(text));
+    return { source, draft, hash, stale, barcodes, variants };
+  });
+}
+
+type Source = Awaited<ReturnType<typeof sources>>[number]["source"];
+
+async function templates(organizationId: string, db: Prisma.TransactionClient = prisma) {
+  const rows = await db.categoryAttributeTemplate.findMany({
+    where: { organizationId },
+    select: {
+      category: true,
+      attributeKey: true,
+      definition: { select: { labelRu: true, isActive: true } },
+    },
+    orderBy: { category: "asc" },
+  });
+  const labels = new Map<string, Map<string, string>>();
+  for (const t of rows) {
+    const map = labels.get(t.category) ?? new Map<string, string>();
+    labels.set(t.category, map);
+    if (t.definition?.isActive)
+      map.set(normalizeMMarketSpec(t.definition.labelRu.trim() || t.attributeKey), t.attributeKey);
+  }
+  // A partial or disabled shop template needs a decision. Never silently complete it.
+  const localNames = new Set(labels.keys());
+  for (const { category, fields } of draftSpecTemplates) {
+    if (!localNames.has(category.name))
+      labels.set(category.name, new Map(fields.map((d) => [normalizeSpecLabel(d.labelRu), d.key])));
+  }
+  const categories = [...labels]
+    .filter(
+      ([name, map]) =>
+        name.trim() &&
+        name.length <= 250 &&
+        // An extended template cannot be represented by the four supported fields.
+        map.size === MMARKET_BASE_TEMPLATE_DEFINITIONS.length &&
+        MMARKET_BASE_TEMPLATE_DEFINITIONS.every((d) => map.has(normalizeSpecLabel(d.labelRu))),
+    )
+    .map(([name]) => name);
+  return { labels, categories, localCategories: categories.filter((name) => localNames.has(name)) };
+}
+
+function pendingCheck(draft: MMarketDraft) {
+  if (!draft.review) return null;
+  const evidence = draftReview.parse(draft.review);
+  return evidence.verified ? null : (evidence.checks[0] ?? null);
+}
+
+function brandOf(draft: MMarketDraft, name: string) {
+  const evidence = draft.review ? draftReview.parse(draft.review) : null;
+  return draftBrandKey(evidence?.brand || possibleBrand(name));
+}
+const available = (draft: MMarketDraft) =>
+  !draft.aiLeaseUntil || draft.aiLeaseUntil.getTime() < Date.now();
+const canConfirm = (draft: MMarketDraft, stale: boolean, brand: string) =>
+  !!brand &&
+  !stale &&
+  !draft.manufacturer &&
+  available(draft) &&
+  !pendingCheck(draft) &&
+  (draft.categoryId != null || !requiresCategoryContext(draft.category));
+type DraftTemplates = Awaited<ReturnType<typeof templates>>;
+// A local label such as "Электрика" can coincide with a leaf in a different industry.
+// Only an explicit leaf selection is authoritative for these labels.
+const draftCategory = (name: string, id?: number | null) =>
+  id == null && requiresCategoryContext(name) ? null : catalogCategory(name, id);
+
+function inheritedCategory(draft: MMarketDraft, source: Source, { labels }: DraftTemplates) {
+  const origin = source.category?.trim();
+  // Older imports sometimes kept the original label only in the initial revision.
+  return (
+    draft.revision === 1 &&
+    draft.categoryId == null &&
+    (!origin || draft.category === origin) &&
+    !draftCategory(draft.category) &&
+    !labels.has(draft.category)
+  );
+}
+function proposeFromDraft(draft: MMarketDraft, source: Source, options: DraftTemplates) {
+  const hint = draft.review ? draftReview.parse(draft.review).categoryHint : "";
+  if (
+    (draft.category && !inheritedCategory(draft, source, options)) ||
+    !available(draft) ||
+    (!draft.type && !hint)
+  )
+    return null;
+  const proposed = proposeCatalogCategory(source.name, draft.type, hint);
+  return proposed && !requiresCategoryContext(proposed.name) ? proposed : null;
+}
+const summary = (
+  draft: MMarketDraft,
+  stale: boolean,
+  options: DraftTemplates,
+  source: Source,
+): DraftSummary => {
+  const name = source.name;
+  const brand = brandOf(draft, name);
+  const category = draftCategory(draft.category, draft.categoryId);
+  const check = pendingCheck(draft);
+  return {
+    productId: draft.productId,
+    revision: draft.revision,
+    missing: missingDraftFields(draft),
+    aiUsed: !!draft.aiAt,
+    stale,
+    photoCheck: !!check,
+    photoMissing: !draft.photoUrls.length && !mMarketPhotoSources(source).some(directMMarketPhoto),
+    difference:
+      check?.photo && check.title.length + check.photo.length < 49
+        ? check.title + " / " + check.photo
+        : null,
+    categoryCheck: !category,
+    templateCheck: !!category && !options.categories.includes(draft.category),
+    brand,
+    canConfirmMaker: canConfirm(draft, stale, brand),
+    canMatchCategory: !stale && !!proposeFromDraft(draft, source, options),
+  };
+};
+
+export async function readDraftSnapshot(scope: Scope, ids: string[], tx: Prisma.TransactionClient) {
+  const options = await templates(scope.organizationId, tx);
+  const rows = new Map<
+    string,
+    { status: DraftSummary; content: DraftContent; listing: ListingFields; busy: boolean }
+  >();
+  const existing = await tx.mMarketDraft.findMany({
+    where: { organizationId: scope.organizationId },
+    select: { productId: true },
+  });
+  const drafted = new Set(existing.map((x) => x.productId));
+  const selected = ids.filter((id) => drafted.has(id));
+  for (let i = 0; i < selected.length; i += draftBatchLimit) {
+    const items = await sources(scope, selected.slice(i, i + draftBatchLimit), tx);
+    for (const { draft, stale, source } of items) {
+      if (!draft) continue;
+      const status = summary(draft, stale, options, source);
+      rows.set(source.id, {
+        status,
+        content: contentOf(draft),
+        listing: listingOf(draft),
+        busy: !available(draft),
+      });
+    }
+  }
+  return rows;
+}
+
+export async function listDrafts(scope: Scope, ids: string[]) {
+  const items = await sources(scope, ids);
+  const options = await templates(scope.organizationId);
+  return items.flatMap(({ draft, stale, source }) =>
+    draft
+      ? [
+          {
+            ...summary(draft, stale, options, source),
+            thumbnail:
+              draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,
+          },
+        ]
+      : [],
+  );
+}
+
+export async function readDraft(scope: Scope, id: string) {
+  const [{ source, draft, hash, stale }] = await sources(scope, [id]);
+  if (!draft) throw conflict();
+  const options = await templates(scope.organizationId);
+  const photo = normalizeProductImageUrl(draft.photoUrls[0] ?? mMarketPhotoSources(source)[0]);
+  const photoUrl =
+    photo && /^(?:https?:\/\/|\/uploads\/imported-products\/)/i.test(photo) ? photo : null;
+  return {
+    ...summary(draft, stale, options, source),
+    categoryOption: draftCategory(draft.category, draft.categoryId),
+    makerReference: stale ? null : makerReference(draft, hash),
+    hash,
+    photoUrl,
+    inheritedPhotos: mMarketPhotoSources(source)
+      .filter((url) => directMMarketPhoto(url)?.startsWith("https://"))
+      .slice(0, 12),
+    content: contentOf(draft),
+    listing: listingOf(draft),
+    sourceName: source.name,
+    categories: options.categories,
+    review:
+      draft.review === null
+        ? null
+        : draftReview.omit({ verified: true }).strip().parse(draft.review),
+  };
+}
+
+const listingOf = (draft: MMarketDraft): ListingFields => ({
+  listingTitle: draft.listingTitle ?? "",
+  photoUrls: draft.photoUrls,
+});
+
+const contentOf = (draft: MMarketDraft): DraftContent => ({
+  category: draft.category,
+  description: draft.description,
+  type: draft.type,
+  color: draft.color,
+  manufacturer: draft.manufacturer,
+  model: draft.model,
+});
+
+const getInitialContent = (source: Source, aliases: Map<string, string> | undefined) => {
+  // Multiple variants can carry different colors or models. Never choose one arbitrarily.
+  const values = new Map<string, Set<string>>();
+  for (const { key, value } of source.attributeValues) {
+    const text = toSpecString(value);
+    if (!text) continue;
+    const options = values.get(key) ?? new Set<string>();
+    options.add(text);
+    values.set(key, options);
+  }
+  const result: DraftContent = {
+    category: source.category?.trim() ?? "",
+    description: source.description?.trim() ?? "",
+    type: "",
+    color: "",
+    manufacturer: "",
+    model: "",
+  };
+  for (const { key, labelRu } of MMARKET_BASE_TEMPLATE_DEFINITIONS) {
+    const field = key.slice("mmarket_".length) as keyof DraftContent;
+    const options = values.get(aliases?.get(normalizeSpecLabel(labelRu)) ?? key) ?? values.get(key);
+    if (options?.size === 1) result[field] = [...options][0];
+  }
+  for (const key of draftFields) {
+    // A long source value should never break an entire batch or be silently truncated.
+    if (!draftContent.shape[key].safeParse(result[key]).success) result[key] = "";
+  }
+  // Never infer the maker from a seller or brand attribute, nor pick one of multiple variants.
+  const makers = new Set<string>();
+  for (const [key, options] of values) {
+    if (
+      [
+        "manufacturer",
+        "manufacturername",
+        "производитель",
+        "изготовитель",
+        "mmarketmanufacturer",
+      ].includes(normalizeSpecLabel(key))
+    ) {
+      for (const v of options) makers.add(v);
+    }
+  }
+  if (result.manufacturer) makers.add(result.manufacturer);
+  const maker = makers.size === 1 ? [...makers][0] : "";
+  result.manufacturer = draftContent.shape.manufacturer.safeParse(maker).success ? maker : "";
+  return result;
+};
+
+export async function createDrafts(scope: Scope, ids: string[]) {
+  const items = (await sources(scope, ids)).filter((item) => !item.draft);
+  if (!items.length) return { created: 0 };
+  const { organizationId } = scope;
+  const { labels } = await templates(organizationId);
+  const { count } = await prisma.mMarketDraft.createMany({
+    data: items.map(({ source, hash }) => ({
+      organizationId,
+      productId: source.id,
+      updatedById: scope.userId,
+      sourceHash: hash,
+      categoryId: draftCategory(source.category?.trim() ?? "")?.id,
+      ...getInitialContent(source, labels.get(source.category?.trim() ?? "")),
+    })),
+    skipDuplicates: true,
+  });
+  return { created: count };
+}
+
+type Target = { productId: string; revision: number };
+async function write(
+  scope: Scope,
+  target: Target,
+  hash: string,
+  content: DraftContent,
+  lease?: Date,
+  review?: DraftReview | null,
+  categoryId?: number | null,
+  clearConfirmation = false,
+  listing?: ListingFields,
+  proof?: Prisma.InputJsonObject,
+) {
+  const { count } = await prisma.mMarketDraft.updateMany({
+    where: {
+      organizationId: scope.organizationId,
+      productId: target.productId,
+      revision: target.revision,
+      ...(lease ? { aiLeaseUntil: lease } : {}),
+    },
+    data: {
+      ...draftContent.parse(content),
+      ...(listing
+        ? { listingTitle: listing.listingTitle || null, photoUrls: listing.photoUrls }
+        : {}),
+      categoryId: draftCategory(content.category, categoryId)?.id ?? null,
+      ...(proof
+        ? { makerConfirmation: proof }
+        : clearConfirmation
+          ? { makerConfirmation: Prisma.DbNull }
+          : {}),
+      sourceHash: hash,
+      updatedById: scope.userId,
+      revision: { increment: 1 },
+      aiLeaseUntil: null,
+      ...(lease ? { aiAt: new Date() } : {}),
+      ...(review === null ? { review: Prisma.DbNull, aiAt: null } : review ? { review } : {}),
+    },
+  });
+  if (count !== 1) throw conflict();
+  return { revision: target.revision + 1 };
+}
+
+export async function editDraft(
+  scope: Scope,
+  target: Target & {
+    hash: string;
+    content: DraftContent;
+    listing?: ListingFields;
+    photoVerified?: boolean;
+    reference?: z.infer<typeof evidenceInput>;
+    categoryId?: number | null;
+  },
+) {
+  const [{ hash, draft, stale, source }] = await sources(scope, [target.productId]);
+  if (!draft || hash !== target.hash) throw conflict();
+  const listing = target.listing && listingFields.parse(target.listing);
+  if (listing) {
+    listing.photoUrls = listing.photoUrls.map((url) => {
+      const direct = directMMarketPhoto(url);
+      if (!direct || !direct.startsWith("https://"))
+        throw new AppError("invalidInput", "BAD_REQUEST", 400);
+      return direct;
+    });
+    if (new Set(listing.photoUrls).size !== listing.photoUrls.length)
+      throw new AppError("invalidInput", "BAD_REQUEST", 400);
+  }
+  const changedPhoto =
+    !!listing && JSON.stringify(listing.photoUrls) !== JSON.stringify(draft.photoUrls);
+  if (target.photoVerified && (stale || !pendingCheck(draft))) throw conflict();
+  // A review only applies to the exact source that was examined.
+  const previous = draft.review ? draftReview.parse(draft.review) : null;
+  const review = changedPhoto
+    ? {
+        brand: "",
+        makerSource: "",
+        categoryHint: "",
+        checks: [{ kind: "identity" as const, title: target.content.model, photo: "" }],
+      }
+    : stale
+      ? null
+      : previous
+        ? {
+            ...previous,
+            ...(previous.filled
+              ? { filled: previous.filled.filter((key) => target.content[key] === draft[key]) }
+              : {}),
+            ...(target.photoVerified
+              ? { verified: { userId: scope.userId, at: new Date().toISOString() } }
+              : {}),
+          }
+        : undefined;
+  const categoryId =
+    target.categoryId === undefined && draft.category === target.content.category
+      ? draft.categoryId
+      : target.categoryId;
+  if (categoryId != null && !draftCategory(target.content.category, categoryId)) throw conflict();
+  const changedIdentity =
+    changedPhoto ||
+    (listing !== undefined && listing.listingTitle !== (draft.listingTitle ?? "")) ||
+    target.content.model !== draft.model ||
+    target.content.type !== draft.type ||
+    target.content.color !== draft.color ||
+    target.content.category !== draft.category ||
+    (categoryId ?? null) !== draft.categoryId;
+  let proof: Prisma.InputJsonObject | undefined;
+  if (target.reference) {
+    const { sourceUrl, variant } = evidenceInput.parse(target.reference);
+    const brand = brandOf(draft, source.name);
+    if (
+      changedIdentity ||
+      !canConfirm(draft, stale, brand) ||
+      !categoryId ||
+      !draft.type ||
+      !draft.color
+    )
+      throw conflict();
+    const catalogue = catalogueEntry.parse({
+      sourceUrl,
+      variant,
+      model: draft.model,
+      sourceHash: hash,
+      categoryId,
+    });
+    proof = {
+      brand,
+      manufacturer: manufacturerInput.parse(target.content.manufacturer),
+      by: scope.userId,
+      at: new Date().toISOString(),
+      catalogue,
+    };
+  }
+  return write(
+    scope,
+    target,
+    hash,
+    target.content,
+    undefined,
+    review,
+    categoryId,
+    stale || changedIdentity || target.content.manufacturer !== draft.manufacturer,
+    listing,
+    proof,
+  );
+}
+
+export async function fillDraft(scope: Scope, target: Target) {
+  const [{ source, draft, hash, stale }] = await sources(scope, [target.productId]);
+  if (!draft || draft.revision !== target.revision || stale || draft.aiAt || pendingCheck(draft))
+    throw conflict();
+  const content = contentOf(draft);
+  const missing = missingDraftFields(content);
+  if (!missing.length) throw conflict();
+  // Built-in templates use strict public-tree matching, not the local template synonym heuristic.
+  const options = await templates(scope.organizationId);
+  // Claim one revision without holding a transaction open during inference.
+  const where = {
+    organizationId: scope.organizationId,
+    productId: source.id,
+    revision: target.revision,
+  };
+  const lease = new Date(Date.now() + 120_000);
+  const claimed = await prisma.mMarketDraft.updateMany({
+    where: {
+      ...where,
+      aiAt: null,
+      OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }],
+    },
+    data: { aiLeaseUntil: lease },
+  });
+  if (!claimed.count) throw conflict();
+  try {
+    const proposal = await suggestDraftContent({
+      organizationId: scope.organizationId,
+      operationKey: "mmarket-draft:" + source.id + ":" + target.revision,
+      name: source.name,
+      titleCategory: source.category,
+      imageUrl: draft.photoUrls[0] ?? mMarketPhotoSources(source)[0],
+      categories: options.localCategories.filter((name) => !requiresCategoryContext(name)),
+    });
+    const inheritedLabel = inheritedCategory(draft, source, options);
+    if (inheritedLabel && proposal.content.category) content.category = proposal.content.category;
+    for (const key of missing) {
+      // Even an incomplete manual description belongs to the editor.
+      if (
+        !content[key] ||
+        (key === "description" &&
+          draft.revision === 1 &&
+          content[key] === source.description?.trim())
+      ) {
+        if (proposal.content[key]) content[key] = proposal.content[key];
+      }
+    }
+    if (!content.category || (inheritedLabel && !proposal.content.category)) {
+      const matched = proposeCatalogCategory(
+        source.name,
+        content.type,
+        proposal.review.categoryHint,
+      );
+      if (matched && !requiresCategoryContext(matched.name)) content.category = matched.name;
+    }
+    const [current] = await sources(scope, [target.productId]);
+    if (current.hash !== hash) throw conflict();
+    return await write(
+      scope,
+      target,
+      hash,
+      content,
+      lease,
+      {
+        ...proposal.review,
+        filled: draftFields.filter((key) => content[key] !== draft[key]),
+      },
+      content.category === draft.category ? draft.categoryId : null,
+    );
+  } catch (error) {
+    await prisma.mMarketDraft.updateMany({
+      where: { ...where, aiLeaseUntil: lease },
+      data: { aiLeaseUntil: null },
+    });
+    throw error;
+  }
+}
+
+// Previously checked by an operator for one exact variant. The URL is an audit
+// reference only, never fetched or accepted from AI or the public batch input.
+const catalogueEntry = z
+  .object({
+    sourceUrl: makerSourceUrl,
+    sourceHash: z.string().length(64),
+    categoryId: z.number().int().positive(),
+    model: z.string().trim().min(1).max(250),
+    variant: z.string().trim().min(1).max(250),
+  })
+  .strict();
+type ReviewedCatalogueEntry = z.infer<typeof catalogueEntry>;
+const confirmedCatalogue = z.object({ manufacturer: manufacturerInput, catalogue: catalogueEntry });
+function makerReference(draft: MMarketDraft, hash: string) {
+  const parsed = confirmedCatalogue.safeParse(draft.makerConfirmation);
+  if (!parsed.success || parsed.data.manufacturer !== draft.manufacturer || pendingCheck(draft))
+    return null;
+  const { catalogue: entry } = parsed.data;
+  if (
+    entry.sourceHash !== hash ||
+    entry.model !== draft.model ||
+    draftCategory(draft.category, draft.categoryId)?.id !== entry.categoryId
+  )
+    return null;
+  const url = new URL(entry.sourceUrl);
+  return { href: url.href, host: url.host };
+}
+
+// Exact selected revisions only. A new edit or different brand cancels the entire group.
+type DraftBatch = { targets: Target[] };
+export async function confirmDraftManufacturer(
+  scope: Scope,
+  input: DraftBatch & { brand: string; manufacturer: string; confirmed: true },
+  entry?: ReviewedCatalogueEntry,
+) {
+  if (input.confirmed !== true) throw conflict();
+  if (entry) {
+    const checked = catalogueEntry.safeParse(entry);
+    if (input.targets.length !== 1 || !checked.success) throw conflict();
+    entry = checked.data;
+  }
+  const brand = draftBrandKey(input.brand),
+    manufacturer = manufacturerInput.parse(input.manufacturer);
+  const revisions = new Map(input.targets.map((t) => [t.productId, t.revision]));
+  return prisma.$transaction(
+    async (tx) => {
+      const items = await sources(
+        scope,
+        input.targets.map((t) => t.productId),
+        tx,
+      );
+      for (const { source, draft, stale, hash } of items) {
+        if (
+          !draft ||
+          revisions.get(source.id) !== draft.revision ||
+          !canConfirm(draft, stale, brand) ||
+          brandOf(draft, source.name) !== brand ||
+          (entry &&
+            (entry.sourceHash !== hash ||
+              entry.model !== draft.model ||
+              draftCategory(draft.category, draft.categoryId)?.id !== entry.categoryId))
+        )
+          throw conflict();
+      }
+      const at = new Date();
+      const result = await tx.mMarketDraft.updateMany({
+        where: {
+          organizationId: scope.organizationId,
+          manufacturer: "",
+          AND: [
+            { OR: input.targets.map(({ productId, revision }) => ({ productId, revision })) },
+            { OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: at } }] },
+          ],
+        },
+        data: {
+          manufacturer,
+          revision: { increment: 1 },
+          updatedById: scope.userId,
+          makerConfirmation: {
+            brand,
+            manufacturer,
+            by: scope.userId,
+            at: at.toISOString(),
+            ...(entry ? { catalogue: entry } : {}),
+          },
+        },
+      });
+      if (result.count !== input.targets.length) throw conflict();
+      return { updated: result.count };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+  );
+}
+
+export async function matchDraftCategories(scope: Scope, input: DraftBatch) {
+  const revisions = new Map(input.targets.map((t) => [t.productId, t.revision]));
+  return prisma.$transaction(
+    async (tx) => {
+      const items = await sources(
+        scope,
+        input.targets.map((t) => t.productId),
+        tx,
+      );
+      const options = await templates(scope.organizationId, tx);
+      const groups = new Map<
+        number,
+        { name: string; targets: (Target & { category: string })[] }
+      >();
+      for (const { source, draft, stale } of items) {
+        if (!draft || stale || draft.revision !== revisions.get(source.id)) throw conflict();
+        const option = proposeFromDraft(draft, source, options);
+        if (!option) continue;
+        const group = groups.get(option.id) ?? { name: option.name, targets: [] };
+        group.targets.push({
+          productId: source.id,
+          revision: draft.revision,
+          category: draft.category,
+        });
+        groups.set(option.id, group);
+      }
+      let updated = 0;
+      for (const [categoryId, { name, targets }] of groups) {
+        const result = await tx.mMarketDraft.updateMany({
+          where: { organizationId: scope.organizationId, OR: targets },
+          data: {
+            categoryId,
+            category: name,
+            revision: { increment: 1 },
+            updatedById: scope.userId,
+          },
+        });
+        if (result.count !== targets.length) throw conflict();
+        updated += result.count;
+      }
+      return { updated };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
+  );
+}
+
+// One read of the mapped assortment. No marketplace calls, network lookups or writes.
+// Strict variant equality and freshness are required to reuse a catalogue reference.
+export async function draftMatches(scope: Scope) {
+  const scopeFilter = await mappedProducts(scope, prisma);
+  const ids = await prisma.product.findMany({
+    where: { ...scopeFilter, mMarketDraft: { isNot: null } },
+    select: { id: true },
+    orderBy: { id: "asc" },
+  });
+  const targets: Parameters<typeof localMatches>[1] = new Map();
+  const rows: MatchSource[] = [];
+  for (let offset = 0; offset < ids.length; offset += draftBatchLimit) {
+    const items = await sources(
+      scope,
+      ids.slice(offset, offset + draftBatchLimit).map((x) => x.id),
+      prisma,
+      scopeFilter,
+    );
+    for (const { source, draft, hash, stale, barcodes, variants } of items) {
+      if (stale || variants?.length || (draft && !available(draft))) continue;
+      const photos = (
+        draft?.photoUrls.length ? draft.photoUrls : mMarketPhotoSources(source)
+      ).filter((url) => directMMarketPhoto(url)?.startsWith("https://"));
+      const brand = draft ? brandOf(draft, source.name) : draftBrandKey(possibleBrand(source.name));
+      const categoryId = draft
+        ? (draftCategory(draft.category, draft.categoryId)?.id ?? null)
+        : null;
+      const check = draft && pendingCheck(draft);
+      if (draft) {
+        const eligible = !!(
+          canConfirm(draft, stale, brand) &&
+          categoryId &&
+          draft.model &&
+          draft.type &&
+          draft.color
+        );
+        if (eligible || check || !photos.length)
+          targets.set(source.id, {
+            hash,
+            revision: draft.revision,
+            eligible,
+            needsPhoto: !!check || !photos.length,
+          });
+      }
+      const reviewed =
+        draft && makerReference(draft, hash)
+          ? confirmedCatalogue.parse(draft.makerConfirmation)
+          : null;
+      rows.push({
+        productId: source.id,
+        sku: source.sku,
+        title: source.name,
+        brand,
+        categoryId,
+        model: draft?.model ?? "",
+        type: draft?.type ?? "",
+        color: draft?.color ?? "",
+        barcodes: barcodes?.map((b) => b.value) ?? [],
+        photos,
+        blocked: !!check,
+        listingTitle: draft?.listingTitle ?? "",
+        ...(reviewed
+          ? {
+              proof: {
+                manufacturer: reviewed.manufacturer,
+                sourceUrl: reviewed.catalogue.sourceUrl,
+                variant: reviewed.catalogue.variant,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  return localMatches(rows, targets);
+}

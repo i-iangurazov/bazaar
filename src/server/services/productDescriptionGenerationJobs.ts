@@ -234,6 +234,10 @@ export const startProductDescriptionGenerationJob = async (input: {
   logger?: ProductDescriptionGenerationLogger;
   runImmediately?: boolean;
 }) => {
+  // Legacy MMarket jobs wrote to the base product. New work goes through catalog drafts.
+  if (input.source === ProductDescriptionGenerationSource.M_MARKET) {
+    throw new AppError("invalidInput", "BAD_REQUEST", 400);
+  }
   await assertFeatureEnabled({ organizationId: input.organizationId, feature: "bulkAiContent" });
   await assertAiConsent({ userId: input.actorId, organizationId: input.organizationId });
   const productIds = normalizeProductIds(input.productIds);
@@ -282,7 +286,12 @@ export const startProductDescriptionGenerationJob = async (input: {
           organizationId: input.organizationId,
           storeId,
           source: input.source,
-          status: { in: [ProductDescriptionGenerationJobStatus.QUEUED, ProductDescriptionGenerationJobStatus.PROCESSING] },
+          status: {
+            in: [
+              ProductDescriptionGenerationJobStatus.QUEUED,
+              ProductDescriptionGenerationJobStatus.PROCESSING,
+            ],
+          },
         },
         orderBy: { createdAt: "desc" },
         select: { id: true },
@@ -634,7 +643,12 @@ const planProductSpecs = (product: JobProduct, preparedTemplates: JobSpecPlan) =
       });
     }
   }
-  return { category, generatedTemplateMode: preparedTemplates.generatedTemplateMode, templates, requestedSpecs };
+  return {
+    category,
+    generatedTemplateMode: preparedTemplates.generatedTemplateMode,
+    templates,
+    requestedSpecs,
+  };
 };
 
 const prepareProductSpecs = (input: {
@@ -658,7 +672,9 @@ const prepareProductSpecs = (input: {
     return { status: "skipped", reason: "noSupportedSpecFields", filledValueCount: 0 };
   }
 
-  const previousValues = Object.fromEntries(requestedSpecs.map((spec) => [spec.key, spec.existingValue ?? null]));
+  const previousValues = Object.fromEntries(
+    requestedSpecs.map((spec) => [spec.key, spec.existingValue ?? null]),
+  );
   const nextValues = new Map<string, unknown>();
   for (const generatedSpec of input.specs.values) {
     const templateSpec = templates.get(generatedSpec.key);
@@ -672,7 +688,9 @@ const prepareProductSpecs = (input: {
   }
 
   if (!nextValues.size) {
-    const allSupportedFieldsAlreadyFilled = requestedSpecs.every((spec) => Boolean(spec.existingValue));
+    const allSupportedFieldsAlreadyFilled = requestedSpecs.every((spec) =>
+      Boolean(spec.existingValue),
+    );
     if (allSupportedFieldsAlreadyFilled && !input.overwriteExisting) {
       return {
         status: "skipped",
@@ -681,10 +699,7 @@ const prepareProductSpecs = (input: {
         previousValues,
       };
     }
-    if (
-      input.specs.status === "failed" &&
-      input.specs.reason !== "aiSpecNoUsableImages"
-    ) {
+    if (input.specs.status === "failed" && input.specs.reason !== "aiSpecNoUsableImages") {
       return {
         status: "failed",
         reason: input.specs.reason,
@@ -713,7 +728,9 @@ const prepareProductSpecs = (input: {
       leaseToken: input.itemLeaseToken,
     });
     if (generatedTemplateMode) {
-      const templateSpecs = [...templates.values()].filter((template) => nextValues.has(template.attributeKey));
+      const templateSpecs = [...templates.values()].filter((template) =>
+        nextValues.has(template.attributeKey),
+      );
       const existingTemplateCount = await tx.categoryAttributeTemplate.count({
         where: {
           organizationId: input.organizationId,
@@ -1432,6 +1449,7 @@ const processQueuedProductDescriptionGenerationJob = async (
       id: true,
       organizationId: true,
       createdById: true,
+      source: true,
       locale: true,
       overwriteExisting: true,
       status: true,
@@ -1470,6 +1488,10 @@ const processQueuedProductDescriptionGenerationJob = async (
   }
 
   try {
+    // Use the regular failure path to settle existing reservations without touching products.
+    if (job.source === ProductDescriptionGenerationSource.M_MARKET) {
+      throw new AppError("invalidInput", "BAD_REQUEST", 400);
+    }
     let pendingItems = await prisma.productDescriptionGenerationJobItem.findMany({
       where: {
         jobId: job.id,
@@ -1488,8 +1510,10 @@ const processQueuedProductDescriptionGenerationJob = async (
         });
         const work = { job: { ...job, leaseToken }, item, logger, usageLease: null as UsageLease };
         try {
-          await withAiPrivacyIdentity({ userId: job.createdById, organizationId: job.organizationId },
-            () => processJobItem(work));
+          await withAiPrivacyIdentity(
+            { userId: job.createdById, organizationId: job.organizationId },
+            () => processJobItem(work),
+          );
         } finally {
           const result = await prisma.productDescriptionGenerationJobItem.findUnique({
             where: { id: item.id },

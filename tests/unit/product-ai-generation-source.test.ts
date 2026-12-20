@@ -17,13 +17,15 @@ describe("product AI generation source contract", () => {
     expect(source).toContain("handleBulkGenerateMissingDescriptions");
   });
 
-  it("keeps integration overwrite actions aligned with replacement confirmation copy", () => {
-    const mMarketSource = readSource("src/app/(app)/operations/integrations/m-market/page.tsx");
+  it("keeps MMarket edits draft-only while preserving Bakai overwrite confirmation", () => {
+    const mMarketSource = readSource(
+      "src/app/(app)/operations/integrations/m-market/catalog-drafts.tsx",
+    );
     const bakaiSource = readSource("src/app/(app)/operations/integrations/bakai-store/page.tsx");
 
-    expect(mMarketSource).toContain("confirmGenerateDescriptions");
-    expect(mMarketSource).toContain("confirmBulkGenerateDescriptions");
-    expect(mMarketSource.match(/overwriteExisting: true/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(mMarketSource).toContain("trpc.mMarket.drafts.fill.useMutation");
+    expect(mMarketSource).toContain("setConfirmation(eligible)");
+    expect(mMarketSource).not.toContain("overwriteExisting");
     expect(bakaiSource).toContain("confirmBulkGenerateDescriptions");
     expect(bakaiSource).toContain("overwriteExisting: true");
   });

@@ -1,20 +1,22 @@
-import { MMARKET_BASE_TEMPLATE_DEFINITIONS, normalizeSpecLabel, toSpecString } from "./mMarketCatalogFields";
-import { directMMarketPhoto, mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
-import { prepareMMarketPhotos } from "./mMarketPhotos";
-import { withAiOperationBudget } from "@/server/billing/aiOperationBudget";
+import type { MMarketSellerSnapshot } from "@/lib/mMarketSeller";
 import {
-  reserveSubscriptionUsageBatch,
-  resumeSubscriptionUsage,
-  startSubscriptionUsage,
-  settleSubscriptionUsageBatch,
-} from "@/server/billing/subscriptionUsage";
+  compareSellerCoverage,
+  readSellerProof,
+  type MMarketCoverage,
+  type SellerProof,
+} from "./mMarketSellerCoverage";
+import { assertCommercePermission, resolveCommerceAccessibleStoreIds } from "./commerceAccess";
+import { previewDraftCatalog, type CatalogReason } from "./mMarketDraftPreview";
+import { mMarketSellingPrices } from "./mMarketSellingPrice";
+import { mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
+import { prepareMMarketPhotos } from "./mMarketPhotos";
 import {
   assertMarketplaceFeature,
   claimMarketplaceChannel,
   releaseMarketplaceChannelIfUnused,
   authorizeMarketplaceExchange,
 } from "./marketplaceSubscription";
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 
 import {
   MMarketEnvironment,
@@ -23,40 +25,29 @@ import {
   MMarketLastSyncStatus,
   Prisma,
   type PrismaClient,
+  type MMarketExportJob,
 } from "@prisma/client";
 
 import { prisma } from "@/server/db/prisma";
 import { assertExternalProviderCallAllowed } from "@/server/config/runtime";
 import { AppError } from "@/server/services/errors";
+import { getRedisPublisher } from "@/server/redis";
 import { runJob, type JobPayload } from "@/server/jobs";
-import { keepBackgroundTaskAlive } from "@/server/jobs/background";
 import { toJson } from "@/server/services/json";
 import { writeAuditLog } from "@/server/services/audit";
 import { normalizeProductImageUrl } from "@/server/services/productImageStorage";
-import {
-  bulkGenerateProductDescriptions,
-  bulkUpdateProductCategory,
-} from "@/server/services/products";
-import {
-  inferProductSpecValueFromMetadata,
-} from "@/server/services/productContentGeneration";
-import { matchProductSpecOption, suggestProductSpecsFromImages } from "@/server/services/productSpecSuggestions";
-import { setCategoryTemplate } from "@/server/services/categoryTemplates";
-import { resolveStrictStoreSellingPrice } from "@/server/services/storeSellingPrice";
 import {
   MMARKET_IMPORT_ENDPOINTS,
   MMARKET_REQUEST_TIMEOUT_MS,
   MMarketRemoteError,
   sendMMarketPayload,
+  readLimitedResponse,
 } from "./mMarketProvider";
+import { loadEffectivePermissionSnapshot } from "./permissions";
+import { userHasAllStoreAccess } from "./storeAccess";
+export { MMARKET_IMPORT_ENDPOINTS, isMMarketAcceptance } from "./mMarketProvider";
 
-export { MMARKET_IMPORT_ENDPOINTS } from "./mMarketProvider";
-
-const MMARKET_SPECS_ENDPOINTS: Partial<Record<MMarketEnvironment, string>> = {
-  DEV: process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV?.trim() || "",
-  PROD: process.env.MMARKET_SPECS_KEYS_ENDPOINT_PROD?.trim() || "",
-};
-
+const MMARKET_EXPORT_LOCK_PREFIX = "mmarket:export:";
 const MMARKET_EXPORT_COOLDOWN_MS = 15 * 60 * 1000;
 export const MMARKET_EXPORT_JOB_NAME = "mmarket-export";
 const MMARKET_SPEC_REQUEST_TIMEOUT_MS = 5_000;
@@ -66,18 +57,14 @@ const parsePositiveIntEnv = (value: string | undefined, fallback: number) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-const MMARKET_EXPORT_JOB_TIMEOUT_MS = Math.max(
-  MMARKET_REQUEST_TIMEOUT_MS + 30_000,
-  parsePositiveIntEnv(process.env.MMARKET_EXPORT_JOB_TIMEOUT_MS, 60 * 60 * 1000),
+const MMARKET_EXPORT_JOB_TIMEOUT_MS = parsePositiveIntEnv(
+  process.env.MMARKET_EXPORT_JOB_TIMEOUT_MS,
+  60 * 60 * 1000,
 );
 
-const MMARKET_MIN_NAME_LEN = 7;
-const MMARKET_MAX_NAME_LEN = 250;
-const MMARKET_MIN_DESCRIPTION_LEN = 50;
-const MMARKET_EXPORT_PRICE_MULTIPLIER = 1.1;
-const MMARKET_EXPORT_PRICE_SURCHARGE_KGS = 100;
 const MMARKET_PRODUCT_SELECTION_AUDIT_ACTION = "MMARKET_PRODUCT_SELECTION_UPDATED";
 
+const memoryCooldownStore = new Map<string, number>();
 
 export type MMarketOverviewStatus = "NOT_CONFIGURED" | "READY" | "ERROR";
 export type MMarketProductSelectionFilter = "all" | "included" | "excluded";
@@ -113,6 +100,10 @@ export type MMarketPayload = {
 };
 
 export type MMarketPreflightIssueCode =
+  | "CATALOG_INCOMPLETE"
+  | "REVIEW_LISTING"
+  | "PRICE_CONFLICT"
+  | "INVALID_QUANTITY"
   | "NO_PRODUCTS_SELECTED"
   | "MISSING_SKU"
   | "DUPLICATE_SKU"
@@ -123,18 +114,23 @@ export type MMarketPreflightIssueCode =
   | "INVALID_IMAGES_COUNT"
   | "NON_DIRECT_IMAGE_URL"
   | "MISSING_STOCK_MAPPING"
-  | "DUPLICATE_BRANCH_MAPPING"
-  | "CONFLICTING_BRANCH_PRICES"
-  | "UNSUPPORTED_VARIANT_STOCK"
-  | "NO_EXPORTABLE_STOCK"
   | "MISSING_SPECS";
 
 export type MMarketPreflightWarningCode =
-  | "SPECS_VALIDATION_SKIPPED"
-  | "SPECS_MULTIPLE_VALUES"
-  | "SPECS_KEY_UNRECOGNIZED";
+  "SPECS_VALIDATION_SKIPPED" | "SPECS_MULTIPLE_VALUES" | "SPECS_KEY_UNRECOGNIZED";
 
 export type MMarketPreflightResult = {
+  coverage: MMarketCoverage;
+  fingerprint: string;
+  canExportReady: boolean;
+  omitted: number;
+  branches: { id: string; branchId: string; name: string; count: number; passed: number }[];
+  listings: {
+    sku: string;
+    name: string;
+    price: number;
+    stock: { branch_id: string; quantity: number }[];
+  }[];
   generatedAt: Date;
   canExport: boolean;
   store: {
@@ -142,7 +138,6 @@ export type MMarketPreflightResult = {
     storeName: string;
     externalStoreId: string | null;
   } | null;
-  catalogStores: MMarketStoreMappingContext[];
   summary: {
     mode: "IN_STOCK_ONLY";
     storesTotal: number;
@@ -185,6 +180,8 @@ export type MMarketPreflightResult = {
 };
 
 type MMarketExportPlan = {
+  identities: Awaited<ReturnType<typeof previewDraftCatalog>>["identities"];
+  mode: MMarketExportMode;
   preflight: MMarketPreflightResult;
   payload: MMarketPayload;
   exportedProductIds: string[];
@@ -195,7 +192,6 @@ type MMarketExportPlan = {
 type MMarketRemoteErrorResponse = {
   httpStatus: number;
   body: unknown;
-  reason: MMarketRemoteError["reason"];
 };
 
 type MMarketNetworkErrorDiagnostic = {
@@ -216,47 +212,6 @@ type RemoteSpecCatalog = {
   allowedByCategory: Map<string, Set<string>>;
 };
 
-type MMarketBulkDescriptionLogger = {
-  info: (obj: Record<string, unknown>, msg?: string) => void;
-  warn: (obj: Record<string, unknown>, msg?: string) => void;
-  error: (obj: Record<string, unknown>, msg?: string) => void;
-};
-
-type MMarketBulkSpecsLogger = MMarketBulkDescriptionLogger;
-
-type MMarketBaseTemplateLogger = MMarketBulkDescriptionLogger;
-
-type AutofillSpecKind = "manufacturer" | "model" | "type" | "color";
-
-type AutofillTemplateSpec = {
-  attributeKey: string;
-  labelRu: string;
-  type: "TEXT" | "NUMBER" | "SELECT" | "MULTI_SELECT";
-  optionsRu: string[];
-  autofillKind: AutofillSpecKind | null;
-};
-
-type BulkAutofillSkipReasonCounts = {
-  noCategory: number;
-  noTemplate: number;
-  noSupportedFields: number;
-  noResolvedValues: number;
-};
-
-type BulkAutofillItemStatus = "success" | "failed" | "skipped";
-
-type BulkAutofillItemResult = {
-  productId: string;
-  sku: string;
-  name: string;
-  status: BulkAutofillItemStatus;
-  filledValueCount: number;
-  errorMessage: string | null;
-};
-
-const MMARKET_DEFAULT_MANUFACTURER = process.env.MMARKET_SPECS_DEFAULT_MANUFACTURER?.trim() ?? "";
-const MMARKET_DEFAULT_MODEL = process.env.MMARKET_SPECS_DEFAULT_MODEL?.trim() ?? "";
-const MMARKET_DEFAULT_UNCATEGORIZED_NAME = "Без категории";
 const normalizeSearch = (value?: string | null) => value?.trim() ?? "";
 const nonDataImagePattern = /^data:image\//i;
 type MMarketDbClient = Prisma.TransactionClient | PrismaClient;
@@ -272,6 +227,7 @@ type MMarketStoreMappingContext = IntegrationStoreContext & {
 
 const mMarketListableImageWhere: Prisma.ProductWhereInput = {
   OR: [
+    { mMarketDraft: { photoUrls: { isEmpty: false } } },
     {
       AND: [
         { photoUrl: { not: null } },
@@ -360,6 +316,27 @@ const resolveIntegrationStoreContext = async (input: {
   return { storeId: stores[0].id, storeName: stores[0].name };
 };
 
+const resolveMMarketStoreMappingContext = async (input: {
+  organizationId: string;
+  storeId?: string | null;
+}): Promise<MMarketStoreMappingContext> => {
+  const store = await resolveIntegrationStoreContext(input);
+  const mapping = await prisma.mMarketBranchMapping.findUnique({
+    where: {
+      orgId_storeId: {
+        orgId: input.organizationId,
+        storeId: store.storeId,
+      },
+    },
+    select: { mmarketBranchId: true },
+  });
+  const externalStoreId = normalizeBranchId(mapping?.mmarketBranchId);
+  if (!externalStoreId) {
+    throw new AppError("integrationStoreMappingRequired", "CONFLICT", 409);
+  }
+  return { ...store, externalStoreId };
+};
+
 const buildStoreProductWhere = (storeId: string): Prisma.ProductWhereInput => ({
   storeProducts: {
     some: {
@@ -367,11 +344,6 @@ const buildStoreProductWhere = (storeId: string): Prisma.ProductWhereInput => ({
       isActive: true,
     },
   },
-});
-
-const buildMMarketImageUrls = (inputUrls: string[]) => ({
-  nonDirectImageUrls: inputUrls.filter((url) => !directMMarketPhoto(url)),
-  exportImageUrls: inputUrls.filter((url) => directMMarketPhoto(url)),
 });
 
 const buildMMarketProductListWhere = async (input: {
@@ -430,118 +402,6 @@ const buildMMarketProductListWhere = async (input: {
       AND: [baseWhere, searchWhere, selectionWhere],
     } satisfies Prisma.ProductWhereInput,
   };
-};
-
-const resolveMMarketExportPrice = (value: number) =>
-  Math.round((value * MMARKET_EXPORT_PRICE_MULTIPLIER + MMARKET_EXPORT_PRICE_SURCHARGE_KGS) * 100) /
-  100;
-
-const loadMMarketRetailPrices = async (
-  db: MMarketDbClient,
-  organizationId: string,
-  storeIds: string[],
-  productIds: string[],
-) => {
-  const retailPrices = new Map<string, Map<string, Prisma.Decimal>>();
-  if (!storeIds.length || !productIds.length) return retailPrices;
-  const organization = await db.organization.findUnique({
-    where: { id: organizationId },
-    select: { retailWholesaleEnabled: true },
-  });
-  if (!organization?.retailWholesaleEnabled) return retailPrices;
-  const rows = await db.storePriceTypes.findMany({
-    where: {
-      organizationId,
-      storeId: { in: storeIds },
-      productId: { in: productIds },
-      variantKey: "BASE",
-      retailPriceKgs: { not: null },
-    },
-    select: { storeId: true, productId: true, retailPriceKgs: true },
-  });
-  for (const row of rows) {
-    if (row.retailPriceKgs === null) continue;
-    const pricesByStore = retailPrices.get(row.productId) ?? new Map<string, Prisma.Decimal>();
-    pricesByStore.set(row.storeId, row.retailPriceKgs);
-    retailPrices.set(row.productId, pricesByStore);
-  }
-  return retailPrices;
-};
-
-const resolveAutofillKind = (input: {
-  labelRu?: string | null;
-  attributeKey?: string | null;
-}): AutofillSpecKind | null => {
-  const values = [normalizeSpecLabel(input.labelRu), normalizeSpecLabel(input.attributeKey)].filter(
-    (value) => value.length > 0,
-  );
-
-  if (
-    values.some(
-      (value) =>
-        value.includes("производ") ||
-        value.includes("бренд") ||
-        value.includes("manufacturer") ||
-        value.includes("brand") ||
-        value.includes("maker"),
-    )
-  ) {
-    return "manufacturer";
-  }
-  if (values.some((value) => value.includes("модел") || value.includes("model"))) {
-    return "model";
-  }
-  if (
-    values.some(
-      (value) =>
-        value.includes("цвет") ||
-        value.includes("расцвет") ||
-        value.includes("color") ||
-        value.includes("colour"),
-    )
-  ) {
-    return "color";
-  }
-  if (
-    values.some((value) => value.includes("тип") || value.includes("вид") || value.includes("type"))
-  ) {
-    return "type";
-  }
-  return null;
-};
-
-const parseOptionStrings = (value: Prisma.JsonValue | null) =>
-  Array.isArray(value)
-    ? value
-        .map((item) => (typeof item === "string" ? item.trim() : ""))
-        .filter((item) => item.length > 0)
-    : [];
-
-const toStoredAttributeValue = (type: AutofillTemplateSpec["type"], value: string) => {
-  if (type === "MULTI_SELECT") {
-    return [value];
-  }
-  return value;
-};
-
-const createBulkAutofillSkipReasonCounts = (): BulkAutofillSkipReasonCounts => ({
-  noCategory: 0,
-  noTemplate: 0,
-  noSupportedFields: 0,
-  noResolvedValues: 0,
-});
-
-const resolveBulkAutofillFailureReason = (error: unknown) => {
-  if (error instanceof AppError) {
-    return error.message;
-  }
-  if (isAbortError(error)) {
-    return "aiSpecsTimedOut";
-  }
-  if (error instanceof Error && error.message.trim()) {
-    return error.message;
-  }
-  return "aiSpecsGenerationFailed";
 };
 
 const normalizeNumber = (value: unknown) => {
@@ -619,9 +479,9 @@ const decryptToken = (encrypted: string) => {
 
 const resolveStoredIntegrationStatus = (input: {
   hasToken: boolean;
-  hasMappings: boolean;
+  mappingsComplete: boolean;
 }) => {
-  if (!input.hasToken || !input.hasMappings) {
+  if (!input.hasToken || !input.mappingsComplete) {
     return MMarketIntegrationStatus.DISABLED;
   }
   return MMarketIntegrationStatus.READY;
@@ -635,31 +495,16 @@ const resolveOverviewStatus = (input: {
       }
     | null
     | undefined;
-  hasMappings: boolean;
+  mappingsComplete: boolean;
 }) => {
   const hasToken = Boolean(input.integration?.apiTokenEncrypted);
-  if (!hasToken || !input.hasMappings) {
+  if (!hasToken || !input.mappingsComplete) {
     return "NOT_CONFIGURED" as const;
   }
   if (input.integration?.status === MMarketIntegrationStatus.ERROR) {
     return "ERROR" as const;
   }
   return "READY" as const;
-};
-
-const addIssue = (issues: MMarketPreflightIssueCode[], issue: MMarketPreflightIssueCode) => {
-  if (!issues.includes(issue)) {
-    issues.push(issue);
-  }
-};
-
-const addWarning = (
-  warnings: MMarketPreflightWarningCode[],
-  warning: MMarketPreflightWarningCode,
-) => {
-  if (!warnings.includes(warning)) {
-    warnings.push(warning);
-  }
 };
 
 const countByCode = <TCode extends string>(items: Array<{ codes: TCode[] }>) => {
@@ -672,50 +517,77 @@ const countByCode = <TCode extends string>(items: Array<{ codes: TCode[] }>) => 
   return counts;
 };
 
-const getCooldownSeconds = async (orgId: string, db: MMarketDbClient = prisma) => {
-  const runningCutoff = new Date(Date.now() - MMARKET_EXPORT_JOB_TIMEOUT_MS);
-  const cooldownCutoff = new Date(Date.now() - MMARKET_EXPORT_COOLDOWN_MS);
-  const jobs = await db.mMarketExportJob.findMany({
-    where: {
-      orgId,
-      OR: [
-        { status: MMarketExportJobStatus.QUEUED, createdAt: { gte: runningCutoff } },
-        {
-          status: MMarketExportJobStatus.RUNNING,
-          OR: [
-            { leaseExpiresAt: { gt: new Date() } },
-            {
-              leaseExpiresAt: null,
-              OR: [{ startedAt: { gte: runningCutoff } }, { startedAt: null, createdAt: { gte: runningCutoff } }],
-            },
-          ],
-        },
-        {
-          status: { not: MMarketExportJobStatus.RATE_LIMITED },
-          finishedAt: { gte: cooldownCutoff },
-        },
-      ],
-    },
-    select: { status: true, startedAt: true, finishedAt: true, payloadStatsJson: true },
-  });
-  let seconds = 0;
-  for (const job of jobs) {
-    if (!job.finishedAt) {
-      seconds = Math.max(seconds, Math.ceil(MMARKET_EXPORT_COOLDOWN_MS / 1_000));
-      continue;
-    }
-    const stats = asRecord(job.payloadStatsJson);
-    const sentAt = typeof stats?.dispatchedAt === "string" ? Date.parse(stats.dispatchedAt) : NaN;
-    // Jobs from the old browser may have sent stock before this change.
-    const legacyTime = stats?.snapshotScope !== "CATALOG" && job.startedAt
-      ? (job.status === MMarketExportJobStatus.TIMED_OUT ? job.startedAt : job.finishedAt).getTime()
-      : NaN;
-    const lastAttempt = Number.isFinite(sentAt) ? sentAt : legacyTime;
-    if (Number.isFinite(lastAttempt)) {
-      seconds = Math.max(seconds, Math.ceil((lastAttempt + MMARKET_EXPORT_COOLDOWN_MS - Date.now()) / 1_000));
+const normalizeCooldownSeconds = (ttlMs: number) => {
+  if (ttlMs <= 0) {
+    return 0;
+  }
+  return Math.ceil(ttlMs / 1000);
+};
+
+const getMemoryCooldownSeconds = (key: string) => {
+  const expiresAt = memoryCooldownStore.get(key) ?? 0;
+  const remainingMs = expiresAt - Date.now();
+  if (remainingMs <= 0) {
+    memoryCooldownStore.delete(key);
+    return 0;
+  }
+  return normalizeCooldownSeconds(remainingMs);
+};
+
+const getCooldownSeconds = async (orgId: string) => {
+  const key = `${MMARKET_EXPORT_LOCK_PREFIX}${orgId}`;
+  const redis = getRedisPublisher();
+  if (redis) {
+    try {
+      const ttlMs = await redis.pttl(key);
+      if (ttlMs > 0) {
+        return normalizeCooldownSeconds(ttlMs);
+      }
+      if (ttlMs === -2) {
+        return 0;
+      }
+    } catch {
+      // Fallback to memory cooldown in non-redis environments.
     }
   }
-  return seconds;
+  return getMemoryCooldownSeconds(key);
+};
+
+const acquireCooldownLock = async (orgId: string) => {
+  const key = `${MMARKET_EXPORT_LOCK_PREFIX}${orgId}`;
+  const redis = getRedisPublisher();
+  if (redis) {
+    try {
+      const result = await redis.set(
+        key,
+        String(Date.now() + MMARKET_EXPORT_COOLDOWN_MS),
+        "PX",
+        MMARKET_EXPORT_COOLDOWN_MS,
+        "NX",
+      );
+      if (result === "OK") {
+        return {
+          acquired: true as const,
+          remainingSeconds: normalizeCooldownSeconds(MMARKET_EXPORT_COOLDOWN_MS),
+        };
+      }
+      const remainingSeconds = await getCooldownSeconds(orgId);
+      return { acquired: false as const, remainingSeconds };
+    } catch {
+      // Fallback to memory lock in non-redis environments.
+    }
+  }
+
+  const remainingSeconds = getMemoryCooldownSeconds(key);
+  if (remainingSeconds > 0) {
+    return { acquired: false as const, remainingSeconds };
+  }
+
+  memoryCooldownStore.set(key, Date.now() + MMARKET_EXPORT_COOLDOWN_MS);
+  return {
+    acquired: true as const,
+    remainingSeconds: normalizeCooldownSeconds(MMARKET_EXPORT_COOLDOWN_MS),
+  };
 };
 
 const parseSpecCatalogResponse = (payload: unknown) => {
@@ -758,7 +630,7 @@ const loadRemoteSpecCatalog = async (input: {
   token: string | null;
   categories: string[];
 }): Promise<RemoteSpecCatalog> => {
-  const endpoint = MMARKET_SPECS_ENDPOINTS[input.environment]?.trim() ?? "";
+  const endpoint = process.env[`MMARKET_SPECS_KEYS_ENDPOINT_${input.environment}`]?.trim() ?? "";
   if (!endpoint || !input.token || !input.categories.length) {
     return {
       mode: "SEND_AS_IS",
@@ -767,36 +639,30 @@ const loadRemoteSpecCatalog = async (input: {
     };
   }
 
-  const origin = new URL(MMARKET_IMPORT_ENDPOINTS[input.environment]).origin;
-  const trustedHosts = input.environment === MMarketEnvironment.PROD
-    ? [origin, "https://m-market.kg"]
-    : [origin];
-  let specsUrl: URL;
-  try {
-    specsUrl = new URL(endpoint);
-  } catch {
-    return { mode: "SEND_AS_IS", globalWarnings: ["SPECS_VALIDATION_SKIPPED"], allowedByCategory: new Map() };
-  }
-  if (!trustedHosts.includes(specsUrl.origin) || specsUrl.username || specsUrl.password) {
-    return { mode: "SEND_AS_IS", globalWarnings: ["SPECS_VALIDATION_SKIPPED"], allowedByCategory: new Map() };
-  }
   const allowedByCategory = new Map<string, Set<string>>();
   assertExternalProviderCallAllowed("m-market");
   for (const category of input.categories) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), MMARKET_SPEC_REQUEST_TIMEOUT_MS);
     try {
-      const url = new URL(specsUrl);
+      const url = new URL(endpoint);
+      if (
+        url.origin !== new URL(MMARKET_IMPORT_ENDPOINTS[input.environment]).origin ||
+        url.username ||
+        url.password
+      )
+        throw new Error("invalid_specs_endpoint");
       url.searchParams.set("name", category);
       const response = await fetch(url.toString(), {
         method: "GET",
+        redirect: "error",
         headers: {
           Authorization: `Token ${input.token}`,
         },
         signal: controller.signal,
-        redirect: "manual",
       });
-      const raw = await response.text();
+      const raw = await readLimitedResponse(response);
+      if (raw === null) throw new Error("response_too_large");
       const body = parseJson(raw);
       if (!response.ok) {
         return {
@@ -836,7 +702,7 @@ export const buildMMarketPayload = (products: MMarketPayloadProduct[]): MMarketP
         description: product.description,
         images: [...product.images],
         stock: product.stock.map((entry) => ({
-          quantity: Math.max(0, entry.quantity),
+          quantity: entry.quantity,
           branch_id: entry.branch_id,
         })),
         specs: { ...product.specs },
@@ -867,6 +733,9 @@ const asRecord = (value: unknown): Record<string, unknown> | null => {
   }
   return value as Record<string, unknown>;
 };
+
+const normalizeMMarketExportMode = (value: unknown): MMarketExportMode =>
+  value === "READY_ONLY" ? "READY_ONLY" : "ALL_INCLUDED";
 
 const toNullableString = (value: unknown) => {
   if (typeof value === "string") {
@@ -1013,383 +882,178 @@ const buildMMarketErrorReport = (input: {
   networkError: input.networkError ?? null,
 });
 
-const readMMarketCatalog = (organizationId: string, storeId?: string) =>
-  prisma.$transaction(async (tx) => {
-    const [mappings, included] = await Promise.all([
-      tx.mMarketBranchMapping.findMany({
-        where: { orgId: organizationId, store: { organizationId }, ...(storeId ? { storeId } : {}) },
-        select: { storeId: true, mmarketBranchId: true, store: { select: { name: true } } },
-        orderBy: { storeId: "asc" },
-      }),
-      tx.$queryRaw<Array<{
-        productId: string;
-        storeId: string;
-        storeName: string;
-        lastExportedAt: Date | null;
-      }>>(Prisma.sql`
-        SELECT i."productId", i."storeId", s.name AS "storeName", i."lastExportedAt"
-        FROM "MMarketIncludedProduct" i
-        JOIN "Store" s ON s.id = i."storeId" AND s."organizationId" = i."orgId"
-        JOIN "Product" p ON p.id = i."productId" AND p."organizationId" = i."orgId" AND NOT p."isDeleted"
-        JOIN "StoreProduct" a ON a."storeId" = i."storeId" AND a."productId" = i."productId"
-          AND a."organizationId" = i."orgId" AND a."isActive"
-        WHERE i."orgId" = ${organizationId}
-        ${storeId ? Prisma.sql`AND i."storeId" = ${storeId}` : Prisma.empty}
-        ORDER BY i."productId", i."storeId"
-      `),
-    ]);
-    const mappedStores = mappings.flatMap(({ storeId, mmarketBranchId, store }) => {
-      const externalStoreId = normalizeBranchId(mmarketBranchId);
-      return externalStoreId ? [{ storeId, storeName: store.name, externalStoreId }] : [];
-    });
-    const storeIds = mappedStores.map((store) => store.storeId);
-    const mappedStoreIds = new Set(storeIds);
-    const missingMappings = new Map<string, { storeId: string; storeName: string }>();
-    const includedStoresByProduct = new Map<string, Set<string>>();
-    const productIdsToSend = new Set<string>();
-    for (const row of included) {
-      const includedStores = includedStoresByProduct.get(row.productId) ?? new Set<string>();
-      includedStores.add(row.storeId);
-      includedStoresByProduct.set(row.productId, includedStores);
-      if (!mappedStoreIds.has(row.storeId)) {
-        missingMappings.set(row.storeId, { storeId: row.storeId, storeName: row.storeName });
-      } else if (row.lastExportedAt) {
-        productIdsToSend.add(row.productId);
-      }
-    }
-    const selectedProductIds = Array.from(includedStoresByProduct.keys());
-    const stockRows = await tx.inventorySnapshot.findMany({
-      where: {
-        productId: { in: selectedProductIds },
-        storeId: { in: storeIds },
-        onHand: { gt: 0 },
-        OR: [{ variantKey: "BASE", variantId: null }, { variant: { isActive: true } }],
-      },
-      select: { productId: true, storeId: true, variantId: true, onHand: true },
-    });
-    const stockByProductStore = new Map<string, Map<string, number>>();
-    const variantStockProductIds = new Set<string>();
-    for (const row of stockRows) {
-      if (!includedStoresByProduct.get(row.productId)?.has(row.storeId)) continue;
-      productIdsToSend.add(row.productId);
-      if (row.variantId) {
-        variantStockProductIds.add(row.productId);
-      } else {
-        const perStore = stockByProductStore.get(row.productId) ?? new Map<string, number>();
-        perStore.set(row.storeId, row.onHand);
-        stockByProductStore.set(row.productId, perStore);
-      }
-    }
-    const productIds = Array.from(productIdsToSend);
-    const products = await tx.product.findMany({
-      where: { organizationId, id: { in: productIds }, isDeleted: false },
-      select: {
-        id: true,
-        sku: true,
-        name: true,
-        category: true,
-        basePriceKgs: true,
-        storePrices: {
-          where: { organizationId, storeId: { in: storeIds }, variantKey: "BASE" },
-          select: { storeId: true, priceKgs: true },
-        },
-        description: true,
-        photoUrl: true,
-        images: {
-          select: { url: true, position: true },
-          orderBy: [{ position: "asc" }, { id: "asc" }],
-        },
-      },
-      orderBy: [{ sku: "asc" }, { id: "asc" }],
-    });
-    const categories = Array.from(new Set(
-      products.map((product) => product.category?.trim() ?? "").filter(Boolean),
-    ));
-    const [categoryTemplates, variantValues, retailPrices] = await Promise.all([
-      tx.categoryAttributeTemplate.findMany({
-        where: { organizationId, category: { in: categories } },
-        select: { category: true, attributeKey: true, definition: { select: { labelRu: true } } },
-        orderBy: [{ category: "asc" }, { order: "asc" }, { attributeKey: "asc" }],
-      }),
-      tx.variantAttributeValue.findMany({
-        where: { organizationId, productId: { in: productIds } },
-        select: { productId: true, key: true, value: true },
-        orderBy: [{ productId: "asc" }, { key: "asc" }, { variantId: "asc" }],
-      }),
-      loadMMarketRetailPrices(tx, organizationId, storeIds, productIds),
-    ]);
-    return {
-      mappedStores,
-      missingStoreMappings: Array.from(missingMappings.values()).sort((a, b) => a.storeId.localeCompare(b.storeId)),
-      includedStoresByProduct,
-      stockByProductStore,
-      variantStockProductIds,
-      products,
-      categories,
-      categoryTemplates,
-      variantValues,
-      retailPrices,
-    };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
-
+// A failed import may already have changed stock remotely. Only a newer,
+// complete seller statement can supersede an uncertain delivery. A failure
+// before the worker reached the provider has no such effect.
+const latestMMarketReceipt = async (
+  db: MMarketDbClient,
+  orgId: string,
+  environment: MMarketEnvironment,
+) => {
+  const [receipt] = await db.$queryRaw<{ id: string; finishedAt: Date; uncertain: boolean }[]>`
+    SELECT id, "finishedAt", status IN ('TIMED_OUT','FAILED') AS uncertain
+    FROM "MMarketExportJob"
+    WHERE "orgId"=${orgId} AND environment::text=${environment} AND "finishedAt" IS NOT NULL
+      AND (status IN ('DONE','COMPLETED_WITH_ERRORS')
+        OR (status IN ('FAILED','TIMED_OUT') AND "startedAt" IS NOT NULL
+          AND ("payloadStatsJson"->>'providerAttempted') IS DISTINCT FROM 'false'))
+    ORDER BY "finishedAt" DESC, id DESC LIMIT 1`;
+  return receipt ?? null;
+};
 const buildMMarketExportPlan = async (input: {
+  snapshot?: MMarketSellerSnapshot;
+  queuedProof?: SellerProof;
+  validatedSpecs?: RemoteSpecCatalog;
   organizationId: string;
   storeId?: string | null;
   environment: MMarketEnvironment;
   token: string | null;
-  catalog?: boolean;
+  mode?: MMarketExportMode;
 }): Promise<MMarketExportPlan> => {
-  const storeContext = input.catalog ? null : await resolveIntegrationStoreContext(input);
-  const {
-    mappedStores, missingStoreMappings, includedStoresByProduct, stockByProductStore,
-    variantStockProductIds, products, categories, categoryTemplates, variantValues, retailPrices,
-  } = await readMMarketCatalog(input.organizationId, storeContext?.storeId);
-  const activeIncludedCount = includedStoresByProduct.size;
-  const duplicateBranchMappings = mappedStores.length !== new Set(mappedStores.map((store) => store.externalStoreId)).size;
-  const requiredSpecs = new Map<string, string>(
-    MMARKET_BASE_TEMPLATE_DEFINITIONS.map((definition) => [normalizeSpecLabel(definition.labelRu), definition.labelRu]),
-  );
-  requiredSpecs.set("производитель", "Производители");
-  requiredSpecs.set("модели", "Модель");
-  const remoteSpecCatalog = await loadRemoteSpecCatalog({
-    environment: input.environment,
-    token: input.token,
-    categories,
+  const exportMode = normalizeMMarketExportMode(input.mode);
+  const storeContext = await resolveMMarketStoreMappingContext({
+    organizationId: input.organizationId,
+    storeId: input.storeId,
   });
-
-  const templateSpecsByCategory = new Map<
-    string,
-    Array<{ attributeKey: string; specKey: string }>
-  >();
-  for (const template of categoryTemplates) {
-    const label = template.definition?.labelRu?.trim() || template.attributeKey;
-    const specKey = requiredSpecs.get(normalizeSpecLabel(label)) ?? label;
-    if (!specKey) {
-      continue;
-    }
-    const list = templateSpecsByCategory.get(template.category) ?? [];
-    if (!list.some((item) => item.attributeKey === template.attributeKey)) {
-      list.push({
-        attributeKey: template.attributeKey,
-        specKey,
-      });
-      templateSpecsByCategory.set(template.category, list);
-    }
-  }
-
-  const specValuesByProduct = new Map<string, Map<string, string[]>>();
-  for (const valueRow of variantValues) {
-    const value = toSpecString(valueRow.value);
-    if (!value) {
-      continue;
-    }
-    const byKey = specValuesByProduct.get(valueRow.productId) ?? new Map<string, string[]>();
-    const existing = byKey.get(valueRow.key) ?? [];
-    if (!existing.includes(value)) {
-      existing.push(value);
-      byKey.set(valueRow.key, existing);
-      specValuesByProduct.set(valueRow.productId, byKey);
-    }
-  }
-
-  const seenSkus = new Set<string>();
-  const readyProducts: MMarketPayloadProduct[] = [];
-  const exportedProductIds: string[] = [];
-  const failedProducts: MMarketPreflightResult["failedProducts"] = [];
-  const validationResults: MMarketPreflightResult["validationResults"] = [];
-
-  for (const product of products) {
-    const sku = product.sku?.trim() ?? "";
-    const name = product.name?.trim() ?? "";
-    const category = product.category?.trim() ?? "";
-    const description = product.description?.trim() ?? "";
-    const stockRowsForProduct = stockByProductStore.get(product.id) ?? new Map<string, number>();
-    const positiveStoreIds = Array.from(stockRowsForProduct.keys());
-    const pricingStoreIds = positiveStoreIds.length
-      ? positiveStoreIds
-      : Array.from(includedStoresByProduct.get(product.id) ?? []);
-    const pricesByStore = new Map(product.storePrices.map((row) => [row.storeId, row.priceKgs]));
-    const prices = pricingStoreIds.map((storeId) => {
-      const { price } = resolveStrictStoreSellingPrice({
-        enabled: true,
-        mode: "RETAIL",
-        standard: pricesByStore.get(storeId) ?? product.basePriceKgs,
-        retail: retailPrices.get(product.id)?.get(storeId),
-      });
-      return price?.toNumber() ?? null;
-    });
-
-    const issues: MMarketPreflightIssueCode[] = [];
+  const { report, candidate, identities, history } = await previewDraftCatalog(
+    { organizationId: input.organizationId, storeIds: null, userId: "" },
+    true,
+  );
+  const products = report.rows;
+  const payload = buildMMarketPayload(candidate?.products ?? []);
+  const latest = await latestMMarketReceipt(prisma, input.organizationId, input.environment);
+  const { coverage, proof } = compareSellerCoverage({
+    history,
+    identities,
+    latest,
+    snapshot: input.snapshot,
+    queuedProof: input.queuedProof,
+    listings: products
+      .filter((r) => !r.reasons.length && r.price !== null)
+      .map((r) => ({
+        sku: r.sku,
+        price: r.price!,
+        stock: r.stock,
+      })),
+    now: Date.now(),
+  });
+  // Local previews and enqueue never send category names or tokens anywhere.
+  const remoteSpecCatalog: RemoteSpecCatalog = input.validatedSpecs ?? {
+    mode: "SEND_AS_IS",
+    globalWarnings: ["SPECS_VALIDATION_SKIPPED"],
+    allowedByCategory: new Map(),
+  };
+  const issueMap: Record<CatalogReason, MMarketPreflightIssueCode> = {
+    missingSku: "MISSING_SKU",
+    duplicateSku: "DUPLICATE_SKU",
+    invalidName: "INVALID_NAME_LENGTH",
+    missingPrice: "MISSING_PRICE",
+    priceConflict: "PRICE_CONFLICT",
+    quantity: "INVALID_QUANTITY",
+    variantStock: "INVALID_QUANTITY",
+    unavailable: "INVALID_QUANTITY",
+    categoryCheck: "MISSING_CATEGORY",
+    shortDescription: "SHORT_DESCRIPTION",
+    missingPhotos: "INVALID_IMAGES_COUNT",
+    invalidPhotoLinks: "NON_DIRECT_IMAGE_URL",
+    templateCheck: "MISSING_SPECS",
+    photoCheck: "REVIEW_LISTING",
+    busy: "REVIEW_LISTING",
+    absent: "REVIEW_LISTING",
+    stale: "REVIEW_LISTING",
+    incomplete: "MISSING_SPECS",
+    manufacturer: "MISSING_SPECS",
+  };
+  const validationResults = products.map((r) => {
+    const errors = Array.from(new Set(r.reasons.map((reason) => issueMap[reason])));
     const warnings: MMarketPreflightWarningCode[] = [];
-
-    if (!sku) {
-      addIssue(issues, "MISSING_SKU");
-    } else {
-      const normalizedSku = sku.toUpperCase();
-      if (seenSkus.has(normalizedSku)) {
-        addIssue(issues, "DUPLICATE_SKU");
-      }
-      seenSkus.add(normalizedSku);
-    }
-
-    if (name.length < MMARKET_MIN_NAME_LEN || name.length > MMARKET_MAX_NAME_LEN) {
-      addIssue(issues, "INVALID_NAME_LENGTH");
-    }
-
-    if (!prices.length || prices.some((price) => price === null || !Number.isFinite(price) || price < 0)) {
-      addIssue(issues, "MISSING_PRICE");
-    }
-    if (new Set(prices).size > 1) {
-      addIssue(issues, "CONFLICTING_BRANCH_PRICES");
-    }
-    if (variantStockProductIds.has(product.id)) {
-      addIssue(issues, "UNSUPPORTED_VARIANT_STOCK");
-    }
-
-    if (!category) {
-      addIssue(issues, "MISSING_CATEGORY");
-    }
-
-    if (description.length < MMARKET_MIN_DESCRIPTION_LEN) {
-      addIssue(issues, "SHORT_DESCRIPTION");
-    }
-
-    const imageUrls = mMarketPhotoSources(product);
-    const { nonDirectImageUrls, exportImageUrls } = buildMMarketImageUrls(imageUrls);
-    if (nonDirectImageUrls.length > 0) {
-      addIssue(issues, "NON_DIRECT_IMAGE_URL");
-    }
-    if (exportImageUrls.length < MMARKET_REQUIRED_PHOTOS) {
-      addIssue(issues, "INVALID_IMAGES_COUNT");
-    }
-
-    if (!mappedStores.length || missingStoreMappings.length > 0) {
-      addIssue(issues, "MISSING_STOCK_MAPPING");
-    }
-
-    const stockPayload = mappedStores.map(({ storeId, externalStoreId }) => ({
-      quantity: Math.max(0, stockRowsForProduct.get(storeId) ?? 0),
-      branch_id: externalStoreId,
-    }));
-
-    const categoryTemplateSpecs = category ? (templateSpecsByCategory.get(category) ?? []) : [];
-    const valueMap = specValuesByProduct.get(product.id) ?? new Map<string, string[]>();
-    const specs: Record<string, string> = {};
-
-    if (!categoryTemplateSpecs.length) {
-      addIssue(issues, "MISSING_SPECS");
-    } else {
-      let hasMissingSpecValue = false;
-      for (const templateSpec of categoryTemplateSpecs) {
-        const values = valueMap.get(templateSpec.attributeKey) ?? [];
-        if (!values.length) {
-          hasMissingSpecValue = true;
-          continue;
-        }
-        if (!(templateSpec.specKey in specs)) {
-          specs[templateSpec.specKey] = values[0] ?? "";
-        }
-        if (values.length > 1) {
-          addWarning(warnings, "SPECS_MULTIPLE_VALUES");
-        }
-      }
-      if (hasMissingSpecValue || !Object.keys(specs).length) {
-        addIssue(issues, "MISSING_SPECS");
-      }
-    }
-    if (MMARKET_BASE_TEMPLATE_DEFINITIONS.some((definition) => !specs[definition.labelRu])) {
-      addIssue(issues, "MISSING_SPECS");
-    }
-
-    if (category && Object.keys(specs).length && remoteSpecCatalog.mode === "REMOTE") {
-      const allowedKeys = remoteSpecCatalog.allowedByCategory.get(category);
-      if (allowedKeys && allowedKeys.size > 0) {
-        const hasUnknownKey = Object.keys(specs).some((key) => !allowedKeys.has(key));
-        if (hasUnknownKey) {
-          addWarning(warnings, "SPECS_KEY_UNRECOGNIZED");
-        }
-      }
-    }
-
-    if (issues.length > 0) {
-      failedProducts.push({
-        productId: product.id,
-        sku,
-        name,
-        issues,
-        warnings,
-      });
-      validationResults.push({
-        productId: product.id,
-        status: "invalid",
-        errors: issues,
-        warnings,
-        canExport: false,
-      });
-      continue;
-    }
-
-    validationResults.push({
-      productId: product.id,
-      status: warnings.length ? "warning" : "valid",
-      errors: [],
+    const allowed = remoteSpecCatalog.allowedByCategory.get(r.category);
+    if (allowed && ["Тип", "Цвет", "Производители", "Модель"].some((key) => !allowed.has(key)))
+      warnings.push("SPECS_KEY_UNRECOGNIZED");
+    return {
+      productId: r.productId,
+      status: errors.length
+        ? ("invalid" as const)
+        : warnings.length
+          ? ("warning" as const)
+          : ("valid" as const),
+      errors,
       warnings,
-      canExport: true,
-    });
-    readyProducts.push({
-      sku,
-      name,
-      price: resolveMMarketExportPrice(prices[0] ?? 0),
-      category,
-      description,
-      images: exportImageUrls,
-      stock: stockPayload,
-      specs,
-    });
-    exportedProductIds.push(product.id);
-  }
-
-  const payload = buildMMarketPayload(readyProducts);
+      canExport: errors.length === 0 && !!candidate && !!proof && !!input.token,
+    };
+  });
+  const failedProducts = products.flatMap(({ productId, sku, name }, i) => {
+    const { errors: issues, warnings } = validationResults[i];
+    return issues.length ? [{ productId, sku, name, issues, warnings }] : [];
+  });
+  const exportedProductIds = validationResults.filter((r) => r.canExport).map((r) => r.productId);
+  const activeIncludedCount = products.length;
+  const mappedStores = report.stores;
   const blockerCounts = countByCode(failedProducts.map((item) => ({ codes: item.issues })));
-  if (activeIncludedCount === 0) {
-    blockerCounts.NO_PRODUCTS_SELECTED = 1;
-  } else if (!products.length) {
-    blockerCounts.NO_EXPORTABLE_STOCK = 1;
-  }
-  if (duplicateBranchMappings) blockerCounts.DUPLICATE_BRANCH_MAPPING = 1;
-  if (missingStoreMappings.length > 0) blockerCounts.MISSING_STOCK_MAPPING = missingStoreMappings.length;
-  const warningCounts = countByCode(validationResults.map((item) => ({ codes: item.warnings })));
-  for (const globalWarning of remoteSpecCatalog.globalWarnings) {
-    warningCounts[globalWarning] = (warningCounts[globalWarning] ?? 0) + 1;
-  }
-
+  if (!products.length) blockerCounts.NO_PRODUCTS_SELECTED = 1;
+  if (report.duplicate || report.omitted || report.limited || !proof)
+    blockerCounts.CATALOG_INCOMPLETE = Math.max(report.omitted ?? 0, coverage.omitted.length, 1);
+  const warningCounts = countByCode(validationResults.map((r) => ({ codes: r.warnings })));
+  for (const key of remoteSpecCatalog.globalWarnings)
+    warningCounts[key] = (warningCounts[key] ?? 0) + 1;
   const cooldownSeconds = await getCooldownSeconds(input.organizationId);
-  const nextAllowedAt = cooldownSeconds ? new Date(Date.now() + cooldownSeconds * 1_000) : null;
-  const canExport = !failedProducts.length && !duplicateBranchMappings &&
-    !missingStoreMappings.length && readyProducts.length > 0;
-  const storesTotal = mappedStores.length + missingStoreMappings.length;
-
+  const nextAllowedAt = cooldownSeconds ? new Date(Date.now() + cooldownSeconds * 1000) : null;
+  const remoteMismatch =
+    input.validatedSpecs &&
+    process.env[`MMARKET_SPECS_KEYS_ENDPOINT_${input.environment}`]?.trim() &&
+    (remoteSpecCatalog.mode !== "REMOTE" || !!warningCounts.SPECS_KEY_UNRECOGNIZED);
+  const canExportReady =
+    !remoteMismatch && !!candidate && !!proof && !!input.token && payload.products.length > 0;
+  const canExport = canExportReady && (exportMode === "READY_ONLY" || !failedProducts.length);
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify([
+        input.organizationId,
+        input.environment,
+        input.token,
+        storeContext.storeId,
+        report,
+        proof && [proof.capturedAt, proof.digest, proof.count],
+        latest?.id ?? null,
+        history
+          .map((h) =>
+            JSON.stringify([h.productId, h.storeId, h.sentBranchId, h.sentSku, h.lastExportedAt]),
+          )
+          .sort(),
+        identities,
+        payload,
+      ]),
+    )
+    .digest("hex");
   const preflight: MMarketPreflightResult = {
+    coverage,
+    fingerprint,
+    canExportReady,
+    omitted: report.omitted ?? 0,
+    branches: report.stores,
+    listings: payload.products.map(({ sku, name, price, stock }) => ({ sku, name, price, stock })),
     generatedAt: new Date(),
     canExport,
-    store: storeContext ? {
-      ...storeContext,
-      externalStoreId: mappedStores[0]?.externalStoreId ?? null,
-    } : null,
-    catalogStores: mappedStores,
+    store: {
+      storeId: storeContext.storeId,
+      storeName: storeContext.storeName,
+      externalStoreId: storeContext.externalStoreId,
+    },
     summary: {
       mode: "IN_STOCK_ONLY",
-      storesTotal,
+      storesTotal: mappedStores.length,
       storesMapped: mappedStores.length,
       productsConsidered: products.length,
-      productsReady: readyProducts.length,
+      productsReady: payload.products.length,
       productsFailed: failedProducts.length,
     },
     blockers: {
-      total: failedProducts.length + Number(products.length === 0) +
-        Number(duplicateBranchMappings) + missingStoreMappings.length,
+      total:
+        failedProducts.length +
+        (activeIncludedCount === 0 ? 1 : 0) +
+        (blockerCounts.CATALOG_INCOMPLETE ?? 0),
       byCode: blockerCounts,
-      missingStoreMappings,
+      missingStoreMappings: [],
     },
     warnings: {
       total: Object.values(warningCounts).reduce((sum, value) => sum + (value ?? 0), 0),
@@ -1409,13 +1073,22 @@ const buildMMarketExportPlan = async (input: {
 
   const payloadBytes = getPayloadBytes(payload);
   const payloadStats = {
-    exportMode: "ALL_INCLUDED",
-    storeId: storeContext?.storeId ?? null,
-    storeName: storeContext?.storeName ?? null,
-    externalStoreId: mappedStores.length === 1 ? mappedStores[0].externalStoreId : null,
+    fingerprint,
+    sellerProof: proof,
+    previousReceiptId: latest?.id ?? null,
+    providerAttempted: false,
+    exportMode,
+    branchNames: mappedStores
+      .filter((s) => s.passed)
+      .map((s) => s.name)
+      .join(", "),
+    catalogStoreIds: mappedStores.map((s) => s.id),
+    storeId: storeContext.storeId,
+    storeName: storeContext.storeName,
+    externalStoreId: storeContext.externalStoreId,
     productCount: payload.products.length,
     selectedProducts: activeIncludedCount,
-    storesTotal,
+    storesTotal: mappedStores.length,
     storesMapped: mappedStores.length,
     failedProducts: failedProducts.length,
     warningCount: preflight.warnings.total,
@@ -1424,6 +1097,8 @@ const buildMMarketExportPlan = async (input: {
   };
 
   return {
+    identities,
+    mode: exportMode,
     preflight,
     payload,
     exportedProductIds,
@@ -1469,7 +1144,7 @@ export const getMMarketOverview = async (
   organizationId: string,
   accessibleStoreIds?: string[] | null,
 ) => {
-  const [integration, mappedStore] = await Promise.all([
+  const [integration, stores, mappings] = await Promise.all([
     prisma.mMarketIntegration.findUnique({
       where: { orgId: organizationId },
       select: {
@@ -1482,22 +1157,26 @@ export const getMMarketOverview = async (
         lastErrorSummary: true,
       },
     }),
-    prisma.mMarketBranchMapping.findFirst({
+    prisma.store.count({
+      where: {
+        organizationId,
+        ...(accessibleStoreIds ? { id: { in: accessibleStoreIds } } : {}),
+      },
+    }),
+    prisma.mMarketBranchMapping.count({
       where: {
         orgId: organizationId,
-        store: { organizationId },
         ...(accessibleStoreIds ? { storeId: { in: accessibleStoreIds } } : {}),
         mmarketBranchId: { not: "" },
       },
-      select: { id: true },
     }),
   ]);
 
-  const hasMappings = Boolean(mappedStore);
-  const status = resolveOverviewStatus({ integration, hasMappings });
+  const mappingsComplete = stores > 0 && mappings > 0;
+  const status = resolveOverviewStatus({ integration, mappingsComplete });
 
   return {
-    configured: Boolean(integration?.apiTokenEncrypted) && hasMappings,
+    configured: Boolean(integration?.apiTokenEncrypted) && mappingsComplete,
     status,
     environment: integration?.environment ?? MMarketEnvironment.DEV,
     lastSyncAt: integration?.lastSyncAt ?? null,
@@ -1510,7 +1189,7 @@ export const getMMarketSettings = async (
   organizationId: string,
   accessibleStoreIds?: string[] | null,
 ) => {
-  const [integration, stores, mappings, cooldownSeconds] = await Promise.all([
+  const [integration, stores, mappings, cooldownSeconds, hiddenStore] = await Promise.all([
     prisma.mMarketIntegration.findUnique({
       where: { orgId: organizationId },
       select: {
@@ -1540,15 +1219,26 @@ export const getMMarketSettings = async (
       select: { storeId: true, mmarketBranchId: true },
     }),
     getCooldownSeconds(organizationId),
+    accessibleStoreIds
+      ? prisma.store.findFirst({
+          where: { organizationId, id: { notIn: accessibleStoreIds } },
+          select: { id: true },
+        })
+      : null,
   ]);
 
   const mappingByStoreId = new Map(
     mappings.map((mapping) => [mapping.storeId, normalizeBranchId(mapping.mmarketBranchId)]),
   );
-  const hasMappings = stores.some((store) => Boolean(mappingByStoreId.get(store.id)));
-  const status = resolveOverviewStatus({ integration, hasMappings });
+  const mappedCount = stores.filter(
+    (store) => (mappingByStoreId.get(store.id) ?? "").length > 0,
+  ).length;
+  const branchIds = stores.map((s) => mappingByStoreId.get(s.id)).filter(Boolean);
+  const mappingsComplete = mappedCount > 0 && new Set(branchIds).size === mappedCount;
+  const status = resolveOverviewStatus({ integration, mappingsComplete });
 
   return {
+    canConfigure: !hiddenStore,
     integration: integration
       ? {
           id: integration.id,
@@ -1559,7 +1249,7 @@ export const getMMarketSettings = async (
           lastSyncAt: integration.lastSyncAt,
           lastSyncStatus: integration.lastSyncStatus,
           lastErrorSummary: integration.lastErrorSummary,
-          configured: Boolean(integration.apiTokenEncrypted) && hasMappings,
+          configured: Boolean(integration.apiTokenEncrypted) && mappingsComplete,
         }
       : {
           id: null,
@@ -1586,21 +1276,6 @@ export const getMMarketSettings = async (
   };
 };
 
-export const getMMarketSavedToken = async (organizationId: string) => {
-  const integration = await prisma.mMarketIntegration.findUnique({
-    where: { orgId: organizationId },
-    select: { apiTokenEncrypted: true },
-  });
-
-  if (!integration?.apiTokenEncrypted) {
-    return { apiToken: "" };
-  }
-
-  return {
-    apiToken: decryptToken(integration.apiTokenEncrypted),
-  };
-};
-
 export const previewMMarketPhotos = async (input: {
   organizationId: string;
   storeId: string;
@@ -1615,6 +1290,7 @@ export const previewMMarketPhotos = async (input: {
       ...buildStoreProductWhere(input.storeId),
     },
     select: {
+      mMarketDraft: { select: { category: true, photoUrls: true } },
       sku: true,
       category: true,
       photoUrl: true,
@@ -1624,12 +1300,19 @@ export const previewMMarketPhotos = async (input: {
   if (!product) throw new AppError("productNotFound", "NOT_FOUND", 404);
   const [result] = await prepareMMarketPhotos(
     input.organizationId,
-    [{ sku: product.sku, images: mMarketPhotoSources(product) }],
+    [
+      {
+        sku: product.sku,
+        images: product.mMarketDraft?.photoUrls.length
+          ? product.mMarketDraft.photoUrls
+          : mMarketPhotoSources(product),
+      },
+    ],
     true,
   );
   return {
     ...result,
-    category: product.category?.trim() || null,
+    category: product.mMarketDraft?.category.trim() || null,
     required: MMARKET_REQUIRED_PHOTOS,
   };
 };
@@ -1675,6 +1358,7 @@ export const listMMarketProducts = async (input: {
         sku: true,
         name: true,
         category: true,
+        mMarketDraft: { select: { category: true, listingTitle: true, photoUrls: true } },
         basePriceKgs: true,
         storePrices: {
           where: {
@@ -1707,7 +1391,7 @@ export const listMMarketProducts = async (input: {
   ]);
 
   const productIds = products.map((product) => product.id);
-  const [snapshots, retailPrices] = await Promise.all([
+  const [snapshots, sellingPrice] = await Promise.all([
     productIds.length
       ? prisma.inventorySnapshot.findMany({
           where: {
@@ -1717,8 +1401,8 @@ export const listMMarketProducts = async (input: {
           },
           select: { productId: true, onHand: true },
         })
-      : [],
-    loadMMarketRetailPrices(prisma, input.organizationId, [storeContext.storeId], productIds),
+      : Promise.resolve([]),
+    mMarketSellingPrices(prisma, input.organizationId, [storeContext.storeId], productIds),
   ]);
 
   const onHandByProductId = new Map<string, number>();
@@ -1733,20 +1417,18 @@ export const listMMarketProducts = async (input: {
     items: products.map((product) => {
       const included = hasExplicitSelection && product.mMarketInclusions.length > 0;
       const lastExportedAt = product.mMarketInclusions[0]?.lastExportedAt ?? null;
-      const { price } = resolveStrictStoreSellingPrice({
-        enabled: true,
-        mode: "RETAIL",
-        standard: product.storePrices[0]?.priceKgs ?? product.basePriceKgs,
-        retail: retailPrices.get(product.id)?.get(storeContext.storeId),
-      });
 
       return {
         id: product.id,
         sku: product.sku,
-        name: product.name,
-        category: product.category?.trim() || null,
-        exportPriceKgs: price === null ? null : resolveMMarketExportPrice(price.toNumber()),
-        imageUrl: resolveMMarketListImageUrl(product),
+        name: product.mMarketDraft?.listingTitle || product.name,
+        category: product.mMarketDraft?.category.trim() || null,
+        exportPriceKgs: sellingPrice(
+          product.id,
+          storeContext.storeId,
+          product.storePrices[0]?.priceKgs ?? product.basePriceKgs,
+        ),
+        imageUrl: product.mMarketDraft?.photoUrls[0] ?? resolveMMarketListImageUrl(product),
         onHandQty: onHandByProductId.get(product.id) ?? 0,
         included,
         lastExportedAt,
@@ -1823,7 +1505,7 @@ export const updateMMarketProductSelection = async (input: {
     if (!hasExplicitSelection) {
       // Drop legacy backfilled rows before the first explicit opt-in update.
       await tx.mMarketIncludedProduct.deleteMany({
-        where: { orgId: input.organizationId, storeId: null },
+        where: { orgId: input.organizationId, storeId: null, lastExportedAt: null },
       });
     }
 
@@ -1837,11 +1519,24 @@ export const updateMMarketProductSelection = async (input: {
         skipDuplicates: true,
       });
     } else {
+      if (
+        await tx.mMarketIncludedProduct.findFirst({
+          where: {
+            orgId: input.organizationId,
+            storeId: storeContext.storeId,
+            productId: { in: productIds },
+            lastExportedAt: { not: null },
+          },
+          select: { id: true },
+        })
+      )
+        throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
       await tx.mMarketIncludedProduct.deleteMany({
         where: {
           orgId: input.organizationId,
           storeId: storeContext.storeId,
           productId: { in: productIds },
+          lastExportedAt: null,
         },
       });
     }
@@ -1933,6 +1628,7 @@ export const updateMMarketConnection = async (input: {
     });
 
     const tokenInput = input.apiToken?.trim() ?? "";
+    if (input.clearToken && tokenInput) throw new AppError("invalidInput", "BAD_REQUEST", 400);
     const existingToken = existing?.apiTokenEncrypted ?? null;
     const environmentChanged = input.environment !== existing?.environment;
     if (
@@ -1971,7 +1667,7 @@ export const updateMMarketConnection = async (input: {
     if (nextTokenEncrypted) await claimMarketplaceChannel(input.organizationId, "MMARKET", tx);
     const nextStatus = resolveStoredIntegrationStatus({
       hasToken: Boolean(nextTokenEncrypted),
-      hasMappings: Boolean(mappedStore),
+      mappingsComplete: Boolean(mappedStore),
     });
 
     const saved = await tx.mMarketIntegration.upsert({
@@ -2107,6 +1803,20 @@ export const updateMMarketBranchMappings = async (input: {
     }
     await assertMMarketExportInactive(tx, input.organizationId);
 
+    // Preserve every previously sent identity, even if no active job holds a lease.
+    const historicalMapping = await tx.mMarketIncludedProduct.findFirst({
+      where: {
+        orgId: input.organizationId,
+        lastExportedAt: { not: null },
+        OR: [
+          { storeId: { in: [...changedMappings.keys()] } },
+          { sentBranchId: { in: [...changedBranchIds] } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (historicalMapping) throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
+
     const seenBranchIds = new Set<string>();
     for (const branchId of nextMappings.values()) {
       if (seenBranchIds.has(branchId) && changedBranchIds.has(branchId)) {
@@ -2146,7 +1856,7 @@ export const updateMMarketBranchMappings = async (input: {
     const mappedCount = stores.filter(({ id }) => nextMappings.get(id)).length;
     const localStatus = resolveStoredIntegrationStatus({
       hasToken: Boolean(integrationBefore?.apiTokenEncrypted),
-      hasMappings: mappedCount > 0,
+      mappingsComplete: mappedCount > 0,
     });
     const nextStatus =
       localStatus === MMarketIntegrationStatus.READY &&
@@ -2215,7 +1925,12 @@ export const validateMMarketLocally = async (
   };
 };
 
-export const runMMarketPreflight = async (organizationId: string, storeId?: string | null) => {
+export const runMMarketPreflight = async (
+  organizationId: string,
+  storeId?: string | null,
+  snapshot?: MMarketSellerSnapshot,
+) => {
+  await assertMarketplaceFeature(organizationId);
   const integration = await prisma.mMarketIntegration.findUnique({
     where: { orgId: organizationId },
     select: {
@@ -2226,6 +1941,7 @@ export const runMMarketPreflight = async (organizationId: string, storeId?: stri
 
   const token = integration?.apiTokenEncrypted ? decryptToken(integration.apiTokenEncrypted) : null;
   const plan = await buildMMarketExportPlan({
+    snapshot,
     organizationId,
     storeId,
     environment: integration?.environment ?? MMarketEnvironment.DEV,
@@ -2235,974 +1951,102 @@ export const runMMarketPreflight = async (organizationId: string, storeId?: stri
   return plan.preflight;
 };
 
-const exportConnectionSelect = {
-  environment: true,
-  apiTokenEncrypted: true,
-} as const;
-
-const readMMarketExportConnection = async (organizationId: string, db: MMarketDbClient = prisma) =>
-  db.mMarketIntegration.findUnique({ where: { orgId: organizationId }, select: exportConnectionSelect });
-
-type MMarketExportConnection = NonNullable<Awaited<ReturnType<typeof readMMarketExportConnection>>>;
-
-const exportConnectionRevision = (connection: MMarketExportConnection) =>
-  createHash("sha256").update(JSON.stringify([connection.environment, connection.apiTokenEncrypted])).digest("hex");
-
-const buildReviewedMMarketCatalog = async (organizationId: string, connection: MMarketExportConnection) => {
-  if (!connection.apiTokenEncrypted) {
-    throw new AppError("mMarketNotConfigured", "CONFLICT", 409);
-  }
-  const token = decryptToken(connection.apiTokenEncrypted);
-  const plan = await buildMMarketExportPlan({
-    organizationId,
-    environment: connection.environment,
-    token,
-    catalog: true,
-  });
-  const revision = exportConnectionRevision(connection);
-  const reviewKey = createHmac("sha256", tokenCipherKey()).update(JSON.stringify({
-    organizationId,
-    revision,
-    stores: plan.preflight.catalogStores,
-    payload: plan.payload,
-  })).digest("hex");
-  return { plan, token, revision, reviewKey };
-};
-
-export const runMMarketCatalogPreflight = async (organizationId: string) => {
-  await assertMarketplaceFeature(organizationId);
-  const connection = await readMMarketExportConnection(organizationId);
-  if (!connection) throw new AppError("mMarketNotConfigured", "CONFLICT", 409);
-  const { plan, reviewKey } = await buildReviewedMMarketCatalog(organizationId, connection);
-  return { ...plan.preflight, reviewKey };
-};
-
-export const bulkGenerateMMarketShortDescriptions = async (input: {
-  organizationId: string;
-  storeId?: string | null;
-  actorId: string;
-  requestId: string;
-  locale?: string | null;
-  productIds?: string[];
-  logger?: MMarketBulkDescriptionLogger;
-}) => {
-  await assertMarketplaceFeature(input.organizationId);
-  const preflight = await runMMarketPreflight(input.organizationId, input.storeId);
-  const requestedProductIds = input.productIds?.length
-    ? new Set(input.productIds.map((value) => value.trim()).filter(Boolean))
-    : null;
-  const productIds = Array.from(
-    new Set(
-      preflight.failedProducts
-        .filter((product) => product.issues.includes("SHORT_DESCRIPTION"))
-        .map((product) => product.productId),
-    ),
-  ).filter((productId) => (requestedProductIds ? requestedProductIds.has(productId) : true));
-
-  if (!productIds.length) {
-    return {
-      updatedCount: 0,
-      skippedCount: 0,
-      failedCount: 0,
-      deferredCount: 0,
-      rateLimited: false,
-      updatedProductIds: [] as string[],
-      targetedCount: 0,
-    };
-  }
-
-  const result = await bulkGenerateProductDescriptions({
-    organizationId: input.organizationId,
-    actorId: input.actorId,
-    requestId: input.requestId,
-    productIds,
-    locale: input.locale,
-    logger: input.logger,
-    maxProducts: productIds.length,
-  });
-
-  return {
-    ...result,
-    targetedCount: productIds.length,
-  };
-};
-
-export const bulkCreateMMarketBaseTemplates = async (input: {
-  organizationId: string;
-  storeId?: string | null;
-  actorId: string;
-  requestId: string;
-  logger?: MMarketBaseTemplateLogger;
-}) => {
-  const preflight = await runMMarketPreflight(input.organizationId, input.storeId);
-  const productIds = Array.from(
-    new Set(
-      preflight.failedProducts
-        .filter((product) => product.issues.includes("MISSING_SPECS"))
-        .map((product) => product.productId),
-    ),
-  );
-
-  if (!productIds.length) {
-    return {
-      targetedCount: 0,
-      createdCategoryCount: 0,
-      createdAttributeCount: 0,
-      reactivatedAttributeCount: 0,
-      categories: [] as string[],
-      attributeKeys: [] as string[],
-    };
-  }
-
-  const products = await prisma.product.findMany({
-    where: {
-      organizationId: input.organizationId,
-      id: { in: productIds },
-      isDeleted: false,
-      category: { not: null },
-    },
-    select: {
-      category: true,
-    },
-  });
-
-  const categories = Array.from(
-    new Set(products.map((product) => product.category?.trim() ?? "").filter(Boolean)),
-  );
-  if (!categories.length) {
-    return {
-      targetedCount: 0,
-      createdCategoryCount: 0,
-      createdAttributeCount: 0,
-      reactivatedAttributeCount: 0,
-      categories: [] as string[],
-      attributeKeys: [] as string[],
-    };
-  }
-
-  const existingTemplates = await prisma.categoryAttributeTemplate.findMany({
-    where: {
-      organizationId: input.organizationId,
-      category: { in: categories },
-    },
-    select: {
-      category: true,
-    },
-    distinct: ["category"],
-  });
-
-  const templateCategories = new Set(existingTemplates.map((row) => row.category.trim()));
-  const missingTemplateCategories = categories.filter(
-    (category) => !templateCategories.has(category),
-  );
-
-  if (!missingTemplateCategories.length) {
-    return {
-      targetedCount: 0,
-      createdCategoryCount: 0,
-      createdAttributeCount: 0,
-      reactivatedAttributeCount: 0,
-      categories: [] as string[],
-      attributeKeys: [] as string[],
-    };
-  }
-
-  const labelSet = new Set(MMARKET_BASE_TEMPLATE_DEFINITIONS.map((item) => item.labelRu));
-  const keySet = new Set(MMARKET_BASE_TEMPLATE_DEFINITIONS.map((item) => item.key));
-  const existingDefinitions = await prisma.attributeDefinition.findMany({
-    where: {
-      organizationId: input.organizationId,
-      OR: [{ key: { in: Array.from(keySet) } }, { labelRu: { in: Array.from(labelSet) } }],
-    },
-    orderBy: { key: "asc" },
-  });
-
-  let createdAttributeCount = 0;
-  let reactivatedAttributeCount = 0;
-  const resolvedAttributeKeys: string[] = [];
-
-  for (const baseDefinition of MMARKET_BASE_TEMPLATE_DEFINITIONS) {
-    const existing =
-      existingDefinitions.find((definition) => definition.key === baseDefinition.key) ??
-      existingDefinitions.find(
-        (definition) => definition.labelRu.trim() === baseDefinition.labelRu,
-      );
-
-    if (existing) {
-      if (!existing.isActive) {
-        await prisma.attributeDefinition.update({
-          where: { id: existing.id },
-          data: {
-            isActive: true,
-            labelKg: existing.labelKg?.trim() || baseDefinition.labelKg,
-          },
-        });
-        reactivatedAttributeCount += 1;
-      }
-      resolvedAttributeKeys.push(existing.key);
-      continue;
-    }
-
-    const created = await prisma.attributeDefinition.create({
-      data: {
-        organizationId: input.organizationId,
-        key: baseDefinition.key,
-        labelRu: baseDefinition.labelRu,
-        labelKg: baseDefinition.labelKg,
-        type: baseDefinition.type,
-        required: false,
-        isActive: true,
-      },
-    });
-    createdAttributeCount += 1;
-    resolvedAttributeKeys.push(created.key);
-
-    await writeAuditLog(prisma, {
-      organizationId: input.organizationId,
-      actorId: input.actorId,
-      action: "ATTRIBUTE_CREATE",
-      entity: "AttributeDefinition",
-      entityId: created.id,
-      before: null,
-      after: toJson(created),
-      requestId: input.requestId,
-    });
-  }
-
-  for (const category of missingTemplateCategories) {
-    await setCategoryTemplate({
-      organizationId: input.organizationId,
-      actorId: input.actorId,
-      requestId: input.requestId,
-      category,
-      attributeKeys: resolvedAttributeKeys,
-    });
-  }
-
-  input.logger?.info(
-    {
-      phase: "create-base-templates",
-      categories: missingTemplateCategories,
-      createdCategoryCount: missingTemplateCategories.length,
-      createdAttributeCount,
-      reactivatedAttributeCount,
-      attributeKeys: resolvedAttributeKeys,
-    },
-    "created base MMarket category templates",
-  );
-
-  return {
-    targetedCount: missingTemplateCategories.length,
-    createdCategoryCount: missingTemplateCategories.length,
-    createdAttributeCount,
-    reactivatedAttributeCount,
-    categories: missingTemplateCategories,
-    attributeKeys: resolvedAttributeKeys,
-  };
-};
-
-export const assignDefaultCategoryToMMarketProducts = async (input: {
-  organizationId: string;
-  storeId?: string | null;
-  actorId: string;
-  requestId: string;
-  logger?: MMarketBaseTemplateLogger;
-}) => {
-  const preflight = await runMMarketPreflight(input.organizationId, input.storeId);
-  const productIds = Array.from(
-    new Set(
-      preflight.failedProducts
-        .filter((product) => product.issues.includes("MISSING_CATEGORY"))
-        .map((product) => product.productId),
-    ),
-  );
-
-  if (!productIds.length) {
-    return {
-      targetedCount: 0,
-      updatedCount: 0,
-      updatedProductIds: [] as string[],
-      category: MMARKET_DEFAULT_UNCATEGORIZED_NAME,
-    };
-  }
-
-  const result = await bulkUpdateProductCategory({
-    organizationId: input.organizationId,
-    actorId: input.actorId,
-    requestId: input.requestId,
-    productIds,
-    category: MMARKET_DEFAULT_UNCATEGORIZED_NAME,
-    mode: "add",
-  });
-
-  input.logger?.info(
-    {
-      phase: "assign-default-category",
-      targetedCount: productIds.length,
-      updatedCount: result.updated,
-      category: MMARKET_DEFAULT_UNCATEGORIZED_NAME,
-    },
-    "assigned default MMarket category to exported products without category",
-  );
-
-  return {
-    targetedCount: productIds.length,
-    updatedCount: result.updated,
-    updatedProductIds: productIds,
-    category: MMARKET_DEFAULT_UNCATEGORIZED_NAME,
-  };
-};
-
-export const bulkAutofillMMarketSpecs = async (input: {
-  organizationId: string;
-  storeId?: string | null;
-  actorId: string;
-  requestId: string;
-  productIds?: string[];
-  logger?: MMarketBulkSpecsLogger;
-}) => {
-  const subscription = await assertMarketplaceFeature(input.organizationId);
-  const metered = subscription.billingCatalogVersion === "2026-11" && !subscription.lifetimeAccess;
-  const preflight = await runMMarketPreflight(input.organizationId, input.storeId);
-  const requestedProductIds = input.productIds?.length
-    ? new Set(input.productIds.map((value) => value.trim()).filter(Boolean))
-    : null;
-  const productIds = Array.from(
-    new Set(
-      preflight.failedProducts
-        .filter((product) => product.issues.includes("MISSING_SPECS"))
-        .map((product) => product.productId),
-    ),
-  ).filter((productId) => (requestedProductIds ? requestedProductIds.has(productId) : true));
-
-  if (!productIds.length) {
-    return {
-      updatedCount: 0,
-      filledValueCount: 0,
-      skippedCount: 0,
-      failedCount: 0,
-      deferredCount: 0,
-      rateLimited: false,
-      updatedProductIds: [] as string[],
-      targetedCount: 0,
-      skipReasonCounts: createBulkAutofillSkipReasonCounts(),
-      items: [] as BulkAutofillItemResult[],
-    };
-  }
-
-  const products = await prisma.product.findMany({
-    where: {
-      organizationId: input.organizationId,
-      id: { in: productIds },
-      isDeleted: false,
-    },
-    select: {
-      id: true,
-      sku: true,
-      name: true,
-      category: true,
-      photoUrl: true,
-      supplier: {
-        select: { name: true },
-      },
-      images: {
-        where: {
-          url: {
-            not: { startsWith: "data:image/" },
-          },
-        },
-        select: { url: true },
-        orderBy: { position: "asc" },
-        take: 3,
-      },
-      variants: {
-        where: { isActive: true },
-        select: { id: true, attributes: true },
-        orderBy: { createdAt: "asc" },
-      },
-    },
-  });
-
-  const categories = Array.from(
-    new Set(
-      products
-        .map((product) => product.category?.trim() ?? "")
-        .filter((category) => category.length > 0),
-    ),
-  );
-
-  const [categoryTemplates, variantValues] = await Promise.all([
-    categories.length
-      ? prisma.categoryAttributeTemplate.findMany({
-          where: {
-            organizationId: input.organizationId,
-            category: { in: categories },
-          },
-          select: {
-            category: true,
-            attributeKey: true,
-            order: true,
-            definition: {
-              select: {
-                labelRu: true,
-                type: true,
-                optionsRu: true,
-              },
-            },
-          },
-          orderBy: [{ category: "asc" }, { order: "asc" }],
-        })
-      : Promise.resolve([]),
-    productIds.length
-      ? prisma.variantAttributeValue.findMany({
-          where: {
-            organizationId: input.organizationId,
-            productId: { in: productIds },
-          },
-          select: {
-            productId: true,
-            key: true,
-            value: true,
-          },
-        })
-      : Promise.resolve([]),
-  ]);
-
-  const templatesByCategory = new Map<string, AutofillTemplateSpec[]>();
-  for (const template of categoryTemplates) {
-    if (!template.definition?.labelRu?.trim()) {
-      continue;
-    }
-    const list = templatesByCategory.get(template.category) ?? [];
-    list.push({
-      attributeKey: template.attributeKey,
-      labelRu: template.definition.labelRu.trim(),
-      type: template.definition.type,
-      optionsRu: parseOptionStrings(template.definition.optionsRu),
-      autofillKind: resolveAutofillKind({
-        labelRu: template.definition.labelRu,
-        attributeKey: template.attributeKey,
-      }),
-    });
-    templatesByCategory.set(template.category, list);
-  }
-
-  const currentValuesByProduct = new Map<string, Map<string, string[]>>();
-  for (const valueRow of variantValues) {
-    const value = toSpecString(valueRow.value);
-    if (!value) {
-      continue;
-    }
-    const byKey = currentValuesByProduct.get(valueRow.productId) ?? new Map<string, string[]>();
-    const existing = byKey.get(valueRow.key) ?? [];
-    if (!existing.includes(value)) {
-      existing.push(value);
-      byKey.set(valueRow.key, existing);
-      currentValuesByProduct.set(valueRow.productId, byKey);
-    }
-  }
-
-  const aiOperationKey = (productId: string) => `mmarket-specs:${input.requestId}:${productId}`;
-  const aiProductIds = products
-    .filter((product) => {
-      const hasImage = [product.photoUrl, ...product.images.map((image) => image.url)].some((url) =>
-        Boolean(normalizeProductImageUrl(url ?? null)),
-      );
-      if (!hasImage || !product.category?.trim()) return false;
-      const current = currentValuesByProduct.get(product.id);
-      return (templatesByCategory.get(product.category.trim()) ?? []).some(
-        (spec) =>
-          (spec.autofillKind === "type" || spec.autofillKind === "color") &&
-          !current?.get(spec.attributeKey)?.length,
-      );
-    })
-    .map((product) => product.id);
-  if (metered && aiProductIds.length > (subscription.entitlements.usageLimits.ai ?? Infinity))
-    throw new AppError("billingUsageLimitReached", "CONFLICT", 409);
-  if (metered && aiProductIds.length)
-    await prisma.$transaction((tx) =>
-      reserveSubscriptionUsageBatch(
-        {
-          organizationId: input.organizationId,
-          resource: "ai",
-          operationKeys: aiProductIds.map(aiOperationKey),
-        },
-        tx,
-      ),
-    );
-
-  const productById = new Map(products.map((product) => [product.id, product]));
-  let updatedCount = 0;
-  let filledValueCount = 0;
-  let skippedCount = 0;
-  let failedCount = 0;
-  let rateLimited = false;
-  const updatedProductIds: string[] = [];
-  const skipReasonCounts = createBulkAutofillSkipReasonCounts();
-  const items: BulkAutofillItemResult[] = [];
-
-  try {
-    for (const productId of productIds) {
-      const product = productById.get(productId);
-      if (!product || !product.category?.trim()) {
-        skippedCount += 1;
-        skipReasonCounts.noCategory += 1;
-        items.push({
-          productId,
-          sku: product?.sku ?? "",
-          name: product?.name ?? "",
-          status: "skipped",
-          filledValueCount: 0,
-          errorMessage: "missingCategory",
-        });
-        continue;
-      }
-
-      const templateSpecs = templatesByCategory.get(product.category.trim()) ?? [];
-      if (!templateSpecs.length) {
-        skippedCount += 1;
-        skipReasonCounts.noTemplate += 1;
-        items.push({
-          productId: product.id,
-          sku: product.sku,
-          name: product.name,
-          status: "skipped",
-          filledValueCount: 0,
-          errorMessage: "missingSpecTemplate",
-        });
-        continue;
-      }
-
-      const currentValues = currentValuesByProduct.get(product.id) ?? new Map<string, string[]>();
-      const nextValues = new Map<string, unknown>();
-      let stopAfterCurrentProduct = false;
-      let supportedFieldCount = 0;
-      const aiRequests: Array<{
-        attributeKey: string;
-        type: AutofillTemplateSpec["type"];
-        kind: "type" | "color";
-        labelRu: string;
-        options?: string[];
-      }> = [];
-      let aiErrorMessage: string | null = null;
-      let aiGenerated = false;
-
-      for (const templateSpec of templateSpecs) {
-        const hasValue = (currentValues.get(templateSpec.attributeKey) ?? []).length > 0;
-        if (hasValue || !templateSpec.autofillKind) {
-          continue;
-        }
-        supportedFieldCount += 1;
-
-        if (templateSpec.autofillKind === "manufacturer") {
-          const manufacturerValue = matchProductSpecOption(
-            product.supplier?.name?.trim() || MMARKET_DEFAULT_MANUFACTURER,
-            templateSpec.optionsRu,
-          );
-          if (manufacturerValue) {
-            nextValues.set(
-              templateSpec.attributeKey,
-              toStoredAttributeValue(templateSpec.type, manufacturerValue),
-            );
-          }
-          continue;
-        }
-
-        if (templateSpec.autofillKind === "model") {
-          const modelValue = matchProductSpecOption(
-            MMARKET_DEFAULT_MODEL || product.sku.trim(),
-            templateSpec.optionsRu,
-          );
-          if (modelValue) {
-            nextValues.set(
-              templateSpec.attributeKey,
-              toStoredAttributeValue(templateSpec.type, modelValue),
-            );
-          }
-          continue;
-        }
-
-        if (
-          (templateSpec.autofillKind === "type" || templateSpec.autofillKind === "color") &&
-          !aiRequests.some((entry) => entry.attributeKey === templateSpec.attributeKey)
-        ) {
-          aiRequests.push({
-            attributeKey: templateSpec.attributeKey,
-            type: templateSpec.type,
-            kind: templateSpec.autofillKind,
-            labelRu: templateSpec.labelRu,
-            options: templateSpec.optionsRu,
-          });
-        }
-      }
-
-      if (aiRequests.length > 0) {
-        const imageUrls = Array.from(
-          new Set(
-            [product.photoUrl, ...product.images.map((image) => image.url)]
-              .map((value) => normalizeProductImageUrl(value ?? null))
-              .filter((value): value is string => Boolean(value)),
-          ),
-        ).slice(0, 3);
-
-        if (imageUrls.length > 0) {
-          try {
-            const usageLease = metered
-              ? await resumeSubscriptionUsage({
-                  organizationId: input.organizationId,
-                  resource: "ai",
-                  operationKey: aiOperationKey(product.id),
-                })
-              : null;
-            await startSubscriptionUsage(usageLease);
-            const aiResult = await withAiOperationBudget(
-              { organizationId: input.organizationId, enabled: Boolean(usageLease) },
-              () =>
-                suggestProductSpecsFromImages({
-                  imageUrls,
-                  requestedSpecs: aiRequests.map((entry) => ({
-                    kind: entry.kind,
-                    labelRu: entry.labelRu,
-                    options: entry.options,
-                  })),
-                  logger: input.logger,
-                }),
-            );
-
-            for (const request of aiRequests) {
-              const suggestedValue = aiResult.suggestions[request.kind];
-              if (!suggestedValue) {
-                continue;
-              }
-              aiGenerated = true;
-              nextValues.set(
-                request.attributeKey,
-                toStoredAttributeValue(request.type, suggestedValue),
-              );
-            }
-          } catch (error) {
-            if (error instanceof Error && error.message === "rateLimited") {
-              rateLimited = true;
-              stopAfterCurrentProduct = true;
-            }
-            if (error instanceof Error && error.message === "aiSpecNoUsableImages") {
-              // Keep rule-based values if any; otherwise this product will be skipped below.
-              aiErrorMessage = "aiSpecNoUsableImages";
-            } else if (error instanceof Error && error.message === "rateLimited") {
-              aiErrorMessage = "rateLimited";
-            } else {
-              aiErrorMessage = resolveBulkAutofillFailureReason(error);
-              input.logger?.warn(
-                {
-                  phase: "bulk-specs-ai",
-                  productId: product.id,
-                  error:
-                    error instanceof Error ? { message: error.message, name: error.name } : error,
-                },
-                "bulk MMarket specs AI autofill failed for item",
-              );
-            }
-          }
-        }
-
-        for (const request of aiRequests) {
-          if (nextValues.has(request.attributeKey)) {
-            continue;
-          }
-          const inferredValue = inferProductSpecValueFromMetadata({
-            kind: request.kind,
-            product: {
-              id: product.id,
-              sku: product.sku,
-              name: product.name,
-              supplier: product.supplier,
-            },
-            category: product.category,
-            options: request.options,
-          });
-          if (!inferredValue) {
-            continue;
-          }
-          nextValues.set(
-            request.attributeKey,
-            toStoredAttributeValue(request.type, inferredValue),
-          );
-        }
-      }
-
-      if (!nextValues.size) {
-        if (aiErrorMessage && aiErrorMessage !== "aiSpecNoUsableImages") {
-          failedCount += 1;
-          items.push({
-            productId: product.id,
-            sku: product.sku,
-            name: product.name,
-            status: "failed",
-            filledValueCount: 0,
-            errorMessage: aiErrorMessage,
-          });
-        } else {
-          skippedCount += 1;
-          if (supportedFieldCount === 0) {
-            skipReasonCounts.noSupportedFields += 1;
-          } else {
-            skipReasonCounts.noResolvedValues += 1;
-          }
-          items.push({
-            productId: product.id,
-            sku: product.sku,
-            name: product.name,
-            status: "skipped",
-            filledValueCount: 0,
-            errorMessage:
-              supportedFieldCount === 0 ? "noSupportedSpecFields" : "noResolvedSpecValues",
-          });
-        }
-        if (stopAfterCurrentProduct) {
-          break;
-        }
-        continue;
-      }
-
-      try {
-        const updated = await prisma.$transaction(async (tx) => {
-          let targetVariant = product.variants[0];
-          if (!targetVariant) {
-            targetVariant = await tx.productVariant.create({
-              data: {
-                productId: product.id,
-                attributes: toJson({}),
-              },
-              select: { id: true, attributes: true },
-            });
-          }
-
-          const currentAttributes =
-            targetVariant.attributes &&
-            typeof targetVariant.attributes === "object" &&
-            !Array.isArray(targetVariant.attributes)
-              ? { ...(targetVariant.attributes as Record<string, unknown>) }
-              : {};
-
-          const beforeValues = Array.from(nextValues.keys()).reduce<Record<string, string | null>>(
-            (accumulator, key) => {
-              accumulator[key] = currentValues.get(key)?.[0] ?? null;
-              return accumulator;
-            },
-            {},
-          );
-
-          for (const [key, value] of nextValues.entries()) {
-            currentAttributes[key] = value;
-          }
-
-          await tx.productVariant.update({
-            where: { id: targetVariant.id },
-            data: {
-              attributes: toJson(currentAttributes),
-            },
-          });
-
-          for (const [key, value] of nextValues.entries()) {
-            await tx.variantAttributeValue.upsert({
-              where: {
-                variantId_key: {
-                  variantId: targetVariant.id,
-                  key,
-                },
-              },
-              update: {
-                value: toJson(value),
-              },
-              create: {
-                organizationId: input.organizationId,
-                productId: product.id,
-                variantId: targetVariant.id,
-                key,
-                value: toJson(value),
-              },
-            });
-          }
-
-          if (metered && aiGenerated)
-            await settleSubscriptionUsageBatch(
-              {
-                organizationId: input.organizationId,
-                resource: "ai",
-                operationKeys: [aiOperationKey(product.id)],
-                success: true,
-              },
-              tx,
-            );
-          await writeAuditLog(tx, {
-            organizationId: input.organizationId,
-            actorId: input.actorId,
-            action: "PRODUCT_UPDATE",
-            entity: "Product",
-            entityId: product.id,
-            before: toJson({ specsAutofill: beforeValues }),
-            after: toJson({
-              specsAutofill: Array.from(nextValues.entries()).reduce<Record<string, unknown>>(
-                (accumulator, [key, value]) => {
-                  accumulator[key] = value;
-                  return accumulator;
-                },
-                {},
-              ),
-              generated: true,
-            }),
-            requestId: input.requestId,
-          });
-
-          return nextValues.size;
-        });
-
-        updatedCount += 1;
-        filledValueCount += updated;
-        updatedProductIds.push(product.id);
-        items.push({
-          productId: product.id,
-          sku: product.sku,
-          name: product.name,
-          status: "success",
-          filledValueCount: updated,
-          errorMessage: null,
-        });
-      } catch (error) {
-        failedCount += 1;
-        items.push({
-          productId: product.id,
-          sku: product.sku,
-          name: product.name,
-          status: "failed",
-          filledValueCount: 0,
-          errorMessage: resolveBulkAutofillFailureReason(error),
-        });
-        input.logger?.warn(
-          {
-            phase: "bulk-specs-item",
-            productId: product.id,
-            error: error instanceof Error ? { message: error.message, name: error.name } : error,
-          },
-          "bulk MMarket specs autofill failed for item",
-        );
-      }
-
-      if (stopAfterCurrentProduct) {
-        break;
-      }
-    }
-  } finally {
-    if (metered && aiProductIds.length)
-      await settleSubscriptionUsageBatch({
-        organizationId: input.organizationId,
-        resource: "ai",
-        operationKeys: aiProductIds.map(aiOperationKey),
-        success: false,
-      });
-  }
-
-  const processedCount = updatedCount + skippedCount + failedCount;
-  const deferredCount = rateLimited ? Math.max(0, productIds.length - processedCount) : 0;
-
-  return {
-    updatedCount,
-    filledValueCount,
-    skippedCount,
-    failedCount,
-    deferredCount,
-    rateLimited,
-    updatedProductIds,
-    targetedCount: productIds.length,
-    skipReasonCounts,
-    items,
-  };
-};
-
-type MMarketExportJobSummary = {
-  id: string;
-  storeId: string | null;
-  environment: MMarketEnvironment;
-  status: MMarketExportJobStatus;
-  createdAt: Date;
-  finishedAt: Date | null;
-  payloadStatsJson: Prisma.JsonValue | null;
-  errorReportJson: Prisma.JsonValue | null;
-};
-
 export const listMMarketExportJobs = async (
   organizationId: string,
   limit = 50,
   accessibleStoreIds?: string[] | null,
 ) => {
   const take = Math.max(1, Math.min(200, Math.trunc(limit)));
-  if (accessibleStoreIds?.length === 0) return [];
-  // Derive small summary objects in the database. Full payloads and remote
-  // reports are available through the per-job diagnostics download.
-  const storeScope = accessibleStoreIds
-    ? Prisma.sql`AND "storeId" IN (${Prisma.join(accessibleStoreIds)})`
+  if (accessibleStoreIds && !accessibleStoreIds.length) return [];
+  type HistoryEntry = Pick<
+    MMarketExportJob,
+    | "id"
+    | "storeId"
+    | "environment"
+    | "createdAt"
+    | "finishedAt"
+    | "startedAt"
+    | "status"
+    | "payloadStatsJson"
+    | "errorReportJson"
+  >;
+  // The polling list needs counters, warnings and actionable errors only. Never
+  // load the full catalog, worker lease or raw provider response into memory.
+  // Enforce the same complete-scope rule as report download before pagination.
+  const scope = accessibleStoreIds
+    ? Prisma.sql`AND "storeId" IN (${Prisma.join(accessibleStoreIds)})
+        AND jsonb_typeof("payloadStatsJson"->'catalogStoreIds') = 'array'
+        AND ("payloadStatsJson"->'catalogStoreIds') <> '[]'::jsonb
+        AND ("payloadStatsJson"->'catalogStoreIds') <@ ${JSON.stringify(accessibleStoreIds)}::jsonb`
     : Prisma.empty;
-  return prisma.$queryRaw<MMarketExportJobSummary[]>(Prisma.sql`
-    SELECT id, "storeId", environment::text AS environment, status::text AS status,
-      "createdAt", "finishedAt",
-      CASE WHEN "payloadStatsJson" IS NULL THEN NULL ELSE jsonb_strip_nulls(jsonb_build_object(
-        'storeName', "payloadStatsJson"->'storeName',
-        'productCount', "payloadStatsJson"->'productCount',
-        'remainingSeconds', "payloadStatsJson"->'remainingSeconds',
-        'httpStatus', "payloadStatsJson"->'httpStatus'
-      )) END AS "payloadStatsJson",
-      CASE WHEN "errorReportJson" IS NULL THEN NULL ELSE jsonb_strip_nulls(jsonb_build_object(
-        'reason', LEFT(COALESCE("errorReportJson"->>'reason', "errorReportJson"->'error'->>'message'), 160)
+  const jobs = await prisma.$queryRaw<HistoryEntry[]>`
+    SELECT id, "storeId", environment::text AS environment, "createdAt", "finishedAt", "startedAt", status::text AS status,
+      CASE WHEN jsonb_typeof("payloadStatsJson")='object' THEN
+        jsonb_strip_nulls(jsonb_build_object(
+          'storeName', "payloadStatsJson"->'storeName',
+          'productCount', "payloadStatsJson"->'productCount',
+          'remainingSeconds', "payloadStatsJson"->'remainingSeconds',
+          'httpStatus', "payloadStatsJson"->'httpStatus',
+          'warningCount', "payloadStatsJson"->'warningCount',
+          'providerAttempted', "payloadStatsJson"->'providerAttempted',
+          'branchNames', "payloadStatsJson"->'branchNames',
+          'catalogStoreIds', "payloadStatsJson"->'catalogStoreIds'
+        )) END AS "payloadStatsJson",
+      CASE WHEN "errorReportJson" IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'reason', LEFT(COALESCE("errorReportJson"->>'reason',"errorReportJson"#>>'{error,message}'),160),
+        'photoIssue', "errorReportJson"->'photoIssue',
+        'warnings', "errorReportJson"->'warnings'
       )) END AS "errorReportJson"
-    FROM "MMarketExportJob"
-    WHERE "orgId" = ${organizationId} ${storeScope}
-    ORDER BY "createdAt" DESC, id DESC
-    LIMIT ${take}
-  `);
+    FROM "MMarketExportJob" WHERE "orgId"=${organizationId} ${scope}
+    ORDER BY "createdAt" DESC, id DESC LIMIT ${take}`;
+  return jobs.filter((job) => canReadMMarketReport(job.payloadStatsJson, accessibleStoreIds));
 };
-
+export function canReadMMarketReport(stats: unknown, allowed?: string[] | null) {
+  const ids = asRecord(stats)?.catalogStoreIds;
+  return (
+    !allowed ||
+    (Array.isArray(ids) &&
+      ids.length > 0 &&
+      ids.every((id) => typeof id === "string" && allowed.includes(id)))
+  );
+}
 export const getMMarketExportJob = async (
   organizationId: string,
   jobId: string,
   accessibleStoreIds?: string[] | null,
 ) => {
-  return prisma.mMarketExportJob.findFirst({
+  const job = await prisma.mMarketExportJob.findFirst({
     where: {
       id: jobId,
       orgId: organizationId,
       ...(accessibleStoreIds ? { storeId: { in: accessibleStoreIds } } : {}),
     },
   });
+  return job && canReadMMarketReport(job.payloadStatsJson, accessibleStoreIds) ? job : null;
 };
 
 const timeoutAbandonedMMarketExportJobs = async (organizationId?: string) => {
-  const now = new Date();
-  const timeoutBefore = new Date(now.getTime() - MMARKET_EXPORT_JOB_TIMEOUT_MS);
-  const expiredJobs: Prisma.MMarketExportJobWhereInput = {
-    OR: [
-      {
-        status: MMarketExportJobStatus.RUNNING,
-        OR: [
-          { leaseExpiresAt: { lt: now } },
-          {
-            leaseExpiresAt: null,
-            OR: [{ startedAt: { lt: timeoutBefore } }, { startedAt: null, createdAt: { lt: timeoutBefore } }],
-          },
-        ],
-      },
-      { status: MMarketExportJobStatus.QUEUED, createdAt: { lt: timeoutBefore } },
-    ],
-  };
+  const timeoutBefore = new Date(Date.now() - MMARKET_EXPORT_JOB_TIMEOUT_MS);
   const jobs = await prisma.mMarketExportJob.findMany({
     where: {
       ...(organizationId ? { orgId: organizationId } : {}),
       finishedAt: null,
-      ...expiredJobs,
+      OR: [
+        {
+          status: MMarketExportJobStatus.RUNNING,
+          OR: [
+            { leaseExpiresAt: { lt: new Date() } },
+            { leaseExpiresAt: null, startedAt: { lt: timeoutBefore } },
+          ],
+        },
+        { status: MMarketExportJobStatus.QUEUED, createdAt: { lt: timeoutBefore } },
+      ],
     },
     select: {
       id: true,
       orgId: true,
       storeId: true,
+      environment: true,
       requestIdempotencyKey: true,
       status: true,
       createdAt: true,
@@ -3223,7 +2067,16 @@ const timeoutAbandonedMMarketExportJobs = async (organizationId?: string) => {
       where: {
         id: job.id,
         finishedAt: null,
-        ...expiredJobs,
+        OR: [
+          {
+            status: MMarketExportJobStatus.RUNNING,
+            OR: [
+              { leaseExpiresAt: { lt: new Date() } },
+              { leaseExpiresAt: null, startedAt: { lt: timeoutBefore } },
+            ],
+          },
+          { status: MMarketExportJobStatus.QUEUED, createdAt: { lt: timeoutBefore } },
+        ],
       },
       data: {
         status: MMarketExportJobStatus.TIMED_OUT,
@@ -3235,7 +2088,6 @@ const timeoutAbandonedMMarketExportJobs = async (organizationId?: string) => {
           reason: "mMarketExportJobTimedOut",
           timeout: true,
           timeoutMs: MMARKET_EXPORT_JOB_TIMEOUT_MS,
-          outcomeUnknown: typeof asRecord(job.payloadStatsJson)?.dispatchedAt === "string",
           jobId: job.id,
           storeId: job.storeId,
           startedAt: job.startedAt?.toISOString() ?? null,
@@ -3249,17 +2101,13 @@ const timeoutAbandonedMMarketExportJobs = async (organizationId?: string) => {
       continue;
     }
     timedOutJobIds.push(job.id);
-    const stats = asRecord(job.payloadStatsJson);
-    if (typeof stats?.dispatchedAt !== "string") continue;
-    const connection = await readMMarketExportConnection(job.orgId);
-    if (!connection || exportConnectionRevision(connection) !== stats.connectionRevision) continue;
     await prisma.mMarketIntegration.updateMany({
-      where: { orgId: job.orgId, ...connection },
+      where: { orgId: job.orgId, environment: job.environment, apiTokenEncrypted: { not: null } },
       data: {
         status: MMarketIntegrationStatus.ERROR,
         lastSyncAt: finishedAt,
         lastSyncStatus: MMarketLastSyncStatus.FAILED,
-        lastErrorSummary: "mMarketExportOutcomeUnknown",
+        lastErrorSummary: "mMarketExportJobTimedOut",
       },
     });
   }
@@ -3273,74 +2121,166 @@ export const requestMMarketExport = async (input: {
   actorId: string;
   requestId: string;
   mode?: MMarketExportMode;
-  reviewKey?: string;
+  fingerprint?: string;
+  snapshot?: MMarketSellerSnapshot;
 }) => {
   await assertMarketplaceFeature(input.organizationId);
-  const connection = await readMMarketExportConnection(input.organizationId);
-  if (!connection?.apiTokenEncrypted) throw new AppError("mMarketNotConfigured", "CONFLICT", 409);
-  if (!input.reviewKey || input.mode === "READY_ONLY") {
-    throw new AppError("mMarketFullCatalogReviewRequired", "CONFLICT", 409);
-  }
   await timeoutAbandonedMMarketExportJobs(input.organizationId);
-  const { plan, reviewKey, revision } = await buildReviewedMMarketCatalog(input.organizationId, connection);
-  if (reviewKey !== input.reviewKey) {
-    throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
+
+  const integration = await prisma.mMarketIntegration.findUnique({
+    where: { orgId: input.organizationId },
+    select: {
+      id: true,
+      orgId: true,
+      status: true,
+      environment: true,
+      apiTokenEncrypted: true,
+      lastSyncAt: true,
+      lastSyncStatus: true,
+      lastErrorSummary: true,
+    },
+  });
+
+  if (!integration?.apiTokenEncrypted) {
+    throw new AppError("mMarketNotConfigured", "CONFLICT", 409);
   }
-  if (!plan.preflight.canExport) {
+
+  const token = decryptToken(integration.apiTokenEncrypted);
+  const exportMode = normalizeMMarketExportMode(input.mode);
+  const plan = await buildMMarketExportPlan({
+    snapshot: input.snapshot,
+    organizationId: input.organizationId,
+    storeId: input.storeId,
+    environment: integration.environment,
+    token,
+    mode: exportMode,
+  });
+
+  if (
+    !plan.preflight.canExport ||
+    !input.fingerprint ||
+    input.fingerprint !== plan.preflight.fingerprint
+  ) {
     throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
   }
 
   const requestIdempotencyKey = randomUUID();
-  const result = await prisma.$transaction(async (tx) => {
-    await lockMMarketOrganization(tx, input.organizationId);
-    const current = await readMMarketExportConnection(input.organizationId, tx);
-    if (!current || exportConnectionRevision(current) !== revision) {
-      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
-    }
-    const remainingSeconds = await getCooldownSeconds(input.organizationId, tx);
-    const payloadStats = {
-      ...plan.payloadStats,
-      snapshotScope: "CATALOG",
-      connectionRevision: revision,
-      reviewKey,
-      ...(remainingSeconds ? { rateLimited: true, remainingSeconds } : {}),
-    };
-    const job = await tx.mMarketExportJob.create({
+  const storeId = String(plan.payloadStats.storeId);
+  const cooldown = await acquireCooldownLock(input.organizationId);
+
+  if (!cooldown.acquired) {
+    const rateLimitedJob = await prisma.mMarketExportJob.create({
       data: {
         orgId: input.organizationId,
-        environment: connection.environment,
-        status: remainingSeconds ? MMarketExportJobStatus.RATE_LIMITED : MMarketExportJobStatus.QUEUED,
+        storeId,
+        environment: integration.environment,
+        status: MMarketExportJobStatus.RATE_LIMITED,
         requestedById: input.actorId,
-        finishedAt: remainingSeconds ? new Date() : null,
+        finishedAt: new Date(),
         requestIdempotencyKey,
-        payloadStatsJson: toJson(payloadStats),
-        errorReportJson: remainingSeconds ? toJson({ reason: "rateLimited", remainingSeconds }) : Prisma.DbNull,
+        payloadStatsJson: toJson({
+          ...plan.payloadStats,
+          rateLimited: true,
+          remainingSeconds: cooldown.remainingSeconds,
+        }),
+        errorReportJson: toJson({
+          reason: "rateLimited",
+          remainingSeconds: cooldown.remainingSeconds,
+        }),
       },
     });
-    if (!remainingSeconds) {
-      await writeAuditLog(tx, {
-        organizationId: input.organizationId,
-        actorId: input.actorId,
-        action: "MMARKET_EXPORT_STARTED",
-        entity: "MMarketExportJob",
-        entityId: job.id,
-        before: null,
-        after: toJson({ id: job.id, status: job.status, environment: job.environment, payloadStats }),
-        requestId: input.requestId,
-      });
-    }
-    return { job, remainingSeconds };
+
+    return {
+      job: rateLimitedJob,
+      remainingSeconds: cooldown.remainingSeconds,
+    };
+  }
+
+  // Redis may be unavailable, and an in-process cooldown cannot protect other
+  // application instances. Serialize the final admission decision in PostgreSQL.
+  const queuedJob = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "MMarketIntegration" WHERE id=${integration.id} FOR UPDATE`;
+    const pending = await tx.mMarketExportJob.findFirst({
+      where: {
+        orgId: input.organizationId,
+        OR: [
+          { status: { in: ["QUEUED", "RUNNING"] } },
+          {
+            status: { not: "RATE_LIMITED" },
+            createdAt: { gt: new Date(Date.now() - MMARKET_EXPORT_COOLDOWN_MS) },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    const previous = await latestMMarketReceipt(tx, input.organizationId, integration.environment);
+    if (pending || (previous?.id ?? null) !== plan.payloadStats.previousReceiptId)
+      throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
+    return tx.mMarketExportJob.create({
+      data: {
+        orgId: input.organizationId,
+        storeId,
+        environment: integration.environment,
+        status: MMarketExportJobStatus.QUEUED,
+        requestedById: input.actorId,
+        requestIdempotencyKey,
+        payloadStatsJson: toJson(plan.payloadStats),
+      },
+    });
   });
 
-  if (!result.remainingSeconds && process.env.NODE_ENV !== "test") {
-    keepBackgroundTaskAlive(runJob(MMARKET_EXPORT_JOB_NAME, {
-      jobId: result.job.id,
+  await writeAuditLog(prisma, {
+    organizationId: input.organizationId,
+    actorId: input.actorId,
+    action: "MMARKET_EXPORT_STARTED",
+    entity: "MMarketExportJob",
+    entityId: queuedJob.id,
+    before: null,
+    after: toJson({
+      id: queuedJob.id,
+      status: queuedJob.status,
+      environment: queuedJob.environment,
+      createdAt: queuedJob.createdAt,
+      payloadStats: plan.payloadStats,
+    }),
+    requestId: input.requestId,
+  });
+
+  if (process.env.NODE_ENV !== "test") {
+    void runJob(MMARKET_EXPORT_JOB_NAME, {
+      jobId: queuedJob.id,
       organizationId: input.organizationId,
       requestId: input.requestId,
-    }).catch(() => null));
+      storeId,
+      mode: exportMode,
+    }).catch(() => null);
   }
-  return result;
+
+  return {
+    job: queuedJob,
+    remainingSeconds: 0,
+  };
 };
+
+async function assertCurrentMMarketActor(
+  actorId: string,
+  orgId: string,
+  branches: MMarketPreflightResult["branches"],
+) {
+  const user = await prisma.user.findFirst({
+    where: { id: actorId, organizationId: orgId, isActive: true, deletedAt: null },
+    select: { id: true, role: true, isOrgOwner: true },
+  });
+  if (!user) throw new AppError("forbidden", "FORBIDDEN", 403);
+  const snapshot = await loadEffectivePermissionSnapshot(prisma, { id: user.id, organizationId: orgId });
+  const actor = { ...user, ...snapshot, organizationId: orgId };
+  if (!userHasAllStoreAccess(actor)) throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
+  assertCommercePermission(actor, "manageProducts");
+  assertCommercePermission(actor, "manageIntegrations");
+  const allowed = await resolveCommerceAccessibleStoreIds(prisma, actor);
+  if (allowed && branches.some((b) => !allowed.includes(b.id)))
+    throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
+}
 
 export const runMMarketExportJob = async (
   payload?: JobPayload,
@@ -3366,27 +2306,20 @@ export const runMMarketExportJob = async (
     return { job: MMARKET_EXPORT_JOB_NAME, status: "skipped", details: { reason: "empty" } };
   }
 
+  const startedAt = new Date();
   const leaseToken = randomUUID();
-  const claim = await prisma.$transaction(async (tx) => {
-    await lockMMarketOrganization(tx, job.orgId);
-    const claimedAt = new Date();
-    return tx.mMarketExportJob.updateMany({
-      where: {
-        id: job.id,
-        status: MMarketExportJobStatus.QUEUED,
-        createdAt: { gte: new Date(claimedAt.getTime() - MMARKET_EXPORT_JOB_TIMEOUT_MS) },
-      },
-      data: {
-        status: MMarketExportJobStatus.RUNNING,
-        attemptCount: { increment: 1 },
-        leaseToken,
-        leaseExpiresAt: new Date(claimedAt.getTime() + MMARKET_EXPORT_JOB_TIMEOUT_MS),
-        startedAt: claimedAt,
-        finishedAt: null,
-        errorReportJson: Prisma.DbNull,
-        responseJson: Prisma.DbNull,
-      },
-    });
+  const claim = await prisma.mMarketExportJob.updateMany({
+    where: { id: job.id, status: MMarketExportJobStatus.QUEUED },
+    data: {
+      status: MMarketExportJobStatus.RUNNING,
+      attemptCount: { increment: 1 },
+      leaseToken,
+      leaseExpiresAt: new Date(startedAt.getTime() + MMARKET_EXPORT_JOB_TIMEOUT_MS),
+      startedAt,
+      finishedAt: null,
+      errorReportJson: Prisma.DbNull,
+      responseJson: Prisma.DbNull,
+    },
   });
   if (claim.count !== 1) {
     return { job: MMARKET_EXPORT_JOB_NAME, status: "skipped", details: { reason: "claimed" } };
@@ -3394,82 +2327,162 @@ export const runMMarketExportJob = async (
   const running = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
 
   let plan: MMarketExportPlan | null = null;
-  let connection: MMarketExportConnection | null = null;
-  let dispatchedAt: string | null = null;
-  let providerAcknowledged = false;
-  const jobStats = asRecord(job.payloadStatsJson);
 
   try {
     await assertMarketplaceFeature(job.orgId);
-    if (jobStats?.snapshotScope !== "CATALOG" || typeof jobStats.reviewKey !== "string") {
-      throw new AppError("mMarketFullCatalogReviewRequired", "CONFLICT", 409);
+    const integration = await prisma.mMarketIntegration.findUnique({
+      where: { orgId: job.orgId },
+      select: {
+        id: true,
+        orgId: true,
+        status: true,
+        environment: true,
+        apiTokenEncrypted: true,
+        lastSyncAt: true,
+        lastSyncStatus: true,
+        lastErrorSummary: true,
+      },
+    });
+
+    if (!integration?.apiTokenEncrypted) {
+      throw new AppError("mMarketNotConfigured", "CONFLICT", 409);
     }
-    connection = await readMMarketExportConnection(job.orgId);
-    if (!connection || connection.environment !== job.environment ||
-      exportConnectionRevision(connection) !== jobStats.connectionRevision) {
-      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
-    }
-    const reviewed = await buildReviewedMMarketCatalog(job.orgId, connection);
-    plan = reviewed.plan;
-    if (reviewed.reviewKey !== jobStats.reviewKey) {
-      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
-    }
-    if (!plan.preflight.canExport) {
+
+    const token = decryptToken(integration.apiTokenEncrypted);
+    const exportMode = normalizeMMarketExportMode(asRecord(job.payloadStatsJson)?.exportMode);
+    const queuedProof = readSellerProof(asRecord(job.payloadStatsJson)?.sellerProof);
+    if (!queuedProof || integration.environment !== job.environment)
+      throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
+    plan = await buildMMarketExportPlan({
+      queuedProof,
+      organizationId: job.orgId,
+      storeId: job.storeId,
+      environment: job.environment,
+      token,
+      mode: exportMode,
+    });
+
+    if (
+      !plan.preflight.canExport ||
+      asRecord(job.payloadStatsJson)?.fingerprint !== plan.preflight.fingerprint
+    ) {
       throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
     }
 
+    await assertCurrentMMarketActor(job.requestedById, job.orgId, plan.preflight.branches);
     const prepared = await prepareMMarketPhotos(job.orgId, plan.payload.products);
-    // The catalog can change while we download images. Never send stale stock
-    // or prices, even if the connection and worker lease are still valid.
-    const current = await readMMarketExportConnection(job.orgId);
-    if (!current || exportConnectionRevision(current) !== reviewed.revision) {
-      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
+    // Image processing may outlive a worker lease or a change to the listing.
+    const stillOwned = await prisma.mMarketExportJob.findFirst({
+      where: {
+        id: job.id,
+        orgId: job.orgId,
+        leaseToken,
+        organization: {
+          mMarketIntegrations: {
+            some: {
+              environment: job.environment,
+              apiTokenEncrypted: integration.apiTokenEncrypted,
+            },
+          },
+        },
+        status: MMarketExportJobStatus.RUNNING,
+        leaseExpiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    if (!stillOwned) {
+      return { job: MMARKET_EXPORT_JOB_NAME, status: "skipped", details: { reason: "leaseLost" } };
     }
-    const checked = await buildReviewedMMarketCatalog(job.orgId, current);
-    if (!checked.plan.preflight.canExport || checked.reviewKey !== reviewed.reviewKey) {
-      throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
+    const credentials = await prisma.mMarketIntegration.findUnique({
+      where: { orgId: job.orgId },
+      select: { apiTokenEncrypted: true, environment: true },
+    });
+    if (
+      credentials?.environment !== job.environment ||
+      integration.apiTokenEncrypted !== credentials.apiTokenEncrypted
+    )
+      throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
+    // Only a confirmed job may read remote specs. Complete network operations
+    // before re-reading stock, permissions and the original selection.
+    const validatedSpecs = await loadRemoteSpecCatalog({
+      environment: job.environment,
+      token,
+      categories: [...new Set(plan.payload.products.map((p) => p.category))],
+    });
+    const current = await buildMMarketExportPlan({
+      queuedProof,
+      validatedSpecs,
+      organizationId: job.orgId,
+      storeId: job.storeId,
+      environment: job.environment,
+      token,
+      mode: exportMode,
+    });
+    if (
+      !current.preflight.canExport ||
+      current.preflight.fingerprint !== plan.preflight.fingerprint ||
+      JSON.stringify(current.payload) !== JSON.stringify(plan.payload)
+    ) {
+      throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
     }
+    await assertCurrentMMarketActor(job.requestedById, job.orgId, current.preflight.branches);
+    plan = current;
     plan.payload = { products: prepared };
     plan.payloadStats = { ...plan.payloadStats, payloadBytes: getPayloadBytes(plan.payload) };
-
     await authorizeMarketplaceExchange({
       organizationId: job.orgId,
       channel: "MMARKET",
       jobId: job.id,
       full: true,
     });
-    const dispatch = await prisma.$transaction(async (tx) => {
-      await lockMMarketOrganization(tx, job.orgId);
-      const current = await readMMarketExportConnection(job.orgId, tx);
-      if (!current || exportConnectionRevision(current) !== reviewed.revision) {
-        throw new AppError("mMarketExportPlanChanged", "CONFLICT", 409);
-      }
-      const attemptTime = new Date();
-      const dispatch = await tx.mMarketExportJob.updateMany({
-        where: { id: job.id, status: MMarketExportJobStatus.RUNNING, leaseToken, leaseExpiresAt: { gt: attemptTime } },
-        data: {
-          payloadStatsJson: toJson({ ...jobStats, ...reviewed.plan.payloadStats, dispatchedAt: attemptTime.toISOString() }),
+    // Persist intent before the one outbound request. A lost process or a
+    // timeout after this point requires a seller reconciliation before retry.
+    plan.payloadStats.providerAttempted = true;
+    plan.payloadStats.specValidationMode = plan.preflight.specValidationMode;
+    const dispatch = await prisma.mMarketExportJob.updateMany({
+      where: {
+        id: job.id,
+        status: "RUNNING",
+        leaseToken,
+        leaseExpiresAt: { gt: new Date() },
+        organization: {
+          mMarketIntegrations: {
+            some: {
+              environment: job.environment,
+              apiTokenEncrypted: integration.apiTokenEncrypted,
+            },
+          },
         },
-      });
-      return dispatch.count === 1 ? attemptTime.toISOString() : null;
+      },
+      data: { payloadStatsJson: toJson(plan.payloadStats) },
     });
-    if (dispatch === null) {
-      return { job: MMARKET_EXPORT_JOB_NAME, status: "skipped", details: { reason: "leaseLost" } };
-    }
-    dispatchedAt = dispatch;
+    if (!dispatch.count) throw new AppError("mMarketPreflightFailed", "CONFLICT", 409);
     const remoteResult = await sendMMarketPayload({
       environment: job.environment,
-      token: reviewed.token,
+      token,
       payload: plan.payload,
     });
-    providerAcknowledged = true;
 
     const exportedAt = new Date();
-    const productResults = plan.exportedProductIds.map((productId) => ({
-      productId, sku: null, name: null, status: "exported", reason: null,
-    }));
+    const productResults = [
+      ...plan.preflight.failedProducts.map((product) => ({
+        productId: product.productId,
+        sku: product.sku,
+        name: product.name,
+        status: "skipped",
+        reason: product.issues.join(", "),
+      })),
+      ...plan.exportedProductIds.map((productId) => ({
+        productId,
+        sku: null,
+        name: null,
+        status: "exported",
+        reason: null,
+      })),
+    ];
+    const completedWithErrors =
+      plan.mode === "READY_ONLY" && plan.preflight.failedProducts.length > 0;
     const completedPlan = plan;
-    const connectionUsed = connection;
     const finished = await prisma.$transaction(async (tx) => {
       const completion = await tx.mMarketExportJob.updateMany({
         where: {
@@ -3478,17 +2491,19 @@ export const runMMarketExportJob = async (
           leaseToken,
         },
         data: {
-          status: MMarketExportJobStatus.DONE,
+          status: completedWithErrors
+            ? MMarketExportJobStatus.COMPLETED_WITH_ERRORS
+            : MMarketExportJobStatus.DONE,
           finishedAt: exportedAt,
           leaseToken: null,
           leaseExpiresAt: null,
           payloadStatsJson: toJson({
-            ...jobStats,
             ...completedPlan.payloadStats,
-            dispatchedAt,
             httpStatus: remoteResult.status,
           }),
-          errorReportJson: Prisma.DbNull,
+          errorReportJson: completedWithErrors
+            ? toJson({ ...completedPlan.errorReport, productResults })
+            : Prisma.DbNull,
           responseJson: toJson({
             httpStatus: remoteResult.status,
             body: remoteResult.body,
@@ -3500,29 +2515,39 @@ export const runMMarketExportJob = async (
         return null;
       }
       const completedJob = await tx.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
-      if (completedPlan.exportedProductIds.length > 0) {
-        await tx.mMarketIncludedProduct.updateMany({
-          where: {
-            orgId: job.orgId,
-            storeId: { in: completedPlan.preflight.catalogStores.map((store) => store.storeId) },
-            productId: { in: completedPlan.exportedProductIds },
-          },
-          data: { lastExportedAt: exportedAt },
+      // Keep the exact product / branch identities even if the selection changed in flight.
+      for (let offset = 0; offset < completedPlan.identities.length; offset += 500) {
+        const entries = completedPlan.identities.slice(offset, offset + 500);
+        await tx.mMarketIncludedProduct.createMany({
+          data: entries.map(({ productId, storeId }) => ({ orgId: job.orgId, storeId, productId })),
+          skipDuplicates: true,
         });
+        await tx.$executeRaw`UPDATE "MMarketIncludedProduct" AS i
+          SET "lastExportedAt"=${exportedAt},"sentSku"=x.sku,"sentBranchId"=x."branchId","updatedAt"=${exportedAt}
+          FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) AS x("storeId" text,"productId" text,sku text,"branchId" text)
+          WHERE i."orgId"=${job.orgId} AND i."storeId"=x."storeId" AND i."productId"=x."productId"`;
       }
       await tx.mMarketIntegration.updateMany({
-        where: { orgId: job.orgId, ...connectionUsed },
+        where: {
+          orgId: job.orgId,
+          environment: job.environment,
+          apiTokenEncrypted: integration.apiTokenEncrypted,
+        },
         data: {
           status: MMarketIntegrationStatus.READY,
           lastSyncAt: exportedAt,
-          lastSyncStatus: MMarketLastSyncStatus.SUCCESS,
-          lastErrorSummary: null,
+          lastSyncStatus: completedWithErrors
+            ? MMarketLastSyncStatus.COMPLETED_WITH_ERRORS
+            : MMarketLastSyncStatus.SUCCESS,
+          lastErrorSummary: completedWithErrors ? "MMARKET_EXPORT_COMPLETED_WITH_ERRORS" : null,
         },
       });
       await writeAuditLog(tx, {
         organizationId: job.orgId,
         actorId: job.requestedById,
-        action: "MMARKET_EXPORT_FINISHED",
+        action: completedWithErrors
+          ? "MMARKET_EXPORT_COMPLETED_WITH_ERRORS"
+          : "MMARKET_EXPORT_FINISHED",
         entity: "MMarketExportJob",
         entityId: completedJob.id,
         before: toJson(running),
@@ -3543,27 +2568,18 @@ export const runMMarketExportJob = async (
     };
   } catch (error) {
     const networkError = resolveMMarketNetworkError(error);
-    const reason = resolveMMarketExportFailureReason(error, networkError);
-    const outcomeUnknown = Boolean(dispatchedAt && (
-      providerAcknowledged ||
-      networkError ||
-      !(error instanceof MMarketRemoteError) ||
-      error.status >= 500 ||
-      (error.status >= 200 && error.status < 300)
-    ));
-    const message = outcomeUnknown ? "mMarketExportOutcomeUnknown" : reason;
+    const message = resolveMMarketExportFailureReason(error, networkError);
 
     const remoteResponse: MMarketRemoteErrorResponse | null =
       error instanceof MMarketRemoteError
         ? {
             httpStatus: error.status,
             body: error.body,
-            reason: error.reason,
           }
         : null;
 
-    const errorReport = toJson({
-      ...(plan
+    const errorReport = toJson(
+      plan
         ? buildMMarketErrorReport({
             environment: job.environment,
             requestIdempotencyKey: job.requestIdempotencyKey,
@@ -3573,7 +2589,8 @@ export const runMMarketExportJob = async (
             payloadStats: plan.payloadStats,
             reason: message,
             ...(error instanceof AppError && error.message.startsWith("mMarketPhoto")
-              ? { photoIssue: error.details } : {}),
+              ? { photoIssue: error.details }
+              : {}),
             remoteResponse,
             networkError,
           })
@@ -3584,10 +2601,8 @@ export const runMMarketExportJob = async (
             reason: message,
             remoteResponse: remoteResponse ?? null,
             networkError: networkError ?? null,
-          }),
-      outcomeUnknown,
-      ...(outcomeUnknown ? { diagnosticReason: reason } : {}),
-    });
+          },
+    );
 
     const failed = await prisma.$transaction(async (tx) => {
       const failure = await tx.mMarketExportJob.updateMany({
@@ -3605,17 +2620,15 @@ export const runMMarketExportJob = async (
         return null;
       }
       const failedJob = await tx.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
-      if (connection && dispatchedAt) {
-        await tx.mMarketIntegration.updateMany({
-          where: { orgId: job.orgId, ...connection },
-          data: {
-            status: MMarketIntegrationStatus.ERROR,
-            lastSyncAt: new Date(),
-            lastSyncStatus: MMarketLastSyncStatus.FAILED,
-            lastErrorSummary: message,
-          },
-        });
-      }
+      await tx.mMarketIntegration.updateMany({
+        where: { orgId: job.orgId, environment: job.environment, apiTokenEncrypted: { not: null } },
+        data: {
+          status: MMarketIntegrationStatus.ERROR,
+          lastSyncAt: new Date(),
+          lastSyncStatus: MMarketLastSyncStatus.FAILED,
+          lastErrorSummary: message,
+        },
+      });
       await writeAuditLog(tx, {
         organizationId: job.orgId,
         actorId: job.requestedById,
@@ -3640,9 +2653,18 @@ export const runMMarketExportJob = async (
   }
 };
 
+export const __resetMMarketCooldownForTests = () => {
+  if (process.env.NODE_ENV !== "test") {
+    return;
+  }
+  memoryCooldownStore.clear();
+};
+
 export const __buildMMarketExportPlanForTests = async (
   organizationId: string,
+  mode: MMarketExportMode = "ALL_INCLUDED",
   storeId?: string | null,
+  snapshot?: MMarketSellerSnapshot,
 ) => {
   if (process.env.NODE_ENV !== "test") {
     throw new Error("testOnly");
@@ -3656,11 +2678,12 @@ export const __buildMMarketExportPlanForTests = async (
   });
   const token = integration?.apiTokenEncrypted ? decryptToken(integration.apiTokenEncrypted) : null;
   return buildMMarketExportPlan({
+    snapshot,
     organizationId,
     storeId,
     environment: integration?.environment ?? MMarketEnvironment.DEV,
     token,
-    catalog: !storeId,
+    mode,
   });
 };
 

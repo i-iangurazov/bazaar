@@ -1,3 +1,4 @@
+import { canReadMMarketReport } from "@/server/services/mMarket";
 import type { MMarketEnvironment } from "@prisma/client";
 
 import { prisma } from "@/server/db/prisma";
@@ -70,7 +71,11 @@ export const GET = async (_request: Request, { params: paramsPromise }: RoutePar
     },
   });
 
-  if (!job || (!job.errorReportJson && !job.payloadStatsJson && !job.responseJson)) {
+  if (
+    !job ||
+    !canReadMMarketReport(job.payloadStatsJson, accessibleStoreIds) ||
+    (!job.errorReportJson && !job.payloadStatsJson && !job.responseJson)
+  ) {
     return new Response(null, { status: 404 });
   }
 

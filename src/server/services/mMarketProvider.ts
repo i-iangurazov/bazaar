@@ -15,7 +15,8 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_DEPTH = 16;
 const REDACTED = "[redacted]";
 const credentialKey = /(?:authorization|tokens?|apikey|secret|password|credentials?|privatekey)$/i;
-const credentialAssignment = /\b(?:authorization|api[\s_-]?key|(?:access[\s_-]?|refresh[\s_-]?|api[\s_-]?)?token|client[\s_-]?secret|password|credentials?)["']?\s*[:=]/i;
+const credentialAssignment =
+  /\b(?:authorization|api[\s_-]?key|(?:access[\s_-]?|refresh[\s_-]?|api[\s_-]?)?token|client[\s_-]?secret|password|credentials?)["']?\s*[:=]/i;
 
 export type RemoteApiResult = {
   status: number;
@@ -26,7 +27,12 @@ export class MMarketRemoteError extends Error {
   constructor(
     public readonly status: number,
     public readonly body: unknown,
-    public readonly reason: "HTTP_ERROR" | "REDIRECT" | "RESPONSE_TOO_LARGE" | "UNEXPECTED_RESPONSE" | "REJECTED" = "HTTP_ERROR",
+    public readonly reason:
+      | "HTTP_ERROR"
+      | "REDIRECT"
+      | "RESPONSE_TOO_LARGE"
+      | "UNEXPECTED_RESPONSE"
+      | "REJECTED" = "HTTP_ERROR",
   ) {
     super("mMarketRemoteRequestFailed");
   }
@@ -53,6 +59,37 @@ const sanitizeBody = (value: unknown, token: string, depth = 0): unknown => {
   );
 };
 
+// A successful HTTP exchange is not proof of acceptance. Unknown and partial
+// responses require checking the seller portal, never a blind retry.
+export function isMMarketAcceptance(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const result = value as Record<string, unknown>;
+  const flags = [result.ok, result.success, result.accepted].filter((v) => v !== undefined);
+  if (flags.some((v) => v !== true)) return false;
+  if (
+    result.status !== undefined &&
+    (typeof result.status !== "string" ||
+      !["ok", "success", "accepted"].includes(result.status.trim().toLowerCase()))
+  )
+    return false;
+  if (!flags.length && !result.status) return false;
+  const supported = new Set([
+    "ok",
+    "success",
+    "accepted",
+    "status",
+    "error",
+    "errors",
+    "failed",
+    "rejected",
+    "partial",
+  ]);
+  if (Object.keys(result).some((k) => !supported.has(k))) return false;
+  return [result.error, result.errors, result.failed, result.rejected, result.partial].every(
+    (v) => !v || (typeof v === "object" && !Object.keys(v).length),
+  );
+}
+
 const clearlyRejected = (body: unknown) => {
   if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
   const fields = body as Record<string, unknown>;
@@ -66,7 +103,7 @@ const clearlyRejected = (body: unknown) => {
   );
 };
 
-const readLimitedResponse = async (response: Response): Promise<string | null> => {
+export const readLimitedResponse = async (response: Response): Promise<string | null> => {
   if (!response.body) return "";
 
   const reader = response.body.getReader();
@@ -144,7 +181,9 @@ export const sendMMarketPayload = async (input: {
     if (!response.ok) throw new MMarketRemoteError(response.status, safeBody);
     if (clearlyRejected(body)) throw new MMarketRemoteError(response.status, safeBody, "REJECTED");
 
-    // The documented import accepts a snapshot. Its response does not establish publication.
+    if (!isMMarketAcceptance(body))
+      throw new MMarketRemoteError(response.status, safeBody, "UNEXPECTED_RESPONSE");
+    // Acknowledgement is not moderation. Never retry an ambiguous import automatically.
     return { status: response.status, body: safeBody };
   } finally {
     clearTimeout(timeout);

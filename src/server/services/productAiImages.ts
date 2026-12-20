@@ -221,3 +221,31 @@ export const prepareProductAiImage = async (url: string) => {
   if (!image || image.buffer.length > 5 * 1024 * 1024) return null;
   return toDataUrl(await optimizeImageForModel(image));
 };
+
+// Read small nameplates without changing the catalog image. Keep the overview for context.
+export const prepareProductLabelViews = async (url: string) => {
+  const image = await loadImageForPrompt(url);
+  if (!image || image.buffer.length > 10 * 1024 * 1024) return [];
+  const source = sharp(image.buffer, { pages: 1, limitInputPixels: 40_000_000 }).rotate();
+  const { data, info } = await source
+    .resize(1800, 1800, { fit: "inside", withoutEnlargement: true })
+    .flatten({ background: "#fff" })
+    .jpeg({ quality: 90 })
+    .toBuffer({ resolveWithObject: true });
+  const views = [toDataUrl({ buffer: data, contentType: "image/jpeg" })];
+  const size = Math.floor(Math.min(info.width, info.height) * 0.55);
+  if (size >= 500) {
+    const label = await sharp(data)
+      .extract({
+        width: size,
+        height: size,
+        left: Math.floor((info.width - size) / 2),
+        top: Math.floor((info.height - size) / 2),
+      })
+      .resize(1100, 1100)
+      .jpeg({ quality: 94 })
+      .toBuffer();
+    views.push(toDataUrl({ buffer: label, contentType: "image/jpeg" }));
+  }
+  return views;
+};

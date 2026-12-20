@@ -1,0 +1,273 @@
+import { z } from "zod";
+import { MMARKET_MIN_DESCRIPTION_LEN, draftContent, draftReview, type DraftReview } from "@/lib/mMarketDraft";
+import { normalizeSpecLabel } from "./mMarketCatalogFields";
+
+export const draftObservation = draftContent
+  .extend({
+    label: z.string().trim().max(1800),
+    brand: z.string().trim().max(250),
+    makerSource: z.string().trim().max(500),
+    rating: z.string().trim().max(250),
+  })
+  .strict();
+
+type Observation = z.infer<typeof draftObservation>;
+const normalize = (text: string) =>
+  text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[‐‑–—]/g, "-");
+const redact = (v: string) =>
+  /^(?:unknown|null|n\/a|неизвестно|нет данных|не указан[ао]?|[-—])$|https?:\/\/|<[^>]*>/iu.test(v)
+    ? ""
+    : v;
+export const categoryTerms = (phrase: string) =>
+  (normalize(phrase).match(/[а-яa-z]{3,}/gu) ?? [])
+    .filter(
+      (w) =>
+        ![
+          "для",
+          "под",
+          "без",
+          "при",
+          "или",
+          "комплектующие",
+          "изделия",
+          "прочее",
+          "товары",
+          "аксессуары",
+          "запчасти",
+        ].includes(w),
+    )
+    .map((w) =>
+      w === "уровень"
+        ? "уровн"
+        : w.replace(/(?:ами|ями|ов|ев|ой|ая|ый|ые|ий|ого|яя|ую|[аяыиеуь])$/u, ""),
+    )
+    .filter((w) => w.length >= 3);
+const overlaps = (a: string, b: string) =>
+  categoryTerms(a).some((w) => categoryTerms(b).includes(w));
+
+// Only choose an existing full template. A shared adjective or one ambiguous sibling isn't a match.
+export function matchDraftCategory(name: string, type: string, hint: string, categories: string[]) {
+  const keys = categoryTerms(name);
+  const evidence = [...categoryTerms(type), ...categoryTerms(hint)];
+  const matches = categories.filter((category) =>
+    category.split(/[,;/]/).some((part) => {
+      const words = categoryTerms(part);
+      return (
+        words.length > 0 && words.every((word) => keys.includes(word) && evidence.includes(word))
+      );
+    }),
+  );
+  if (matches.length === 1) return matches[0];
+  const exact = matches.filter((c) => normalizeSpecLabel(c) === normalizeSpecLabel(hint));
+  return exact.length === 1 ? exact[0] : "";
+}
+
+// Expand short forms only when the initials are actually present in the title.
+const sameType = (title: string, type: string) => {
+  const initials = categoryTerms(type)
+    .map((w) => w[0])
+    .join("");
+  if (initials.length >= 3 && supported(title, initials)) return true;
+  return overlaps(title, type);
+};
+const purpose = (text: string) =>
+  normalize(text)
+    .split(/(?:^|\s)для\s+/u)[1]
+    ?.split(/[,;(]/)[0] ?? "";
+const form = (text: string) =>
+  normalize(text).match(
+    /(?:^|\s)(налобн|ручн|настенн|напольн|потолочн|настольн|встраиваем|подвесн|проводн|беспроводн|накладн)[а-я]+/u,
+  )?.[1];
+const colorToken = (text: string) =>
+  normalize(text).match(
+    /(?:^|[^а-я])(красн|бел|черн|син|зелен|желт|розов|оранжев|сер|коричнев|фиолетов)(?:ая|ый|ий|яя|ое|ее|ые|ие|ого|ей|ой)(?![а-я])/u,
+  )?.[1];
+
+const modelKey = (v: string) =>
+  normalize(v)
+    .replace(/[\s-]/g, "")
+    .replace(/[авекмнорстух]/gu, (c) => "abekmhopctyx"["авекмнорстух".indexOf(c)]);
+const codeIn = (text: string) =>
+  Array.from(
+    normalize(text).matchAll(
+      /(?<![\p{L}\d])[a-zа-я]{1,10}\d*[a-zа-я]*-?\d{2,}[a-zа-я\d]*(?:-[a-zа-я\d]+)*(?![\p{L}\d])/gu,
+    ),
+  )
+    .map((m) => m[0].toUpperCase())
+    .filter((s) => !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|R|M|М|Ф|Ø|AC|DC)-?\d/i.test(s));
+const supported = (text: string, value: string) =>
+  !!normalizeSpecLabel(value) &&
+  (" " + normalize(text).replace(/[^\p{L}\d]+/gu, " ") + " ").includes(
+    " " + normalize(value).replace(/[^\p{L}\d]+/gu, " ") + " ",
+  );
+const units: Record<string, string> = {
+  a: "A",
+  а: "A",
+  ампер: "A",
+  w: "W",
+  вт: "W",
+  v: "V",
+  в: "V",
+  mm: "mm",
+  мм: "mm",
+  квт: "kW",
+  kw: "kW",
+  ma: "mA",
+  ма: "mA",
+  л: "l",
+  l: "l",
+  см: "cm",
+  cm: "cm",
+};
+const ratings = (text: string) => {
+  const result = new Map<string, Set<number>>();
+  const pattern =
+    /(?<![\p{L}\d.,])(?:in\s*[:=]?\s*)?(\d+(?:[.,]\d+)?)\s*(ампер|квт|kw|mm|мм|вт|ma|ма|cm|см|[aаwвvлl])(?![\p{L}\d])/gu;
+  for (const m of normalize(text).matchAll(pattern)) {
+    const unit = units[m[2]];
+    const values = result.get(unit) ?? new Set<number>();
+    values.add(Number(m[1].replace(",", ".")));
+    result.set(unit, values);
+  }
+  return result;
+};
+// On protection devices, leakage, breaking and conditional currents aren't nominal amperage.
+const nominalAmps = (label: string, model: string) => {
+  const nominal = normalize(label).match(
+    /(?:^|\s)in\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*[aа](?![\p{L}\d])/u,
+  );
+  if (nominal) return Number(nominal[1].replace(",", "."));
+  if (!model || !/(?:i[δ∆]|i(?:nc|m)\s*=)/iu.test(label)) return;
+  const split = normalize(label).split(normalize(model));
+  const adjacent =
+    split.length === 2 ? split[1].match(/^\s+(\d+(?:[.,]\d+)?)\s*[aа](?![\p{L}\d])/u) : null;
+  if (adjacent) return Number(adjacent[1].replace(",", "."));
+};
+const makerFrom = (text: string) => {
+  const candidate =
+    text
+      .replace(/страна[\s-]+(?:изготовитель|производитель)/giu, "")
+      .match(
+        /(?:^|[^\p{L}])(?:изготовитель|производитель|manufacturer|manufactured by)(?:\s*[:：-]\s*|\s+)([^\n;,|]{2,150})/iu,
+      )?.[1]
+      ?.trim() ?? "";
+  return /^(?:китай|россия|турция|кыргызстан|неизвестен|нет|бренд|страна|без бренда|china|russia|unknown|none|n\/a)$/iu.test(
+    candidate,
+  )
+    ? ""
+    : candidate;
+};
+
+export function possibleBrand(name: string) {
+  // An uppercase suffix is a review hint only. Country names and standards are not manufacturers.
+  const suffix =
+    name
+      .replace(/\s+(?:КИТАЙ|РОССИЯ|ТУРЦИЯ|КЫРГЫЗСТАН|CHINA|RUSSIA)$/u, "")
+      .match(/(?:^|\s)([A-ZА-ЯЁ]{3,}(?: [A-ZА-ЯЁ]{3,}){0,2})$/u)?.[1] ?? "";
+  return /^(?:IP|ГОСТ|DIN|ISO|LED|USB|IEC|EN|ППР|ПВХ|УЗО|ТЭН)$/u.test(suffix) ? "" : suffix;
+}
+
+export function reconcileDraft(
+  name: string,
+  categories: string[],
+  raw: Observation,
+  hasPhoto: boolean,
+) {
+  const o = { ...raw };
+  for (const key of Object.keys(o) as (keyof Observation)[]) o[key] = redact(o[key]);
+  const label = hasPhoto ? o.label : name;
+  const checks: DraftReview["checks"] = [];
+  const add = (kind: DraftReview["checks"][number]["kind"], title: string, photo: string) => {
+    if (checks.length < 12)
+      checks.push({ kind, title: title.slice(0, 250), photo: photo.slice(0, 250) });
+  };
+  const makerLine = makerFrom(o.makerSource);
+  const maker =
+    makerLine &&
+    supported(label, o.makerSource) &&
+    normalizeSpecLabel(makerLine) === normalizeSpecLabel(o.manufacturer)
+      ? o.manufacturer
+      : "";
+  const titleMaker = redact(makerFrom(name));
+  const markedBrand = supported(label, o.brand) ? o.brand : "";
+  const brandInName = possibleBrand(name);
+  const brand = brandInName || markedBrand;
+  const titleCodes = [...new Set(codeIn(name))].filter((c) => c.length <= 250);
+  const titleModel = titleCodes.length === 1 ? titleCodes[0] : "";
+  const photoModel =
+    o.model &&
+    /\p{L}/u.test(o.model) &&
+    /\d/u.test(o.model) &&
+    !ratings(o.model).size &&
+    !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|M|М|AC|DC)[-\s]*\d/iu.test(o.model) &&
+    (supported(label, o.model) || codeIn(label).some((c) => modelKey(c) === modelKey(o.model)))
+      ? o.model
+      : "";
+  if (hasPhoto) {
+    if (titleMaker && maker && normalizeSpecLabel(titleMaker) !== normalizeSpecLabel(maker))
+      add("maker", titleMaker, maker);
+    if (
+      markedBrand &&
+      brandInName &&
+      !supported(brandInName, markedBrand) &&
+      !supported(markedBrand, brandInName)
+    )
+      add("brand", brandInName, markedBrand);
+    const sameFamily =
+      sameType(name, o.type) ||
+      (sameType(name, o.category) && categoryTerms(o.category).length === 1);
+    if (
+      !o.type ||
+      !sameFamily ||
+      (purpose(name) && purpose(o.type) && !overlaps(purpose(name), purpose(o.type))) ||
+      (form(name) && form(o.type) && form(name) !== form(o.type))
+    )
+      add("identity", name, o.type);
+    if (colorToken(name) && colorToken(o.color) && colorToken(name) !== colorToken(o.color))
+      add("color", name, o.color);
+    if (titleModel && photoModel && modelKey(titleModel) !== modelKey(photoModel))
+      add("model", titleModel, photoModel);
+    const observed = ratings(o.rating),
+      printed = ratings(label);
+    const amperage = nominalAmps(label, photoModel);
+    if (amperage !== undefined) {
+      observed.set("A", new Set([amperage]));
+      printed.set("A", new Set([amperage]));
+    }
+    for (const [unit, expected] of ratings(name)) {
+      const candidates = observed.get(unit) ?? printed.get(unit);
+      const values = [...(candidates ?? [])].filter((value) => printed.get(unit)?.has(value));
+      const original = [...expected].join("/") + " " + unit;
+      if (!values.length) add("unreadable", original, "");
+      else if (!values.some((v) => expected.has(v)))
+        add("rating", original, values.join("/") + " " + unit);
+      else if (values.some((v) => !expected.has(v)))
+        add("unreadable", original, values.join("/") + " " + unit);
+    }
+  }
+  const blocked = checks.some((check) => check.kind !== "brand");
+  const category = matchDraftCategory(name, o.type, o.category, categories);
+  const content = draftContent.parse({
+    category,
+    type: blocked ? "" : o.type,
+    description: blocked || o.description.length < MMARKET_MIN_DESCRIPTION_LEN ? "" : o.description,
+    color: blocked ? "" : o.color,
+    model: checks.some((check) => check.kind === "model")
+      ? ""
+      : titleModel || (blocked ? "" : photoModel),
+    manufacturer: checks.length ? "" : titleMaker || maker,
+  });
+  return {
+    content,
+    review: draftReview.parse({
+      checks,
+      brand,
+      makerSource: maker ? o.makerSource : titleMaker ? name.slice(0, 500) : "",
+      categoryHint: content.category ? "" : o.category,
+    }),
+  };
+}

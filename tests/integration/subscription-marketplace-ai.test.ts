@@ -7,15 +7,36 @@ import {
   reserveSubscriptionUsage,
   settleSubscriptionUsage,
 } from "@/server/billing/subscriptionUsage";
-import { bulkAutofillMMarketSpecs, updateMMarketProductSelection } from "@/server/services/mMarket";
-import { suggestProductSpecsFromImages } from "@/server/services/productSpecSuggestions";
+import { withAiPrivacyIdentity } from "@/server/services/aiPrivacy";
+import { createDrafts, fillDraft } from "@/server/services/mMarketDrafts";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
-
-vi.mock(import("@/server/services/productSpecSuggestions"), async (importOriginal) => ({
-  ...await importOriginal(),
-  suggestProductSpecsFromImages: vi.fn(),
+import type * as AiProvider from "@/server/services/aiProvider";
+import type * as ProductAiImages from "@/server/services/productAiImages";
+import { AI_PRIVACY_CONSENT_VERSION } from "@/lib/aiPrivacy";
+const provider = vi.hoisted(() => vi.fn());
+vi.mock("@/server/services/aiProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof AiProvider>()),
+  resolveTextAiConfig: () => ({ provider: "openai", model: "test" }),
+  fetchAiResponse: provider,
 }));
-
+vi.mock("@/server/services/productAiImages", async (importOriginal) => ({
+  ...(await importOriginal<typeof ProductAiImages>()),
+  prepareProductLabelViews: async (url: string) =>
+    url.includes("broken") ? [] : ["data:image/jpeg;base64,abc"],
+}));
+const responseFor = (value: unknown) =>
+  Response.json({
+    output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
+  });
+const evidence = { label: "", brand: "", makerSource: "", rating: "" };
+const suggestion = {
+  category: "Инструменты",
+  description: "Ручной инструмент с рукояткой для установки крепёжных элементов.",
+  type: "Отвёртка",
+  model: "A-16",
+  color: "Синий",
+  manufacturer: "Неподтверждённое название",
+};
 const prepare = async (input?: { products?: number; rulesOnly?: boolean }) => {
   const f = await seedBase({ plan: "ENTERPRISE" });
   await prisma.user.updateMany({
@@ -87,6 +108,7 @@ const prepare = async (input?: { products?: number; rulesOnly?: boolean }) => {
     await prisma.product.update({
       where: { id: product.id },
       data: {
+        name: "Отвёртка A-16",
         category: "Test Category",
         photoUrl: input?.rulesOnly ? null : "https://example.invalid/synthetic.jpg",
       },
@@ -102,68 +124,64 @@ const prepare = async (input?: { products?: number; rulesOnly?: boolean }) => {
       },
     });
   }
-  await updateMMarketProductSelection({
-    organizationId: f.org.id,
-    storeId: f.store.id,
-    actorId: f.adminUser.id,
-    requestId: randomUUID(),
-    productIds: products.map((product) => product.id),
-    included: true,
+  await prisma.user.update({
+    where: { id: f.adminUser.id },
+    data: { aiConsentVersion: AI_PRIVACY_CONSENT_VERSION, aiConsentGrantedAt: new Date() },
   });
-  return { ...f, products };
+  const scope = { organizationId: f.org.id, userId: f.adminUser.id, storeIds: null };
+  await createDrafts(
+    scope,
+    products.map((p) => p.id),
+  );
+  return { ...f, scope };
 };
-
 const autofill = (f: Awaited<ReturnType<typeof prepare>>) =>
-  bulkAutofillMMarketSpecs({
-    organizationId: f.org.id,
-    storeId: f.store.id,
-    actorId: f.adminUser.id,
-    requestId: randomUUID(),
-    productIds: f.products.map((product) => product.id),
-  });
-
+  withAiPrivacyIdentity(f.scope, () =>
+    fillDraft(f.scope, { productId: f.product.id, revision: 1 }),
+  );
 (shouldRunDbTests ? describe : describe.skip)("MMarket per-card AI subscription quota", () => {
   beforeEach(async () => {
     await resetDatabase();
-    vi.mocked(suggestProductSpecsFromImages).mockReset();
+    provider.mockReset();
   });
 
   it("charges one AI operation for one saved card even when it fills two fields", async () => {
     const f = await prepare();
-    vi.mocked(suggestProductSpecsFromImages).mockResolvedValue({
-      suggestions: { type: "Тестовый тип", color: "Синий" },
+    provider.mockResolvedValueOnce(responseFor({ ...suggestion, ...evidence }));
+    await autofill(f);
+    expect(await prisma.mMarketDraft.findFirst()).toMatchObject({
+      type: suggestion.type,
+      color: suggestion.color,
     });
-    const result = await autofill(f);
-    expect(result).toMatchObject({ targetedCount: 1, updatedCount: 1, filledValueCount: 2 });
-    expect(suggestProductSpecsFromImages).toHaveBeenCalledTimes(1);
-    expect(await prisma.variantAttributeValue.count()).toBe(2);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(await prisma.variantAttributeValue.count()).toBe(0);
     expect(
       (await getSubscriptionUsage(f.org.id)).find((row) => row.resource === "ai"),
     ).toMatchObject({ used: 1, reserved: 0 });
   });
 
-  it("atomically rejects a bulk selection that exceeds remaining AI quota before provider work", async () => {
+  it("rejects a draft when the AI quota runs out before provider work", async () => {
     const f = await prepare({ products: 2 });
     const lease = await reserveSubscriptionUsage({
       organizationId: f.org.id,
       resource: "ai",
       operationKey: randomUUID(),
-      units: 499,
+      units: 500,
     });
     await settleSubscriptionUsage(lease, true);
     await expect(autofill(f)).rejects.toThrow("billingUsageLimitReached");
-    expect(suggestProductSpecsFromImages).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled();
     expect(await prisma.variantAttributeValue.count()).toBe(0);
     expect(
       (await getSubscriptionUsage(f.org.id)).find((row) => row.resource === "ai"),
-    ).toMatchObject({ used: 499, reserved: 0 });
+    ).toMatchObject({ used: 500, reserved: 0 });
   });
 
   it("releases the client allowance when AI fails to supply a saved result", async () => {
     const f = await prepare();
-    vi.mocked(suggestProductSpecsFromImages).mockRejectedValue(new Error("aiRequestFailed"));
-    await autofill(f);
-    expect(suggestProductSpecsFromImages).toHaveBeenCalledTimes(1);
+    provider.mockRejectedValue(new Error("aiRequestFailed"));
+    await expect(autofill(f)).rejects.toThrow();
+    expect(provider).toHaveBeenCalledTimes(1);
     expect(
       (await getSubscriptionUsage(f.org.id)).find((row) => row.resource === "ai"),
     ).toMatchObject({ used: 0, reserved: 0 });
@@ -172,11 +190,10 @@ const autofill = (f: Awaited<ReturnType<typeof prepare>>) =>
     );
   });
 
-  it("does not charge or call AI for deterministic manufacturer/model preparation", async () => {
-    const f = await prepare({ rulesOnly: true });
-    const result = await autofill(f);
-    expect(result).toMatchObject({ targetedCount: 1, updatedCount: 1, filledValueCount: 2 });
-    expect(suggestProductSpecsFromImages).not.toHaveBeenCalled();
+  it("does not charge or call AI for creating draft listings", async () => {
+    await prepare({ rulesOnly: true });
+    expect(await prisma.mMarketDraft.count()).toBe(1);
+    expect(provider).not.toHaveBeenCalled();
     expect(await prisma.subscriptionUsageReservation.count()).toBe(0);
   });
 });

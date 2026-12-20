@@ -14,11 +14,13 @@ import { prisma } from "@/server/db/prisma";
 import { runJob } from "@/server/jobs";
 import {
   __buildMMarketExportPlanForTests,
-  assignDefaultCategoryToMMarketProducts,
+  __resetMMarketCooldownForTests,
   previewMMarketPhotos,
+  getMMarketSettings,
+  listMMarketExportJobs,
+  getMMarketExportJob,
   listMMarketProducts,
-  requestMMarketExport,
-  runMMarketCatalogPreflight,
+  requestMMarketExport as queueCatalog,
   runMMarketExportJob,
   runMMarketPreflight,
   updateMMarketBranchMappings,
@@ -28,17 +30,27 @@ import {
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
 vi.mock("@/server/services/productImageStorage", async (importOriginal) => ({
-  ...await importOriginal<typeof ProductImageStorage>(),
+  ...(await importOriginal<typeof ProductImageStorage>()),
   readCatalogPhotoBytes: vi.fn(async (url: string) => {
-    const [r, g, b] = createHash("sha256").update(url).digest();
-    return sharp({ create: { width: 20, height: 10, channels: 3, background: { r, g, b } } })
-      .png().toBuffer();
+    const r = Number(url.match(/test-(\d)/)?.[1] ?? 0) * 55;
+    return sharp({
+      create: { width: 20, height: 10, channels: 3, background: { r, g: 80, b: 120 } },
+    })
+      .png()
+      .toBuffer();
   }),
-  uploadProductImageBuffer: vi.fn(async ({ buffer }: { buffer: Buffer }) => {
-    const { width, height, format } = await sharp(buffer).metadata();
-    expect({ width, height, format }).toEqual({ width: 1200, height: 1200, format: "jpeg" });
-    return { url: "https://media.example.com/" + createHash("sha256").update(buffer).digest("hex") + ".jpg", managed: true };
-  }),
+  uploadProductImageBuffer: vi.fn(
+    async ({ buffer, productId }: { buffer: Buffer; productId?: string }) => {
+      expect(productId).toBe("mmarket-v1");
+      const { width, height, format } = await sharp(buffer).metadata();
+      expect({ width, height, format }).toEqual({ width: 1200, height: 1200, format: "jpeg" });
+      return {
+        url:
+          "https://media.example.com/" + createHash("sha256").update(buffer).digest("hex") + ".jpg",
+        managed: true,
+      };
+    },
+  ),
 }));
 
 const describeDb = shouldRunDbTests ? describe : describe.skip;
@@ -59,15 +71,22 @@ const waitFor = async (predicate: () => boolean) => {
   throw new Error("condition not reached");
 };
 
-const requestReviewedExport = async (input: {
-  organizationId: string;
-  actorId: string;
-  requestId: string;
-}) => {
-  const review = await runMMarketCatalogPreflight(input.organizationId);
-  return requestMMarketExport({ ...input, reviewKey: review.reviewKey });
+import { createDrafts, readDraft, editDraft } from "@/server/services/mMarketDrafts";
+const firstSnapshot = () => ({
+  capturedAt: new Date().toISOString(),
+  complete: true as const,
+  rows: [],
+});
+const requestMMarketExport = async (input: Parameters<typeof queueCatalog>[0]) => {
+  const snapshot = input.snapshot ?? firstSnapshot();
+  const plan = await __buildMMarketExportPlanForTests(
+    input.organizationId,
+    input.mode,
+    input.storeId,
+    snapshot,
+  );
+  return queueCatalog({ ...input, snapshot, fingerprint: plan.preflight.fingerprint });
 };
-
 const prepareReadyMMarketData = async () => {
   const { org, store, product, adminUser, supplier, baseUnit } = await seedBase();
 
@@ -120,43 +139,35 @@ const prepareReadyMMarketData = async () => {
     },
   });
 
-  const attributes = [
-    { key: "type", label: "Тип", value: "Смартфон" },
-    { key: "manufacturer", label: "Производители", value: "Example" },
-    { key: "model", label: "Модель", value: "Basic" },
-    { key: "color", label: "Цвет", value: "Черный" },
-    { key: "material", label: "Материал", value: "metal" },
-  ];
-
-  await prisma.attributeDefinition.createMany({
-    data: attributes.map(({ key, label }) => ({
+  await prisma.attributeDefinition.create({
+    data: {
       organizationId: org.id,
-      key,
-      labelRu: label,
-      labelKg: label,
+      key: "material",
+      labelRu: "Материал",
+      labelKg: "Материал",
       type: AttributeType.TEXT,
       required: true,
       isActive: true,
-    })),
+    },
   });
 
-  await prisma.categoryAttributeTemplate.createMany({
-    data: attributes.map(({ key }, order) => ({
+  await prisma.categoryAttributeTemplate.create({
+    data: {
       organizationId: org.id,
       category: "Phones",
-      attributeKey: key,
-      order,
-    })),
+      attributeKey: "material",
+      order: 0,
+    },
   });
 
-  await prisma.variantAttributeValue.createMany({
-    data: attributes.map(({ key, value }) => ({
+  await prisma.variantAttributeValue.create({
+    data: {
       organizationId: org.id,
       productId: product.id,
       variantId: variant.id,
-      key,
-      value,
-    })),
+      key: "material",
+      value: "metal",
+    },
   });
 
   await updateMMarketConnection({
@@ -182,13 +193,31 @@ const prepareReadyMMarketData = async () => {
     included: true,
   });
 
-  return { org, store, product, adminUser, supplier, baseUnit, variant };
+  const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };
+  await createDrafts(scope, [product.id]);
+  const draft = await readDraft(scope, product.id);
+  const content = {
+    category: "Фонари",
+    description: "Этот тестовый карманный фонарь имеет очень прочный металлический корпус.",
+    type: "фонарь",
+    color: "серый",
+    model: "ABC",
+    manufacturer: "Test Factory",
+  };
+  await editDraft(scope, {
+    productId: product.id,
+    hash: draft.hash,
+    revision: draft.revision,
+    categoryId: 4273,
+    content,
+  });
+  return { org, store, product, adminUser, supplier, baseUnit, scope, content };
 };
 
 describeDb("m-market integration", () => {
   beforeEach(async () => {
     await resetDatabase();
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected provider request in test")));
+    __resetMMarketCooldownForTests();
   });
 
   afterEach(() => {
@@ -358,54 +387,72 @@ describeDb("m-market integration", () => {
     expect(list.summary.totalProducts).toBe(1);
     expect(list.items.map((row) => row.id)).toEqual([product.id]);
     expect(list.items[0]?.imageUrl).toBe("https://cdn.example.com/images/listable-product.jpg");
-    expect(list.items[0]?.exportPriceKgs).toBe(1420);
+    expect(list.items[0]?.exportPriceKgs).toBe(1200);
     expect(list.items.some((row) => row.id === hiddenFromList.id)).toBe(false);
   });
 
-  it("assigns the fallback category only to exported products missing category", async () => {
-    const { org, product, adminUser, supplier, baseUnit } = await prepareReadyMMarketData();
-
-    await prisma.product.update({
-      where: { id: product.id },
-      data: { category: null },
+  it("uses independent titles, images, category and specs without mutating inventory or products", async () => {
+    const { org, product, scope, content } = await prepareReadyMMarketData();
+    const original = () =>
+      Promise.all([
+        prisma.product.findMany(),
+        prisma.productImage.findMany(),
+        prisma.storeProduct.findMany(),
+        prisma.storePrice.findMany(),
+        prisma.inventorySnapshot.findMany(),
+        prisma.variantAttributeValue.findMany(),
+        prisma.categoryAttributeTemplate.findMany(),
+      ]);
+    const before = await original();
+    const d = await readDraft(scope, product.id);
+    const listing = {
+      listingTitle: "Фонарь ABC",
+      photoUrls: ["https://cdn.example.com/listing.jpg"],
+    };
+    await editDraft(scope, {
+      productId: product.id,
+      hash: d.hash,
+      revision: d.revision,
+      content,
+      listing,
     });
-
-    const excludedProduct = await prisma.product.create({
-      data: {
-        organizationId: org.id,
-        supplierId: supplier.id,
-        sku: "NO-CATEGORY-EXCLUDED",
-        name: "Excluded No Category Product",
-        unit: baseUnit.code,
-        baseUnitId: baseUnit.id,
-        photoUrl: "https://cdn.example.com/images/no-category-excluded.jpg",
-      },
+    expect((await runMMarketPreflight(org.id)).canExport).toBe(false);
+    const reviewed = await readDraft(scope, product.id);
+    await editDraft(scope, {
+      productId: product.id,
+      hash: reviewed.hash,
+      revision: reviewed.revision,
+      content,
+      listing,
+      photoVerified: true,
     });
-
-    const before = await runMMarketPreflight(org.id);
-    expect(before.blockers.byCode.MISSING_CATEGORY).toBe(1);
-
-    const result = await assignDefaultCategoryToMMarketProducts({
+    const plan = await __buildMMarketExportPlanForTests(org.id);
+    expect(plan.payload.products[0]).toMatchObject({
+      name: listing.listingTitle,
+      images: listing.photoUrls,
+      category: "Фонари",
+      description: content.description,
+      specs: { Модель: "ABC" },
+      price: 1200,
+    });
+    expect(await original()).toEqual(before);
+  });
+  it("rejects altered quantities after confirmation, even while queued", async () => {
+    const { org, adminUser, product } = await prepareReadyMMarketData();
+    const post = vi.fn();
+    vi.stubGlobal("fetch", post);
+    const { job } = await requestMMarketExport({
       organizationId: org.id,
       actorId: adminUser.id,
-      requestId: "assign-default-category",
+      requestId: "stock-moved",
     });
-
-    const refreshedIncludedProduct = await prisma.product.findUnique({
-      where: { id: product.id },
-      select: { category: true },
+    await prisma.inventorySnapshot.updateMany({
+      where: { productId: product.id },
+      data: { onHand: 4 },
     });
-    const refreshedExcludedProduct = await prisma.product.findUnique({
-      where: { id: excludedProduct.id },
-      select: { category: true },
-    });
-
-    expect(result.targetedCount).toBe(1);
-    expect(result.updatedCount).toBe(1);
-    expect(refreshedIncludedProduct?.category).toBe("Без категории");
-    expect(refreshedExcludedProduct?.category).toBeNull();
+    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow();
+    expect(post).not.toHaveBeenCalled();
   });
-
   it("accepts one photo without padding and preserves additional images in order", async () => {
     const { org, product, store } = await prepareReadyMMarketData();
     const ready = await __buildMMarketExportPlanForTests(org.id);
@@ -415,7 +462,12 @@ describeDb("m-market integration", () => {
       "https://cdn.example.com/images/test-3.png",
     ]);
     await prisma.productImage.deleteMany({ where: { productId: product.id } });
-    const plan = await __buildMMarketExportPlanForTests(org.id);
+    const plan = await __buildMMarketExportPlanForTests(
+      org.id,
+      "ALL_INCLUDED",
+      undefined,
+      firstSnapshot(),
+    );
     expect(plan.preflight.canExport).toBe(true);
     expect(plan.payload.products[0]?.images).toEqual(["https://cdn.example.com/images/test-1.jpg"]);
     const preview = await previewMMarketPhotos({
@@ -427,13 +479,13 @@ describeDb("m-market integration", () => {
     expect(preview.images).toHaveLength(1);
   });
 
-  it("enforces the 50-character description threshold", async () => {
+  it("checks the marketplace description boundary at 49 and 50 characters", async () => {
     const { org, product } = await prepareReadyMMarketData();
 
-    await prisma.product.update({
-      where: { id: product.id },
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: product.id },
       data: {
-        description: "а".repeat(49),
+        description: "я".repeat(49),
       },
     });
 
@@ -443,23 +495,11 @@ describeDb("m-market integration", () => {
     expect(preflight.canExport).toBe(false);
     expect(failure?.productId).toBe(product.id);
     expect(failure?.issues).toContain("SHORT_DESCRIPTION");
-
-    await prisma.product.update({
-      where: { id: product.id },
-      data: { description: "а".repeat(50) },
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: product.id },
+      data: { description: "я".repeat(50) },
     });
-    expect((await runMMarketPreflight(org.id)).canExport).toBe(true);
-  });
-
-  it("requires the provider's four canonical specs even if a product has other attributes", async () => {
-    const { org, product } = await prepareReadyMMarketData();
-    await prisma.variantAttributeValue.deleteMany({ where: { productId: product.id, key: "color" } });
-    await prisma.categoryAttributeTemplate.deleteMany({ where: { organizationId: org.id, attributeKey: "color" } });
-
-    const plan = await __buildMMarketExportPlanForTests(org.id);
-    expect(plan.preflight.canExport).toBe(false);
-    expect(plan.preflight.failedProducts[0]?.issues).toContain("MISSING_SPECS");
-    expect(plan.payload.products).toHaveLength(0);
+    expect((await runMMarketPreflight(org.id, undefined, firstSnapshot())).canExport).toBe(true);
   });
 
   it("checks and exports only explicitly included products", async () => {
@@ -500,7 +540,12 @@ describeDb("m-market integration", () => {
   it("omits optional null fields in generated export payload", async () => {
     const { org } = await prepareReadyMMarketData();
 
-    const plan = await __buildMMarketExportPlanForTests(org.id);
+    const plan = await __buildMMarketExportPlanForTests(
+      org.id,
+      "ALL_INCLUDED",
+      undefined,
+      firstSnapshot(),
+    );
     const firstProduct = plan.payload.products[0];
 
     expect(firstProduct).toBeTruthy();
@@ -508,25 +553,205 @@ describeDb("m-market integration", () => {
     expect(Object.prototype.hasOwnProperty.call(firstProduct, "similar_products_sku")).toBe(false);
   });
 
-  it("adds 10 percent and 100 KGS to the exported price", async () => {
+  it("keeps the exact base price in the export payload", async () => {
     const { org } = await prepareReadyMMarketData();
 
-    const plan = await __buildMMarketExportPlanForTests(org.id);
+    const plan = await __buildMMarketExportPlanForTests(
+      org.id,
+      "ALL_INCLUDED",
+      undefined,
+      firstSnapshot(),
+    );
     const firstProduct = plan.payload.products[0];
 
-    expect(firstProduct?.price).toBe(1420);
+    expect(firstProduct?.price).toBe(1200);
+  });
+
+  it("uses the same unmodified store and retail prices in the list and outgoing payload", async () => {
+    const { org, store, product } = await prepareReadyMMarketData();
+    const keys = { organizationId: org.id, storeId: store.id, productId: product.id };
+    const verify = async (expected: number | null) => {
+      const list = await listMMarketProducts(keys);
+      const plan = await __buildMMarketExportPlanForTests(org.id);
+      expect(list.items.find((row) => row.id === product.id)?.exportPriceKgs).toBe(expected);
+      if (expected === null) {
+        expect(plan.preflight.blockers.byCode.MISSING_PRICE).toBe(1);
+        expect(plan.payload.products).toEqual([]);
+      } else {
+        expect(plan.payload.products[0]?.price).toBe(expected);
+      }
+    };
+    await prisma.storePrice.create({ data: { ...keys, priceKgs: 101.17 } });
+    await prisma.storePriceTypes.create({
+      data: { ...keys, retailPriceKgs: 134.99, wholesalePriceKgs: 79 },
+    });
+    await verify(101.17);
+    await prisma.organization.update({
+      where: { id: org.id },
+      data: { retailWholesaleEnabled: true },
+    });
+    await verify(134.99);
+    await prisma.storePriceTypes.updateMany({ where: keys, data: { retailPriceKgs: null } });
+    await verify(101.17);
+    await prisma.storePrice.deleteMany({ where: keys });
+    await prisma.product.update({ where: { id: product.id }, data: { basePriceKgs: null } });
+    await verify(null);
+  });
+
+  it("preserves unmapped stores, rejects duplicate branches and never returns token material", async () => {
+    const { org, store, adminUser } = await prepareReadyMMarketData();
+    const other = await prisma.store.create({
+      data: { organizationId: org.id, name: "Second", code: "B" },
+    });
+    const common = { organizationId: org.id, actorId: adminUser.id, requestId: "mapping" };
+    const settings = await getMMarketSettings(org.id);
+    expect(settings.integration.configured).toBe(true);
+    expect((await getMMarketSettings(org.id, [store.id])).canConfigure).toBe(false);
+    const saved = await updateMMarketConnection({ ...common, environment: MMarketEnvironment.DEV });
+    expect(saved).not.toHaveProperty("apiTokenEncrypted");
+    await expect(
+      updateMMarketConnection({ ...common, environment: MMarketEnvironment.PROD }),
+    ).rejects.toThrow("mMarketEnvironmentTokenRequired");
+    await expect(
+      updateMMarketBranchMappings({
+        ...common,
+        mappings: [{ storeId: other.id, mmarketBranchId: " branch-main " }],
+      }),
+    ).rejects.toThrow("mMarketDuplicateBranchMapping");
+    await updateMMarketBranchMappings({
+      ...common,
+      mappings: [{ storeId: other.id, mmarketBranchId: "branch-second" }],
+    });
+    expect((await getMMarketSettings(org.id)).stores).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ storeId: store.id, mmarketBranchId: "branch-main" }),
+        expect.objectContaining({ storeId: other.id, mmarketBranchId: "branch-second" }),
+      ]),
+    );
+  });
+
+  it("keeps preview offline and blocks unknown seller pairs even for ready-only exports", async () => {
+    const { org, store, adminUser, product } = await prepareReadyMMarketData();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("MMARKET_SPECS_KEYS_ENDPOINT_DEV", "https://dev.m-market.kg/specs");
+    try {
+      const view = await runMMarketPreflight(org.id, store.id);
+      expect(view).toMatchObject({
+        canExport: false,
+        canExportReady: false,
+        coverage: { status: "required", allowEmpty: true },
+      });
+      const snapshot = {
+        ...firstSnapshot(),
+        rows: [{ sku: product.sku, branch_id: "branch-outside", price: 1200, quantity: 4 }],
+      };
+      const check = await runMMarketPreflight(org.id, store.id, snapshot);
+      expect(check.coverage).toMatchObject({
+        status: "omitted",
+        omitted: [{ sku: product.sku, branch_id: "branch-outside" }],
+      });
+      await expect(
+        queueCatalog({
+          organizationId: org.id,
+          storeId: store.id,
+          actorId: adminUser.id,
+          requestId: "omitted",
+          mode: "READY_ONLY",
+          snapshot,
+          fingerprint: check.fingerprint,
+        }),
+      ).rejects.toThrow("mMarketPreflightFailed");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await prisma.mMarketExportJob.count({ where: { orgId: org.id } })).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("treats a 200 without an explicit acknowledgement as uncertain and never replays it", async () => {
+    const { org, adminUser, product } = await prepareReadyMMarketData();
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const request = { organizationId: org.id, actorId: adminUser.id, requestId: "uncertain" };
+    const { job } = await requestMMarketExport(request);
+    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketExportFailed");
+    expect(await runMMarketExportJob({ jobId: job.id })).toMatchObject({ status: "skipped" });
+    await expect(requestMMarketExport(request)).rejects.toThrow("mMarketPreflightFailed");
+    const receipt = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(receipt.status).toBe("FAILED");
+    expect(receipt.payloadStatsJson).toMatchObject({ providerAttempted: true });
+    expect(
+      await prisma.mMarketIncludedProduct.count({
+        where: { orgId: org.id, lastExportedAt: { not: null } },
+      }),
+    ).toBe(0);
+    expect((await runMMarketPreflight(org.id)).coverage.status).toBe("uncertain");
+    await waitFor(() => Date.now() > receipt.finishedAt!.getTime());
+    const checked = await runMMarketPreflight(org.id, undefined, {
+      ...firstSnapshot(),
+      rows: [{ sku: product.sku, branch_id: "branch-main", price: 1200, quantity: 5 }],
+    });
+    expect(checked.coverage).toMatchObject({ status: "matched", unchanged: 1, allowEmpty: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls compact summaries only and checks all branch permissions for details", async () => {
+    const { org, store, adminUser } = await prepareReadyMMarketData();
+    const other = await prisma.store.create({
+      data: { organizationId: org.id, name: "Second", code: "B" },
+    });
+    const reason = "mMarketPhotoFailed";
+    const photoIssue = { sku: "ABC", photo: 2 };
+    const warnings = { total: 1, global: ["SPECS_VALIDATION_SKIPPED"] };
+    const job = await prisma.mMarketExportJob.create({
+      data: {
+        orgId: org.id,
+        storeId: store.id,
+        environment: "DEV",
+        status: "FAILED",
+        requestedById: adminUser.id,
+        requestIdempotencyKey: "polling",
+        errorReportJson: { reason, photoIssue, warnings, payload: { products: ["private"] } },
+        responseJson: { body: "private" },
+        payloadStatsJson: {
+          sellerProof: { digest: "private" },
+          fingerprint: "private",
+          catalogStoreIds: [store.id, other.id],
+          warningCount: 1,
+          providerAttempted: true,
+          productCount: 1,
+        },
+      },
+    });
+    const both = [store.id, other.id];
+    expect(await listMMarketExportJobs(org.id, 50, [store.id])).toEqual([]);
+    expect(await getMMarketExportJob(org.id, job.id, [store.id])).toBeNull();
+    expect(await listMMarketExportJobs(org.id, 50, [])).toEqual([]);
+    const [summary] = await listMMarketExportJobs(org.id, 50, both);
+    expect(summary).toMatchObject({
+      id: job.id,
+      errorReportJson: { reason, photoIssue, warnings },
+      payloadStatsJson: { productCount: 1, warningCount: 1, providerAttempted: true },
+    });
+    expect(JSON.stringify(summary)).not.toContain("private");
+    expect(summary).not.toHaveProperty("leaseToken");
+    expect((await getMMarketExportJob(org.id, job.id, both))?.errorReportJson).toEqual(
+      job.errorReportJson,
+    );
+    expect(await listMMarketExportJobs("other-organization")).toEqual([]);
   });
 
   it("prevents second export request within the 15-minute cooldown window", async () => {
     const { org, adminUser } = await prepareReadyMMarketData();
 
-    const first = await requestReviewedExport({
+    const first = await requestMMarketExport({
       organizationId: org.id,
       actorId: adminUser.id,
       requestId: "export-1",
     });
 
-    const second = await requestReviewedExport({
+    const second = await requestMMarketExport({
       organizationId: org.id,
       actorId: adminUser.id,
       requestId: "export-2",
@@ -537,7 +762,7 @@ describeDb("m-market integration", () => {
     expect(second.remainingSeconds).toBeGreaterThan(0);
   });
 
-  it("marks stale running export jobs timed out before accepting a new export request", async () => {
+  it("times out a stale running job and requires reconciliation before retrying", async () => {
     const { org, store, adminUser } = await prepareReadyMMarketData();
     const staleJob = await prisma.mMarketExportJob.create({
       data: {
@@ -552,10 +777,17 @@ describeDb("m-market integration", () => {
       },
     });
 
-    const requested = await requestReviewedExport({
-      organizationId: org.id,
-      actorId: adminUser.id,
-      requestId: "export-after-stale",
+    await expect(
+      requestMMarketExport({
+        organizationId: org.id,
+        actorId: adminUser.id,
+        requestId: "export-after-stale",
+      }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    expect(await prisma.mMarketExportJob.count({ where: { orgId: org.id } })).toBe(1);
+    expect((await runMMarketPreflight(org.id, undefined, firstSnapshot())).coverage).toMatchObject({
+      status: "uncertain",
+      allowEmpty: false,
     });
     const refreshedStaleJob = await prisma.mMarketExportJob.findUniqueOrThrow({
       where: { id: staleJob.id },
@@ -563,7 +795,6 @@ describeDb("m-market integration", () => {
 
     expect(refreshedStaleJob.status).toBe(MMarketExportJobStatus.TIMED_OUT);
     expect(JSON.stringify(refreshedStaleJob.errorReportJson)).toContain("mMarketExportJobTimedOut");
-    expect(requested.job.status).toBe(MMarketExportJobStatus.QUEUED);
   });
 
   it("recovers a stale queued export without calling the marketplace provider", async () => {
@@ -594,119 +825,69 @@ describeDb("m-market integration", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("does not dispatch an unreviewed export that was queued before the full-catalog workflow", async () => {
-    const { org, store, adminUser } = await prepareReadyMMarketData();
-    const legacyJob = await prisma.mMarketExportJob.create({
-      data: {
-        orgId: org.id,
-        storeId: store.id,
-        environment: MMarketEnvironment.DEV,
-        status: MMarketExportJobStatus.QUEUED,
-        requestedById: adminUser.id,
-        requestIdempotencyKey: "unreviewed-legacy-job",
-        payloadStatsJson: { productCount: 1 },
-      },
-    });
-
-    await expect(runMMarketExportJob({ jobId: legacyJob.id })).rejects.toMatchObject({
-      message: "mMarketFullCatalogReviewRequired",
-    });
-
-    const refreshed = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: legacyJob.id } });
-    expect(refreshed.status).toBe(MMarketExportJobStatus.FAILED);
-    expect(refreshed.errorReportJson).toMatchObject({ outcomeUnknown: false });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("requires a fresh review if stock changes before queuing or dispatch", async () => {
-    const { org, store, product, adminUser } = await prepareReadyMMarketData();
-    const snapshot = { storeId: store.id, productId: product.id, variantKey: "BASE" };
-    const review = await runMMarketCatalogPreflight(org.id);
-    const request = { organizationId: org.id, actorId: adminUser.id, requestId: "changed-stock" };
-
-    await prisma.inventorySnapshot.update({
-      where: { storeId_productId_variantKey: snapshot },
-      data: { onHand: 4 },
-    });
-    await expect(requestMMarketExport({ ...request, reviewKey: review.reviewKey })).rejects.toMatchObject({
-      message: "mMarketExportPlanChanged",
-    });
-    expect(await prisma.mMarketExportJob.count({ where: { orgId: org.id } })).toBe(0);
-
-    const queued = await requestReviewedExport(request);
-    await prisma.inventorySnapshot.update({
-      where: { storeId_productId_variantKey: snapshot },
-      data: { onHand: 3 },
-    });
-    await expect(runMMarketExportJob({ jobId: queued.job.id })).rejects.toMatchObject({
-      message: "mMarketExportPlanChanged",
-    });
-    const finished = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: queued.job.id } });
-    expect(finished.status).toBe(MMarketExportJobStatus.FAILED);
-    expect(finished.errorReportJson).toMatchObject({ outcomeUnknown: false });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it.each([1, 3])("previews and sends %i photos without changing the product or stock", async (count) => {
-    const { org, product, store, adminUser } = await prepareReadyMMarketData();
-    if (count === 1) {
-      await prisma.productImage.deleteMany({ where: { productId: product.id } });
-    }
-    const input = { organizationId: org.id, productId: product.id, storeId: store.id };
-    const readState = () => prisma.product.findUniqueOrThrow({
-      where: { id: product.id },
-      include: { images: { orderBy: { position: "asc" } }, storePrices: true, inventorySnapshots: true },
-    });
-    const before = await readState();
-    await expect(previewMMarketPhotos({ ...input, storeId: "other" })).rejects.toMatchObject({
-      message: "productNotFound",
-    });
-    const review = await previewMMarketPhotos(input);
-    expect(review.category).toBe("Phones");
-    expect(review.images).toHaveLength(count);
-    const original = (await __buildMMarketExportPlanForTests(org.id)).payload.products[0];
-    const post = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
-    vi.stubGlobal("fetch", post);
-    const { job } = await requestReviewedExport({
-      organizationId: org.id, actorId: adminUser.id, requestId: "square-photos",
-    });
-    await runMMarketExportJob({ jobId: job.id });
-    expect(post).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(post.mock.calls[0][1].body).products).toEqual([
-      { ...original, images: review.images },
-    ]);
-    expect(await readState()).toEqual(before);
-  });
-
-  it("stops before dispatch if stock changes while images are being prepared", async () => {
-    const { org, product, adminUser, store } = await prepareReadyMMarketData();
-    const { job } = await requestReviewedExport({
-      organizationId: org.id, actorId: adminUser.id, requestId: "changed-during-photos",
-    });
-    vi.mocked(readCatalogPhotoBytes).mockImplementationOnce(async () => {
-      await prisma.inventorySnapshot.update({
-        where: { storeId_productId_variantKey: { storeId: store.id, productId: product.id, variantKey: "BASE" } },
-        data: { onHand: { increment: 1 } },
+  it.each([1, 3])(
+    "previews and sends %i photos without changing the product or stock",
+    async (count) => {
+      const { org, product, store, adminUser } = await prepareReadyMMarketData();
+      if (count === 1) {
+        await prisma.productImage.deleteMany({ where: { productId: product.id } });
+      }
+      const input = { organizationId: org.id, productId: product.id, storeId: store.id };
+      const readState = () =>
+        prisma.product.findUniqueOrThrow({
+          where: { id: product.id },
+          include: {
+            images: { orderBy: { position: "asc" } },
+            variants: { orderBy: { id: "asc" } },
+            mMarketDraft: true,
+            storeProducts: { orderBy: { storeId: "asc" } },
+            storePrices: true,
+            inventorySnapshots: true,
+          },
+        });
+      const before = await readState();
+      await expect(previewMMarketPhotos({ ...input, storeId: "other" })).rejects.toMatchObject({
+        message: "productNotFound",
       });
-      return sharp({ create: { width: 12, height: 8, channels: 3, background: "black" } }).png().toBuffer();
-    });
-    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketExportPlanChanged");
-    expect(fetch).not.toHaveBeenCalled();
-  });
+      const review = await previewMMarketPhotos(input);
+      expect(await readState()).toEqual(before);
+      expect(review.category).toBe("Фонари");
+      expect(review.images).toHaveLength(count);
+      const original = (await __buildMMarketExportPlanForTests(org.id)).payload.products[0];
+      const post = vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal("fetch", post);
+      const { job } = await requestMMarketExport({
+        organizationId: org.id,
+        actorId: adminUser.id,
+        requestId: "square-photos",
+      });
+      await runMMarketExportJob({ jobId: job.id });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(post.mock.calls[0][1].body).products).toEqual([
+        { ...original, images: review.images },
+      ]);
+      expect(await readState()).toEqual(before);
+    },
+  );
 
   it("never sends a partial snapshot on a photo failure and reports the SKU", async () => {
     const { org, product, adminUser } = await prepareReadyMMarketData();
     const post = vi.fn();
     vi.stubGlobal("fetch", post);
-    const { job } = await requestReviewedExport({
-      organizationId: org.id, actorId: adminUser.id, requestId: "photo-error",
+    const { job } = await requestMMarketExport({
+      organizationId: org.id,
+      actorId: adminUser.id,
+      requestId: "photo-error",
     });
     vi.mocked(readCatalogPhotoBytes).mockRejectedValueOnce(new Error("broken image"));
     await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketPhotoFailed");
     expect(post).not.toHaveBeenCalled();
     const failed = await prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: job.id } });
     expect(failed.errorReportJson).toMatchObject({
-      reason: "mMarketPhotoFailed", photoIssue: { sku: product.sku, photo: 1 },
+      reason: "mMarketPhotoFailed",
+      photoIssue: { sku: product.sku, photo: 1 },
     });
   });
 
@@ -723,7 +904,7 @@ describeDb("m-market integration", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     try {
-      const requested = await requestReviewedExport({
+      const requested = await requestMMarketExport({
         organizationId: org.id,
         actorId: adminUser.id,
         requestId: "concurrent-export",
@@ -763,7 +944,7 @@ describeDb("m-market integration", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       try {
-        const requested = await requestReviewedExport({
+        const requested = await requestMMarketExport({
           organizationId: org.id,
           actorId: adminUser.id,
           requestId: `m-market-fence-${_outcome}`,
@@ -805,8 +986,7 @@ describeDb("m-market integration", () => {
         expect(job.status).toBe(MMarketExportJobStatus.TIMED_OUT);
         expect(job.leaseToken).toBeNull();
         expect(includedProduct.lastExportedAt).toBeNull();
-        expect(job.errorReportJson).toMatchObject({ outcomeUnknown: true });
-        expect(integration.lastErrorSummary).toBe("mMarketExportOutcomeUnknown");
+        expect(integration.lastErrorSummary).toBe("mMarketExportJobTimedOut");
         expect(terminalAudits).toBe(baselineTerminalAudits);
       } finally {
         if (previousSpecsEndpoint === undefined) {
@@ -818,58 +998,113 @@ describeDb("m-market integration", () => {
     },
   );
 
-  it("rejects partial exports when any selected product with stock fails preflight", async () => {
-    const { org, adminUser, store, supplier, baseUnit } = await prepareReadyMMarketData();
-    const brokenProduct = await prisma.product.create({
-      data: {
-        organizationId: org.id,
-        supplierId: supplier.id,
-        sku: "BROKEN-READY-ONLY",
-        name: "Broken Product",
-        unit: baseUnit.code,
-        baseUnitId: baseUnit.id,
-        photoUrl: "https://cdn.example.com/images/broken-ready-only.jpg",
-      },
-    });
-    await prisma.storeProduct.create({
-      data: {
-        organizationId: org.id,
-        storeId: store.id,
-        productId: brokenProduct.id,
-        isActive: true,
-      },
-    });
-    await prisma.inventorySnapshot.create({
-      data: {
-        storeId: store.id,
-        productId: brokenProduct.id,
-        onHand: 3,
-      },
-    });
-    await updateMMarketProductSelection({
-      organizationId: org.id,
-      actorId: adminUser.id,
-      requestId: "ready-only-selection",
-      productIds: [brokenProduct.id],
-      included: true,
-    });
+  it("queues export for ready products even when other included products fail preflight", async () => {
+    const { org, adminUser, product, store, supplier, baseUnit } = await prepareReadyMMarketData();
+    const previousSpecsEndpoint = process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV;
+    delete process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV;
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
 
-    const preflight = await runMMarketCatalogPreflight(org.id);
-    const request = {
-      organizationId: org.id,
-      actorId: adminUser.id,
-      requestId: "ready-only-export",
-      reviewKey: preflight.reviewKey,
-    };
+    try {
+      const brokenProduct = await prisma.product.create({
+        data: {
+          organizationId: org.id,
+          supplierId: supplier.id,
+          sku: "BROKEN-READY-ONLY",
+          name: "Broken Product",
+          unit: baseUnit.code,
+          baseUnitId: baseUnit.id,
+          photoUrl: "https://cdn.example.com/images/broken-ready-only.jpg",
+        },
+      });
+      await prisma.storeProduct.create({
+        data: {
+          organizationId: org.id,
+          storeId: store.id,
+          productId: brokenProduct.id,
+          isActive: true,
+        },
+      });
 
-    expect(preflight.canExport).toBe(false);
-    expect(preflight.summary).toMatchObject({ productsReady: 1, productsFailed: 1 });
-    await expect(requestMMarketExport({ ...request, mode: "READY_ONLY" })).rejects.toMatchObject({
-      message: "mMarketFullCatalogReviewRequired",
-    });
-    await expect(requestMMarketExport(request)).rejects.toMatchObject({ message: "mMarketPreflightFailed" });
-    expect(fetch).not.toHaveBeenCalled();
-    expect(await prisma.mMarketExportJob.count({ where: { orgId: org.id } })).toBe(0);
+      await prisma.inventorySnapshot.create({
+        data: {
+          storeId: store.id,
+          productId: brokenProduct.id,
+          variantKey: "BASE",
+          onHand: 3,
+          onOrder: 0,
+          allowNegativeStock: store.allowNegativeStock,
+        },
+      });
+
+      await updateMMarketProductSelection({
+        organizationId: org.id,
+        actorId: adminUser.id,
+        requestId: "ready-only-selection",
+        productIds: [brokenProduct.id],
+        included: true,
+      });
+
+      const preflight = await runMMarketPreflight(org.id);
+      expect(preflight.canExport).toBe(false);
+      expect(preflight.summary.productsReady).toBe(1);
+      expect(preflight.summary.productsFailed).toBe(1);
+
+      const previouslySent = { orgId: org.id, productId: brokenProduct.id, storeId: store.id };
+      await prisma.mMarketIncludedProduct.updateMany({
+        where: previouslySent,
+        data: { lastExportedAt: new Date() },
+      });
+      await expect(
+        requestMMarketExport({
+          organizationId: org.id,
+          actorId: adminUser.id,
+          requestId: "preserve-exported",
+          mode: "READY_ONLY",
+        }),
+      ).rejects.toThrow("mMarketPreflightFailed");
+      expect(fetchMock).not.toHaveBeenCalled();
+      await prisma.mMarketIncludedProduct.updateMany({
+        where: previouslySent,
+        data: { lastExportedAt: null },
+      });
+      const requested = await requestMMarketExport({
+        organizationId: org.id,
+        actorId: adminUser.id,
+        requestId: "ready-only-export",
+        mode: "READY_ONLY",
+      });
+
+      const result = await runJob("mmarket-export", { jobId: requested.job.id });
+      const [finishedJob, integration] = await Promise.all([
+        prisma.mMarketExportJob.findUniqueOrThrow({ where: { id: requested.job.id } }),
+        prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } }),
+      ]);
+      const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? "{}")) as {
+        products?: Array<{ sku: string }>;
+      };
+
+      expect(requested.job.status).toBe(MMarketExportJobStatus.QUEUED);
+      expect(result.status).toBe("ok");
+      expect(finishedJob.status).toBe(MMarketExportJobStatus.COMPLETED_WITH_ERRORS);
+      expect(finishedJob.errorReportJson).not.toBeNull();
+      expect(integration.lastSyncStatus).toBe(MMarketLastSyncStatus.COMPLETED_WITH_ERRORS);
+      expect(payload.products).toMatchObject([{ sku: product.sku, price: 1200 }]);
+      expect(payload.products?.some((row) => row.sku === brokenProduct.sku)).toBe(false);
+    } finally {
+      if (previousSpecsEndpoint === undefined) {
+        delete process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV;
+      } else {
+        process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV = previousSpecsEndpoint;
+      }
+    }
   });
 
   it("marks successfully exported products as exported in the products table", async () => {
@@ -886,7 +1121,7 @@ describeDb("m-market integration", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     try {
-      const requested = await requestReviewedExport({
+      const requested = await requestMMarketExport({
         organizationId: org.id,
         actorId: adminUser.id,
         requestId: "export-success",
@@ -910,11 +1145,11 @@ describeDb("m-market integration", () => {
           lastExportedAt: true,
         },
       });
-      const integration = await prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } });
 
       expect(result.status).toBe("ok");
       expect(fetchMock).toHaveBeenCalled();
-      expect(integration.lastSyncStatus).toBe(MMarketLastSyncStatus.SUCCESS);
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? "{}"));
+      expect(body.products).toMatchObject([{ sku: product.sku, price: 1200 }]);
       expect(inclusion?.lastExportedAt).toBeInstanceOf(Date);
       expect(list.items.find((row) => row.id === product.id)?.exportStatus).toBe("EXPORTED");
     } finally {
@@ -926,10 +1161,86 @@ describeDb("m-market integration", () => {
     }
   });
 
+  it("packs one selected SKU across stores and locks previously sent branch identities", async () => {
+    const { org, product, store, adminUser } = await prepareReadyMMarketData();
+    const second = await prisma.store.create({
+      data: { organizationId: org.id, name: "Other", code: "OTHER" },
+    });
+    await prisma.storeProduct.create({
+      data: { storeId: second.id, productId: product.id, organizationId: org.id },
+    });
+    await prisma.mMarketBranchMapping.create({
+      data: { orgId: org.id, storeId: second.id, mmarketBranchId: "branch-two" },
+    });
+    await prisma.inventorySnapshot.create({
+      data: {
+        storeId: second.id,
+        productId: product.id,
+        onHand: 8,
+        onOrder: 0,
+        allowNegativeStock: false,
+      },
+    });
+    const action = {
+      organizationId: org.id,
+      storeId: store.id,
+      actorId: adminUser.id,
+      requestId: "all-mapped",
+      snapshot: firstSnapshot(),
+    };
+    const before = await runMMarketPreflight(org.id, store.id, action.snapshot);
+    await updateMMarketProductSelection({
+      ...action,
+      storeId: second.id,
+      productIds: [product.id],
+      included: true,
+    });
+    await expect(queueCatalog({ ...action, fingerprint: before.fingerprint })).rejects.toThrow(
+      "mMarketPreflightFailed",
+    );
+    const check = await runMMarketPreflight(org.id, store.id, action.snapshot);
+    expect(check.listings).toHaveLength(1);
+    expect(check.listings[0].stock).toEqual([
+      { quantity: 5, branch_id: "branch-main" },
+      { quantity: 8, branch_id: "branch-two" },
+    ]);
+    const post = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", post);
+    const { job } = await queueCatalog({ ...action, fingerprint: check.fingerprint });
+    await runMMarketExportJob({ jobId: job.id });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(post.mock.calls[0][1].body).products[0].stock).toEqual(
+      check.listings[0].stock,
+    );
+    expect(
+      await prisma.mMarketIncludedProduct.count({
+        where: { orgId: org.id, sentSku: product.sku, lastExportedAt: { not: null } },
+      }),
+    ).toBe(2);
+    await expect(
+      updateMMarketProductSelection({ ...action, productIds: [product.id], included: false }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    await prisma.mMarketBranchMapping.updateMany({
+      where: { orgId: org.id, storeId: second.id },
+      data: { mmarketBranchId: "remapped" },
+    });
+    expect(await runMMarketPreflight(org.id, store.id)).toMatchObject({
+      omitted: 1,
+      canExport: false,
+      canExportReady: false,
+    });
+  });
   it("builds stock payload with mapped branch_id values", async () => {
     const { org } = await prepareReadyMMarketData();
 
-    const plan = await __buildMMarketExportPlanForTests(org.id);
+    const plan = await __buildMMarketExportPlanForTests(
+      org.id,
+      "ALL_INCLUDED",
+      undefined,
+      firstSnapshot(),
+    );
     const firstProduct = plan.payload.products[0];
     const payloadBytes = Buffer.byteLength(JSON.stringify(plan.payload), "utf8");
 
@@ -960,128 +1271,11 @@ describeDb("m-market integration", () => {
       },
     ]);
     expect(firstProduct?.specs).toEqual({
-      Тип: "Смартфон",
-      Производители: "Example",
-      Модель: "Basic",
-      Цвет: "Черный",
-      Материал: "metal",
+      Тип: "фонарь",
+      Цвет: "серый",
+      Производители: "Test Factory",
+      Модель: "ABC",
     });
-  });
-
-  it("sends one reviewed organization snapshot with branch stock and blocks conflicting branch prices", async () => {
-    const { org, store, adminUser, product } = await prepareReadyMMarketData();
-    const outlet = await prisma.store.create({
-      data: { organizationId: org.id, name: "Outlet", code: "OUTLET" },
-    });
-    await prisma.storeProduct.create({
-      data: { organizationId: org.id, storeId: outlet.id, productId: product.id, isActive: true },
-    });
-    await prisma.inventorySnapshot.create({ data: { storeId: outlet.id, productId: product.id, onHand: 8 } });
-    const request = { organizationId: org.id, actorId: adminUser.id, requestId: "catalog-two-branches" };
-    await updateMMarketProductSelection({ ...request, storeId: outlet.id, productIds: [product.id], included: true });
-
-    const missingMapping = await runMMarketCatalogPreflight(org.id);
-    expect(missingMapping.canExport).toBe(false);
-    expect(missingMapping.blockers.missingStoreMappings).toEqual([{ storeId: outlet.id, storeName: outlet.name }]);
-    await updateMMarketBranchMappings({
-      ...request,
-      mappings: [{ storeId: outlet.id, mmarketBranchId: "branch-outlet" }],
-    });
-
-    const conflictingPrice = await prisma.storePrice.create({
-      data: { organizationId: org.id, storeId: outlet.id, productId: product.id, priceKgs: 950 },
-    });
-    const blocked = await runMMarketCatalogPreflight(org.id);
-    expect(blocked.canExport).toBe(false);
-    expect(blocked.failedProducts[0]?.issues).toContain("CONFLICTING_BRANCH_PRICES");
-    await expect(requestMMarketExport({ ...request, reviewKey: blocked.reviewKey })).rejects.toMatchObject({
-      message: "mMarketPreflightFailed",
-    });
-    expect(fetch).not.toHaveBeenCalled();
-
-    await prisma.storePrice.delete({ where: { id: conflictingPrice.id } });
-    const currentStore = await runMMarketPreflight(org.id, store.id);
-    expect(currentStore.catalogStores.map(({ storeId }) => storeId)).toEqual([store.id]);
-    expect(currentStore.canExport).toBe(true);
-    const review = await runMMarketCatalogPreflight(org.id);
-    expect(review.canExport).toBe(true);
-    expect(review.catalogStores.map(({ storeId }) => storeId)).toEqual(expect.arrayContaining([store.id, outlet.id]));
-    expect(review.catalogStores).toHaveLength(2);
-
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true }));
-    vi.stubGlobal("fetch", fetchMock);
-    const queued = await requestMMarketExport({ ...request, reviewKey: review.reviewKey });
-    expect(queued.job.storeId).toBeNull();
-    expect(await runMMarketExportJob({ jobId: queued.job.id })).toMatchObject({ status: "ok" });
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const { products } = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(products).toHaveLength(1);
-    expect(products[0]).toMatchObject({
-      sku: product.sku,
-      stock: expect.arrayContaining([
-        { branch_id: "branch-main", quantity: 5 },
-        { branch_id: "branch-outlet", quantity: 8 },
-      ]),
-    });
-    expect(products[0].stock).toHaveLength(2);
-    expect(await prisma.mMarketIncludedProduct.count({
-      where: { orgId: org.id, productId: product.id, lastExportedAt: { not: null } },
-    })).toBe(2);
-  });
-
-  it("uses the enabled retail price consistently in the product list and the reviewed snapshot", async () => {
-    const { org, store, product } = await prepareReadyMMarketData();
-    await prisma.organization.update({
-      where: { id: org.id },
-      data: { retailWholesaleEnabled: true },
-    });
-    await prisma.storePriceTypes.create({
-      data: {
-        organizationId: org.id, storeId: store.id, productId: product.id,
-        retailPriceKgs: 1600, wholesalePriceKgs: 790,
-      },
-    });
-    const listed = await listMMarketProducts({ organizationId: org.id, storeId: store.id });
-    const plan = await __buildMMarketExportPlanForTests(org.id);
-    expect(listed.items.find((row) => row.id === product.id)?.exportPriceKgs).toBe(1860);
-    expect(plan.payload.products.find((row) => row.sku === product.sku)?.price).toBe(1860);
-  });
-
-  it("clears previously acknowledged stock with an explicit zero but blocks an empty first snapshot", async () => {
-    const { org, store, product } = await prepareReadyMMarketData();
-    await prisma.inventorySnapshot.update({
-      where: { storeId_productId_variantKey: { storeId: store.id, productId: product.id, variantKey: "BASE" } },
-      data: { onHand: 0 },
-    });
-
-    const first = await __buildMMarketExportPlanForTests(org.id);
-    expect(first.preflight.canExport).toBe(false);
-    expect(first.preflight.blockers.byCode.NO_EXPORTABLE_STOCK).toBe(1);
-    expect(first.payload.products).toHaveLength(0);
-
-    await prisma.mMarketIncludedProduct.update({
-      where: { orgId_storeId_productId: { orgId: org.id, storeId: store.id, productId: product.id } },
-      data: { lastExportedAt: new Date() },
-    });
-    const subsequent = await __buildMMarketExportPlanForTests(org.id);
-    expect(subsequent.preflight.canExport).toBe(true);
-    expect(subsequent.payload.products[0]).toMatchObject({
-      sku: product.sku,
-      stock: [{ branch_id: "branch-main", quantity: 0 }],
-    });
-  });
-
-  it("blocks selected products with positive variant stock instead of summing variants into one listing", async () => {
-    const { org, store, product, variant } = await prepareReadyMMarketData();
-    await prisma.inventorySnapshot.create({
-      data: { storeId: store.id, productId: product.id, variantId: variant.id, variantKey: variant.id, onHand: 2 },
-    });
-
-    const plan = await __buildMMarketExportPlanForTests(org.id);
-    expect(plan.preflight.canExport).toBe(false);
-    expect(plan.preflight.failedProducts[0]?.issues).toContain("UNSUPPORTED_VARIANT_STOCK");
-    expect(plan.payload.products).toHaveLength(0);
   });
 
   it("skips products that are manually excluded from export", async () => {

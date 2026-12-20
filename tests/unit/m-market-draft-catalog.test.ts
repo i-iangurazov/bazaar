@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import {
+  catalogCategory,
+  draftCategories,
+  proposeCatalogCategory,
+} from "@/server/services/mMarketDraftCatalog";
+import { draftBrandKey, manufacturerInput } from "@/lib/mMarketDraft";
+import tree from "@/server/data/mMarketCategories.json";
+
+describe("public MMarket tree", () => {
+  it("retains the hierarchy, unique ids and selectable leaves only", () => {
+    expect(tree.rows.length).toBeGreaterThan(1500);
+    const parents = new Set(tree.rows.map((r) => r[1]));
+    expect(new Set(tree.rows.map((r) => r[0])).size).toBe(tree.rows.length);
+    expect(draftCategories.length).toEqual(tree.rows.filter((r) => !parents.has(r[0])).length);
+    for (const entry of draftCategories) {
+      expect(entry.path.endsWith(entry.name)).toBe(true);
+      expect(catalogCategory(entry.name, entry.id)).toEqual(entry);
+      expect(catalogCategory("Wrong", entry.id)).toBeNull();
+    }
+    const dup = draftCategories.find((c) => !catalogCategory(c.name));
+    expect(dup).toBeDefined();
+    expect(catalogCategory("Строительство и ремонт")).toBeNull();
+  });
+  it.each([
+    ["Сифон для раковины A123","Сифон","","Сифоны, трапы, донные клапаны"],
+    ["Бита бейсбольная","Бита","",undefined],
+    ["Бита 8х42мм","Бита","","Биты"],
+    ["Комбинированный рожковый ключ 12х12 мм","Комбинированный ключ","","Рожковые и накидные ключи"],
+    ["Сверло по бетону","Сверло","","Сверла"],
+    ["Патрон для сверла","Сверло","",undefined],
+    ["Электрика","Электрика","",undefined],
+    ["Освещение","Освещение","",undefined],
+    ["Прожектор 30Вт", "прожектор", "Светодиодный прожектор", "Прожекторы"],
+    ["Уровень 700мм", "строительный уровень", "уровень", "Строительные уровни"],
+    ["Розетка белая", "розетка", "розетка", "Розетки"],
+    ["Фонарь налобный", "", "фонарь", "Фонари"],
+    ["ТЭН для водонагревателя", "", "ТЭН", "Аксессуары и расходники для водонагревателей"],
+    ["Счётчик воды", "Счётчик воды", "Счётчик воды", undefined],
+    ["Маска для сварки", "маска", "сварочная маска", undefined],
+    ["УЗО двухполюсное", "", "автоматический выключатель", undefined],
+    ["Крепление для фонаря", "крепление для фонаря", "крепление", undefined],
+  ])("only matches supported families: %s", (name, type, hint, target) => {
+    expect(proposeCatalogCategory(name, type, hint)?.name).toBe(target);
+  });
+  it("keeps distinct brands separate, rejects placeholders", () => {
+    expect(draftBrandKey("  Example  Ltd ")).toBe("EXAMPLE LTD");
+    expect(draftBrandKey("A-C")).not.toBe(draftBrandKey("AC"));
+    for (const x of ["-", "unknown", "China", "https://example.invalid", "12", " "])
+      expect(manufacturerInput.safeParse(x).success).toBe(false);
+  });
+});

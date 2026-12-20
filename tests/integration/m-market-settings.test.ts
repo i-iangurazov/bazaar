@@ -1,6 +1,7 @@
 import { MMarketEnvironment, MMarketExportJobStatus, MMarketLastSyncStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { mMarketRouter } from "@/server/trpc/routers/mMarket";
 import { prisma } from "@/server/db/prisma";
 import { createTestCaller } from "../helpers/context";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
@@ -23,20 +24,25 @@ describeDb("MMarket connection settings", () => {
   it("returns only connection metadata and keeps an organization credential with its environment", async () => {
     const { org, admin } = await prepareSettings();
     const token = "fixture-dev-token";
-    const saved = await admin.saveConnection({ environment: MMarketEnvironment.DEV, apiToken: token });
+    const saved = await admin.saveConnection({
+      environment: MMarketEnvironment.DEV,
+      apiToken: token,
+    });
     expect(saved).toMatchObject({ environment: MMarketEnvironment.DEV, hasToken: true });
     expect(saved).not.toHaveProperty("apiTokenEncrypted");
     expect(saved).not.toHaveProperty("apiToken");
     const stored = await prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } });
     expect(stored.apiTokenEncrypted).not.toBe(token);
-    expect(await admin.revealToken()).toEqual({ apiToken: token });
+    expect(mMarketRouter._def.procedures).not.toHaveProperty("revealToken");
 
     const lastSyncAt = new Date("2026-10-14T04:00:00Z");
     await prisma.mMarketIntegration.update({
       where: { orgId: org.id },
       data: { lastSyncAt, lastSyncStatus: MMarketLastSyncStatus.SUCCESS },
     });
-    await expect(admin.saveConnection({ environment: MMarketEnvironment.PROD })).rejects.toMatchObject({
+    await expect(
+      admin.saveConnection({ environment: MMarketEnvironment.PROD }),
+    ).rejects.toMatchObject({
       code: "BAD_REQUEST",
       message: "mMarketEnvironmentTokenRequired",
     });
@@ -57,9 +63,12 @@ describeDb("MMarket connection settings", () => {
     });
   });
 
-  it("allows a scoped manager to patch and check their store mapping without exposing other stores or the credential", async () => {
+  it("lets a scoped manager validate their store without disclosing credentials or authorizing a remap", async () => {
     const { org, store, otherStore, admin, manager } = await prepareSettings();
-    await admin.saveConnection({ environment: MMarketEnvironment.DEV, apiToken: "fixture-shop-token" });
+    await admin.saveConnection({
+      environment: MMarketEnvironment.DEV,
+      apiToken: "fixture-shop-token",
+    });
     await admin.saveBranchMappings({
       mappings: [
         { storeId: store.id, mmarketBranchId: "branch-first" },
@@ -68,38 +77,86 @@ describeDb("MMarket connection settings", () => {
     });
 
     const scoped = await manager.settings();
-    expect(scoped.canManageConnection).toBe(false);
+    expect(scoped.canConfigure).toBe(false);
     expect(scoped.integration).toMatchObject({ hasToken: true });
     expect(scoped.stores.map(({ storeId }) => storeId)).toEqual([store.id]);
-    await expect(manager.revealToken()).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await expect(manager.saveConnection({
-      environment: MMarketEnvironment.DEV,
-      clearToken: true,
-    })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await expect(manager.saveBranchMappings({
-      mappings: [{ storeId: otherStore.id, mmarketBranchId: "branch-forbidden" }],
-    })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(manager.preflight({ storeId: store.id })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(
+      manager.saveConnection({
+        environment: MMarketEnvironment.DEV,
+        clearToken: true,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      manager.saveBranchMappings({
+        mappings: [{ storeId: otherStore.id, mmarketBranchId: "branch-forbidden" }],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
-    const patched = await manager.saveBranchMappings({
+    for (const mmarketBranchId of ["branch-updated", ""]) {
+      await expect(
+        manager.saveBranchMappings({
+          mappings: [{ storeId: store.id, mmarketBranchId }],
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    await expect(manager.validateLocal()).resolves.toMatchObject({
+      mappedStores: 1,
+      totalStores: 1,
+    });
+    expect((await admin.settings()).stores).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ storeId: store.id, mmarketBranchId: "branch-first" }),
+        expect.objectContaining({ storeId: otherStore.id, mmarketBranchId: "branch-second" }),
+      ]),
+    );
+    const patched = await admin.saveBranchMappings({
       mappings: [{ storeId: store.id, mmarketBranchId: "  branch-updated  " }],
     });
-    expect(patched).toMatchObject({ mappedStores: 1, totalStores: 1 });
-    expect(await manager.validateLocal()).toMatchObject({ mappedStores: 1, totalStores: 1 });
-    const allMappings = await prisma.mMarketBranchMapping.findMany({
-      where: { orgId: org.id },
-      select: { storeId: true, mmarketBranchId: true },
-    });
-    expect(allMappings).toHaveLength(2);
-    expect(allMappings).toEqual(expect.arrayContaining([
-      { storeId: store.id, mmarketBranchId: "branch-updated" },
-      { storeId: otherStore.id, mmarketBranchId: "branch-second" },
-    ]));
+    expect(patched).toMatchObject({ mappedStores: 2, totalStores: 2 });
+    expect((await admin.settings()).stores).toContainEqual(
+      expect.objectContaining({ storeId: store.id, mmarketBranchId: "branch-updated" }),
+    );
+    await admin.saveBranchMappings({ mappings: [{ storeId: store.id, mmarketBranchId: "" }] });
+    expect(
+      await prisma.mMarketBranchMapping.findMany({
+        where: { orgId: org.id },
+        select: { storeId: true, mmarketBranchId: true },
+      }),
+    ).toEqual([{ storeId: otherStore.id, mmarketBranchId: "branch-second" }]);
+  });
 
-    await manager.saveBranchMappings({ mappings: [{ storeId: store.id, mmarketBranchId: "" }] });
-    expect(await prisma.mMarketBranchMapping.findMany({
-      where: { orgId: org.id },
-      select: { storeId: true, mmarketBranchId: true },
-    })).toEqual([{ storeId: otherStore.id, mmarketBranchId: "branch-second" }]);
+  it("rejects a remap or detachment of a previously sent identity, including legacy history", async () => {
+    const { org, store, otherStore, admin, product } = await prepareSettings();
+    const mappings = [{ storeId: store.id, mmarketBranchId: "before" }];
+    await admin.saveBranchMappings({ mappings });
+    await prisma.mMarketIncludedProduct.create({
+      data: { orgId: org.id, storeId: store.id, productId: product.id, lastExportedAt: new Date() },
+    });
+    for (const mmarketBranchId of ["after", ""]) {
+      await expect(
+        admin.saveBranchMappings({
+          mappings: [{ storeId: store.id, mmarketBranchId }],
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT", message: "mMarketPreflightFailed" });
+    }
+    await prisma.mMarketIncludedProduct.updateMany({
+      where: { orgId: org.id, storeId: store.id, productId: product.id },
+      data: { sentBranchId: "historical-branch", sentSku: "TEST-SKU" },
+    });
+    await expect(
+      admin.saveBranchMappings({
+        mappings: [{ storeId: otherStore.id, mmarketBranchId: "historical-branch" }],
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: "mMarketPreflightFailed" });
+    expect(
+      await prisma.mMarketBranchMapping.findMany({
+        where: { orgId: org.id },
+        select: { storeId: true, mmarketBranchId: true },
+      }),
+    ).toEqual(mappings);
   });
 
   it("serializes conflicting concurrent branch assignments for the same organization", async () => {
@@ -126,7 +183,11 @@ describeDb("MMarket connection settings", () => {
     await admin.saveConnection(connection);
     await admin.saveBranchMappings(initialMapping);
     expect(await admin.overview()).toMatchObject({ configured: true });
-    expect(await admin.validateLocal()).toMatchObject({ ready: true, mappedStores: 1, totalStores: 2 });
+    expect(await admin.validateLocal()).toMatchObject({
+      ready: true,
+      mappedStores: 1,
+      totalStores: 2,
+    });
 
     const job = await prisma.mMarketExportJob.create({
       data: {
@@ -139,7 +200,9 @@ describeDb("MMarket connection settings", () => {
     });
     expect(await admin.saveConnection(connection)).toMatchObject({ hasToken: true });
     expect(await admin.saveBranchMappings(initialMapping)).toMatchObject({ mappedStores: 1 });
-    await expect(admin.saveConnection({ ...connection, apiToken: "replacement-token" })).rejects.toMatchObject({
+    await expect(
+      admin.saveConnection({ ...connection, apiToken: "replacement-token" }),
+    ).rejects.toMatchObject({
       code: "CONFLICT",
       message: "mMarketExportInProgress",
     });
@@ -156,20 +219,24 @@ describeDb("MMarket connection settings", () => {
         leaseExpiresAt: new Date(Date.now() + 60_000),
       },
     });
-    await expect(admin.saveConnection({ ...connection, apiToken: "replacement-token" }))
-      .rejects.toMatchObject({ code: "CONFLICT", message: "mMarketExportInProgress" });
-    expect(await admin.saveConnection({ environment: MMarketEnvironment.DEV, clearToken: true }))
-      .toMatchObject({ hasToken: false });
-    expect((await admin.settings()).stores.find(({ storeId }) => storeId === store.id))
-      .toMatchObject({ mmarketBranchId: "first-branch" });
+    await expect(
+      admin.saveConnection({ ...connection, apiToken: "replacement-token" }),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: "mMarketExportInProgress" });
+    expect(
+      await admin.saveConnection({ environment: MMarketEnvironment.DEV, clearToken: true }),
+    ).toMatchObject({ hasToken: false });
+    expect(
+      (await admin.settings()).stores.find(({ storeId }) => storeId === store.id),
+    ).toMatchObject({ mmarketBranchId: "first-branch" });
 
     await prisma.mMarketExportJob.update({
       where: { id: job.id },
       data: { leaseExpiresAt: new Date(Date.now() - 60_000) },
     });
     expect(await admin.saveBranchMappings(changedMapping)).toMatchObject({ mappedStores: 1 });
-    expect(await admin.saveConnection({ environment: MMarketEnvironment.DEV, clearToken: true }))
-      .toMatchObject({ hasToken: false });
+    expect(
+      await admin.saveConnection({ environment: MMarketEnvironment.DEV, clearToken: true }),
+    ).toMatchObject({ hasToken: false });
   });
 
   it("keeps text search inside the photo-ready catalog scope for visible rows and bulk selection", async () => {
@@ -211,7 +278,12 @@ describeDb("MMarket connection settings", () => {
         environment: MMarketEnvironment.PROD,
         status: MMarketExportJobStatus.FAILED,
         requestIdempotencyKey: "fixture-history",
-        payloadStatsJson: { storeName: store.name, productCount: 1, verboseData: ["fixture"] },
+        payloadStatsJson: {
+          storeName: store.name,
+          productCount: 1,
+          catalogStoreIds: [store.id],
+          verboseData: ["fixture"],
+        },
         errorReportJson: report,
         responseJson: { diagnosticBody: "fixture-provider-response" },
       },
@@ -233,7 +305,11 @@ describeDb("MMarket connection settings", () => {
       environment: MMarketEnvironment.PROD,
       status: MMarketExportJobStatus.FAILED,
     });
-    expect(row.payloadStatsJson).toEqual({ storeName: store.name, productCount: 1 });
+    expect(row.payloadStatsJson).toEqual({
+      storeName: store.name,
+      productCount: 1,
+      catalogStoreIds: [store.id],
+    });
     expect(row.errorReportJson).toEqual({ reason: "billingUsageLimitReached" });
     expect(row).not.toHaveProperty("responseJson");
     expect(await manager.jobs({ limit: 10 })).toHaveLength(1);

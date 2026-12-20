@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   failed: "",
   emptyStores: false,
   existingToken: false,
+  hasBranch:true,
   retries: [] as string[],
   queries: [] as Array<{ path: string; enabled: boolean }>,
   mutate: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock("@/lib/trpc", async () => {
     storeCode: store.code,
     mmarketBranchId: "",
   }));
+  const mappedStores = mMarketStores.map((store)=>({...store,mmarketBranchId:"qa"}));
   const noMMarketStores: typeof mMarketStores = [];
   const paths = [
     "attributes.list",
@@ -111,23 +113,16 @@ vi.mock("@/lib/trpc", async () => {
     "emailMarketing.senders",
     "emailMarketing.testAutomation",
     "emailMarketing.updateAutomation",
-    "mMarket.assignMissingCategory",
-    "mMarket.bulkAutofillSpecs",
-    "mMarket.bulkCreateBaseTemplates",
-    "mMarket.catalogPreflight",
     "mMarket.exportNow",
     "mMarket.exportReadyNow",
     "mMarket.jobs",
     "mMarket.overview",
     "mMarket.preflight",
-    "mMarket.preparation",
     "mMarket.previewPhotos",
-    "mMarket.products",
-    "mMarket.revealToken",
+    "mMarket.drafts.preview",
     "mMarket.saveBranchMappings",
     "mMarket.saveConnection",
     "mMarket.settings",
-    "mMarket.startDescriptionGenerationJob",
     "mMarket.updateProducts",
     "mMarket.validateLocal",
     "oMarket.exportNow",
@@ -163,8 +158,10 @@ vi.mock("@/lib/trpc", async () => {
   ];
   const tree: Record<string, Record<string, unknown>> = {};
   for (const path of paths) {
-    const [router, procedure] = path.split(".") as [string, string];
-    const parent = (tree[router] ??= {});
+    const [router, key, nested] = path.split(".");
+    const procedure = nested ?? key;
+    const root = (tree[router] ??= {});
+    const parent = nested ? ((root[key] ??= {}) as Record<string, unknown>) : root;
     parent[procedure] = {
       useQuery: (_input?: unknown, options?: { enabled?: boolean }) => {
         const enabled = options?.enabled !== false;
@@ -187,9 +184,10 @@ vi.mock("@/lib/trpc", async () => {
         if (path === "stores.list") data = state.emptyStores ? [] : state.stores;
         if (path === "mMarket.settings")
           data = {
-            canManageConnection: state.role === "ADMIN",
+            canConfigure: state.role === "ADMIN",
+            endpoints:{DEV:"https://sandbox.example.invalid"},
             integration: { environment: "DEV", hasToken: state.existingToken, configured: state.existingToken },
-            stores: state.emptyStores ? noMMarketStores : mMarketStores,
+            stores: state.emptyStores ? noMMarketStores : state.hasBranch ? mappedStores : mMarketStores,
             cooldown: { active: false, remainingSeconds: 0, nextAllowedAt: null },
           };
         if (["bazaarApi.listStores", "bazaarCatalog.listStores"].includes(path))
@@ -251,25 +249,55 @@ import { EmailMarketingWorkspace as Email } from "@/app/(app)/operations/integra
 
 it("keeps the saved MMarket token out of browser autofill unless replacement is requested", () => {
   state.existingToken = true;
+  state.hasBranch=false;
   render(<MMarket />);
   const tokenInput = () => screen.queryByPlaceholderText("mMarketSettings.connection.replaceToken");
   expect(tokenInput()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "mMarketSettings.connection.editSavedToken" }));
   expect(tokenInput()?.getAttribute("autocomplete")).toBe("new-password");
+  const token = screen.getByLabelText("mMarketSettings.connection.token") as HTMLInputElement;
+  expect(token.value).toBe("");
+  const show = screen.getByRole<HTMLButtonElement>("button", {name:"mMarketSettings.connection.showToken"});
+  expect(show.disabled).toBe(true);
+  fireEvent.change(token,{target:{value:"test-entry"}});
+  fireEvent.click(show);
+  expect(token.type).toBe("text");
+  expect(token.value).toBe("test-entry");
+  expect(state.queries.some((q)=>q.path==="mMarket.revealToken")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
   expect(tokenInput()).toBeNull();
   expect(state.mutate).not.toHaveBeenCalled();
 });
 
+it("shows registration for a new seller without contacting the provider",()=>{
+  state.hasBranch=false;
+  render(<MMarket/>);
+  expect(screen.getByRole("link",{name:/mMarketDrafts.branches.register/}).getAttribute("href"))
+    .toBe("https://crm.m-market.kg/register");
+  expect(screen.getByLabelText("mMarketSettings.connection.token").getAttribute("autocomplete")).toBe("new-password");
+  expect(state.mutate).not.toHaveBeenCalled();
+});
+
+it("hides token editing and branch changes from a store-scoped manager",()=>{
+  state.role="MANAGER";
+  state.existingToken=true;
+  render(<MMarket/>);
+  fireEvent.click(screen.getByRole("tab",{name:"mMarketDrafts.channel.connection"}));
+  expect(screen.queryByRole("button",{name:"mMarketSettings.connection.editSavedToken"})).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button",{name:"mMarketSettings.branches.save"}).disabled).toBe(true);
+  expect(state.mutate).not.toHaveBeenCalled();
+});
+
 it("loads the MMarket preparation on demand and retries it without writing or exporting", () => {
-  state.failed = "mMarket.preparation";
+  state.hasBranch=false;
+  state.failed = "mMarket.drafts.preview";
   render(<MMarket />);
   const read = () => state.queries.some((entry) => entry.path === state.failed && entry.enabled);
   expect(read()).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "mMarketPreparation.start" }));
+  fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.catalog" }));
   expect(read()).toBe(true);
   fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "common.tryAgain" }));
-  expect(state.retries).toEqual(["mMarket.preparation"]);
+  expect(state.retries).toEqual(["mMarket.drafts.preview"]);
   expect(state.mutate).not.toHaveBeenCalled();
 });
 
@@ -280,6 +308,7 @@ beforeEach(() => {
   state.failed = "";
   state.emptyStores = false;
   state.existingToken = false;
+  state.hasBranch=true;
   state.retries = [];
   state.queries = [];
   Object.defineProperty(window, "matchMedia", {
@@ -304,7 +333,7 @@ const retryCases = [
   ["O-market settings", OMarket, "oMarket.settings"],
   ["Bakai products", Bakai, "bakaiStore.products"],
   ["Bakai jobs", Bakai, "bakaiStore.jobs"],
-  ["M-market products", MMarket, "mMarket.products"],
+  ["M-market products", MMarket, "mMarket.drafts.preview"],
   ["M-market jobs", MMarket, "mMarket.jobs"],
   ["O-market products", OMarket, "oMarket.products"],
   ["O-market jobs", OMarket, "oMarket.jobs"],
@@ -338,6 +367,8 @@ describe("integration workspace recovery", () => {
   it.each(retryCases)("recovers %s using only its failed read query", (_name, Page, path) => {
     state.failed = path;
     render(<Page />);
+    if (path === "mMarket.jobs")
+      fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.history" }));
     const alerts = screen.getAllByRole("alert");
     expect(alerts.some((alert) => alert.textContent?.includes("errors.serviceUnavailable"))).toBe(
       true,

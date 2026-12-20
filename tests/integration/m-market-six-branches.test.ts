@@ -1,0 +1,295 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { MMarketSellerSnapshot } from "@/lib/mMarketSeller";
+import { prisma } from "@/server/db/prisma";
+import {
+  __resetMMarketCooldownForTests,
+  requestMMarketExport,
+  runMMarketExportJob,
+  runMMarketPreflight,
+  updateMMarketBranchMappings,
+  updateMMarketConnection,
+  updateMMarketProductSelection,
+} from "@/server/services/mMarket";
+import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import { createDrafts, editDraft, readDraft } from "@/server/services/mMarketDrafts";
+import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
+
+// Keep the catalog, queue and worker real. No media storage or marketplace I/O.
+vi.mock("@/server/services/mMarketPhotos", () => ({
+  prepareMMarketPhotos: async (_org: string, products: unknown[]) => products,
+}));
+const receiver = vi.fn(async (_url: unknown, init?: RequestInit) => {
+  if (init?.method !== "POST") throw new Error("Unexpected outbound request");
+  return new Response(JSON.stringify({ ok: true }), { status: 200 });
+});
+
+const branches = ["0061", "0008", "0035", "0019", "0004", "0024"];
+const quantities = [9, 11, 27, 1, 56, 4];
+const stock = branches
+  .map((branch_id, i) => ({ branch_id, quantity: quantities[i] }))
+  .sort((a, b) => a.branch_id.localeCompare(b.branch_id));
+const price = 125.45;
+const listingTitle = "Тестовый фонарь ABC для витрины";
+const seller = (rows: MMarketSellerSnapshot["rows"] = []): MMarketSellerSnapshot => ({
+  capturedAt: new Date().toISOString(),
+  complete: true,
+  rows,
+});
+
+async function fixture() {
+  const { org, product, store, adminUser } = await seedBase({ plan: "ENTERPRISE" });
+  const organizationId = org.id;
+  const productId = product.id;
+  const scope = { organizationId, userId: adminUser.id, storeIds: null };
+  const action = { organizationId, actorId: adminUser.id, requestId: "six-branch-test" };
+  const stores = [store];
+  for (let i = 1; i < branches.length; i++) {
+    stores.push(
+      await prisma.store.create({ data: { organizationId, name: "Branch " + i, code: "B" + i } }),
+    );
+  }
+  await prisma.product.update({
+    where: { id: productId },
+    data: {
+      basePriceKgs: price,
+      photoUrl: "https://cdn.example.com/images/test-1.jpg",
+    },
+  });
+  await prisma.storeProduct.createMany({
+    data: stores.slice(1).map(({ id }) => ({ organizationId, productId, storeId: id })),
+  });
+  await prisma.inventorySnapshot.createMany({
+    data: stores.map(({ id }, i) => ({ storeId: id, productId, onHand: quantities[i] })),
+  });
+  const source = () =>
+    prisma.$transaction([
+      prisma.product.findUniqueOrThrow({ where: { id: productId } }),
+      prisma.inventorySnapshot.findMany({ where: { productId }, orderBy: { storeId: "asc" } }),
+      prisma.storePrice.findMany({ where: { productId }, orderBy: { storeId: "asc" } }),
+      prisma.storeProduct.findMany({ where: { productId }, orderBy: { storeId: "asc" } }),
+    ]);
+  const before = await source();
+  await updateMMarketConnection({ ...action, environment: "DEV", apiToken: "local-only-test" });
+  await updateMMarketBranchMappings({
+    ...action,
+    mappings: stores.map(({ id }, i) => ({ storeId: id, mmarketBranchId: branches[i] })),
+  });
+  for (const { id: storeId } of stores) {
+    await updateMMarketProductSelection({
+      ...action,
+      storeId,
+      productIds: [productId],
+      included: true,
+    });
+  }
+
+  await createDrafts(scope, [productId]);
+  const draft = await readDraft(scope, productId);
+  await editDraft(scope, {
+    productId,
+    hash: draft.hash,
+    revision: draft.revision,
+    categoryId: 4273,
+    content: {
+      category: "Фонари",
+      description: "Этот тестовый карманный фонарь имеет очень прочный металлический корпус.",
+      type: "фонарь",
+      color: "серый",
+      model: "ABC",
+      manufacturer: "Test Factory",
+    },
+    listing: { listingTitle, photoUrls: [] },
+  });
+  const remote = stock.map((entry) => ({ ...entry, sku: product.sku, price }));
+  return {
+    scope,
+    stores,
+    productId,
+    sku: product.sku,
+    source,
+    before,
+    remote,
+    action: { ...action, storeId: stores[2].id },
+  };
+}
+
+const describeDb = shouldRunDbTests ? describe : describe.skip;
+describeDb("MMarket shared listing and six independent offers", () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    __resetMMarketCooldownForTests();
+    receiver.mockClear();
+    vi.stubGlobal("fetch", receiver);
+    vi.stubEnv("MMARKET_SPECS_KEYS_ENDPOINT_DEV", "");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("preserves six exact branch IDs and quantities through filtered preview, queue and worker", async () => {
+    const { scope, stores, productId, sku, source, before, action } = await fixture();
+    const { organizationId, storeId } = action;
+    expect(await createDrafts(scope, [productId])).toEqual({ created: 0 });
+    const { report } = await previewDraftCatalog(scope, false, true);
+    expect(report.rows).toHaveLength(1);
+    expect(report.stores.map((store) => store.count)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(report.rows[0].branchOffers).toHaveLength(6);
+    for (const [i, store] of stores.entries()) {
+      expect(report.rows[0].branchOffers).toContainEqual(
+        expect.objectContaining({ storeId: store.id, quantity: quantities[i], price }),
+      );
+    }
+
+    const restricted = await previewDraftCatalog({ ...scope, storeIds: [storeId] }, false, true);
+    expect(restricted.report.limited).toBe(true);
+    expect(restricted.report.rows[0].branchOffers).toHaveLength(1);
+    expect(restricted.candidate).toBeNull();
+
+    const snapshot = seller();
+    const check = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(check).toMatchObject({
+      canExport: true,
+      coverage: { status: "matched", added: 6 },
+      listings: [{ sku, name: listingTitle, price, stock }],
+    });
+    const other = await runMMarketPreflight(organizationId, stores[5].id, snapshot);
+    expect(other.listings).toEqual(check.listings);
+    expect(receiver).not.toHaveBeenCalled();
+
+    const { job } = await requestMMarketExport({
+      ...action,
+      snapshot,
+      fingerprint: check.fingerprint,
+    });
+    await runMMarketExportJob({ jobId: job.id });
+    await runMMarketExportJob({ jobId: job.id });
+    expect(receiver).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(String(receiver.mock.calls[0][1]?.body));
+    expect(payload.products).toMatchObject([{ sku, name: listingTitle, price, stock }]);
+    expect(payload.products[0].images).toHaveLength(1);
+    const history = await prisma.mMarketIncludedProduct.findMany({
+      where: { orgId: organizationId, productId, lastExportedAt: { not: null } },
+      select: { storeId: true, sentSku: true, sentBranchId: true },
+    });
+    expect(history).toHaveLength(6);
+    for (const [i, store] of stores.entries()) {
+      expect(history).toContainEqual({
+        storeId: store.id,
+        sentSku: sku,
+        sentBranchId: branches[i],
+      });
+    }
+    expect(await source()).toEqual(before);
+  });
+
+  it("invalidates stale prices and reports a conflict or missing price outside the selected store", async () => {
+    const { action, scope, stores, productId, remote } = await fixture();
+    const { organizationId, storeId } = action;
+    const snapshot = seller(remote);
+    const check = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(check.coverage.unchanged).toBe(6);
+    await prisma.product.update({ where: { id: productId }, data: { basePriceKgs: 145.75 } });
+    await expect(
+      requestMMarketExport({ ...action, snapshot, fingerprint: check.fingerprint }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    const fresh = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(fresh.coverage.changed).toBe(6);
+    expect(fresh.listings).toMatchObject([{ price: 145.75, stock }]);
+
+    await prisma.storePrice.create({
+      data: { organizationId, storeId: stores[5].id, productId, priceKgs: 155 },
+    });
+    const conflict = await previewDraftCatalog(scope, false, true);
+    expect(conflict.report.rows[0].reasons).toContain("priceConflict");
+    expect(conflict.report.rows[0].price).toBeNull();
+    expect(conflict.report.rows[0].branchOffers).toContainEqual(
+      expect.objectContaining({ storeId: stores[5].id, price: 155 }),
+    );
+    expect(await runMMarketPreflight(organizationId, storeId, snapshot)).toMatchObject({
+      canExport: false,
+      canExportReady: false,
+    });
+    await prisma.product.update({ where: { id: productId }, data: { basePriceKgs: null } });
+    const missing = await previewDraftCatalog(scope, false, true);
+    expect(missing.report.rows[0].reasons).toContain("missingPrice");
+    expect(missing.candidate).toBeNull();
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
+  it("keeps unknown separate from zero and protects a previously published branch", async () => {
+    const { scope, action, sku, stores, productId, remote } = await fixture();
+    const { organizationId, storeId } = action;
+    const previous = { storeId: stores[0].id, productId };
+    await prisma.mMarketIncludedProduct.updateMany({
+      where: { ...previous, orgId: organizationId },
+      data: {
+        sentSku: sku,
+        sentBranchId: branches[0],
+        lastExportedAt: new Date(Date.now() - 10000),
+      },
+    });
+    await prisma.inventorySnapshot.updateMany({ where: previous, data: { onHand: 0 } });
+    await prisma.inventorySnapshot.deleteMany({ where: { storeId: stores[1].id, productId } });
+    const { report, candidate } = await previewDraftCatalog(scope, false, true);
+    expect(report.rows[0].branchOffers).toHaveLength(6);
+    expect(report.rows[0].branchOffers).toContainEqual(
+      expect.objectContaining({ storeId: stores[0].id, quantity: 0 }),
+    );
+    expect(report.rows[0].branchOffers).toContainEqual(
+      expect.objectContaining({ storeId: stores[1].id, quantity: null }),
+    );
+    expect(report.rows[0].stock).toEqual(
+      stock.filter((offer) => !branches.slice(0, 2).includes(offer.branch_id)),
+    );
+    expect(report.omitted).toBe(1);
+    expect(candidate).toBeNull();
+
+    const snapshot = seller(remote);
+    const check = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(check).toMatchObject({
+      omitted: 1,
+      coverage: { status: "omitted" },
+      canExport: false,
+      canExportReady: false,
+    });
+    await expect(
+      requestMMarketExport({
+        ...action,
+        snapshot,
+        mode: "READY_ONLY",
+        fingerprint: check.fingerprint,
+      }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
+  it("blocks a missing seller statement and a seller-only branch of the same SKU", async () => {
+    const { action, remote, sku } = await fixture();
+    const { organizationId, storeId } = action;
+    expect(await runMMarketPreflight(organizationId, storeId)).toMatchObject({
+      canExport: false,
+      canExportReady: false,
+      coverage: { status: "required" },
+    });
+    const unknown = { sku, branch_id: "0099" };
+    const snapshot = seller([...remote, { ...unknown, price, quantity: 12 }]);
+    const check = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(check).toMatchObject({
+      canExport: false,
+      canExportReady: false,
+      coverage: { status: "omitted", omitted: [unknown], unchanged: 6 },
+    });
+    await expect(
+      requestMMarketExport({
+        ...action,
+        snapshot,
+        mode: "READY_ONLY",
+        fingerprint: check.fingerprint,
+      }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    expect(await prisma.mMarketExportJob.count()).toBe(0);
+    expect(receiver).not.toHaveBeenCalled();
+  });
+});

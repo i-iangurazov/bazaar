@@ -1,57 +1,42 @@
-# MMarket integration
+# M-маркет Integration
 
-## Seller setup
+## Prerequisites
 
-1. Register the shop and wait for MMarket to approve it. The seller guide lists an MBusiness settlement account as a registration prerequisite. [Registration](https://crm.m-market.kg/register) · [Seller guide](https://seller.m-market.kg/)
-2. Obtain an API token from MMarket and save it in Bazaar for the environment where it was issued. The import documentation describes a provider-issued token. [MMarket API](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532)
-3. In Bazaar, map each participating store to its external branch ID and select the products to send from that store. [MMarket branch ID guide](https://youtu.be/hArnECOIOPI)
+Before export, each product must satisfy all required fields from the M-маркет import contract:
 
-Bazaar checks saved settings and product data locally before an import. The provider has supplied no read-only endpoint for validating a token, listing branches, or verifying the resulting catalog.
+- `sku`: non-empty and unique in export payload.
+- One listing belongs to an organization and a product. The integration reads store membership and stock from Bazaar. Only explicitly selected in-stock offers enter the shared export. Store filters never scope the outgoing request.
+- `name`: 7-250 characters.
+- `price` is the exact Bazaar retail price when enabled and set, then the store price or the base price. No percentage or flat charge applies. A missing price blocks the item.
+- `category`: non-empty.
+- `description`: at least 50 characters.
+- `images`: One or more direct image URLs (provider clarification, 2026-12-17) ending in `.jpg`, `.png`, or `.webp`.
+- `stock`: generated per mapped store as `{ branch_id, quantity }`.
+- `specs`: required. Type, color, manufacturer and model come from the saved MMarket listing.
+  - Internal attribute `key` in Bazaar may remain technical (latin).
+  - Outgoing M-маркет spec key is taken from attribute `labelRu` (for example, `Тип`, `Цвет`).
 
-## Import request
+Optional fields are omitted if absent (`discount`, `similar_products_sku`) and are never sent as `null`.
 
-Send one HTTPS `POST` with `Authorization: Token <token>`, `Content-Type: application/json`, and a top-level `products` array. Omit absent optional fields. The table in the provider documentation specifies these fields. [MMarket API](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532)
+## Branch review
 
-| Field | Requirement |
-| --- | --- |
-| `sku` | Unique, stable product identifier. Keep it the same between imports. |
-| `name` | 7–250 characters. |
-| `price` | Numeric selling price. |
-| `category` | Category name. |
-| `description` | At least 50 characters. |
-| `images` | One or more direct image URLs (provider clarification, 2026-12-17) ending in `.jpg`, `.png`, or `.webp`. MMarket instructs sellers to remove prior images in its cabinet before importing replacements. |
-| `stock` | Branch entries with a string `branch_id` and numeric `quantity`. |
-| `specs` | Key/value pairs. The listed mandatory keys are `Тип`, `Производители`, `Модель`, and `Цвет`. |
-| `discount` | Optional numeric amount to subtract from the price. |
-| `similar_products_sku` | Optional array of related product SKUs. |
+Choose Check branches in drafts to check all accessible mapped stores together, regardless of search or editor filters. One SKU carries one unmodified price and a quantity per branch. Different prices, ambiguous variants, stale drafts, unresolved photo checks and quantities that would be truncated require review. The comparison uses the local export history to flag missing product and store pairs. That history cannot detect a renamed SKU, a changed mapping or products added externally. Reconcile the exact seller catalog before any submission. See the [MMarket import rules](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532) for the effect of omissions.
 
-Bazaar derives spec keys from the Russian labels of category attributes and values from the product. The public API page mentions filtering spec catalogs with `?name=…` and submitting new keys or values for review. It provides no URLs for category, attribute, or attribute-value catalogs. [MMarket API](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532)
+The comparison reads draft data only for review. It never uploads images, contacts the seller portal or submits the preview. Photo links are checked for format locally. Actual image conversion and seller acceptance are separate checks.
 
-## Full snapshot and safeguards
+## Draft preparation
 
-The supplier allows **one import request every 15 minutes** and sets the stock of previously imported SKUs omitted from the next upload to zero. The public contract does not define the provider's account or branch boundary for this behavior. [MMarket API](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532)
+Drafts are scoped to the organization and accessible mapped stores. Draft actions never change product cards, inclusion, prices, stock, or the export queue.
 
-Bazaar builds one complete snapshot across mapped stores in the organization from their explicit product selections. The preview blocks the snapshot if a selected store lacks a branch mapping, if two stores use the same external branch ID, if a shared SKU has conflicting branch retail prices, or if a selected product has positive stock tracked by variant. This import has one price and one set of specs per SKU. Bazaar's existing merchant pricing rule remains the selected retail price times 1.10 plus 100 KGS, rounded to two decimal places.
-When separate retail and wholesale pricing is enabled, the store's explicit retail price takes priority over its standard price. A wholesale-only price does not set the marketplace price.
-
-A previously sent SKU that is still selected stays in the snapshot with explicit zero branch quantities when its stock runs out. Excluding a formerly sent SKU can remove it from availability on the marketplace. The first import requires a non-empty selection with stock. When a selected product fails validation, fix it before sending the complete snapshot.
-
-The seller reviews and confirms the snapshot before submission. Bazaar binds the export to that confirmation and the saved token and environment. The export uses an organization-wide database-backed cooldown. A change that invalidates confirmation must be reviewed again. Removing the saved token stops new uploads and invalidates any job that has yet to begin dispatch. A request already in flight can still finish.
-
-## Responses and recovery
-
-Bazaar sends a snapshot once, with a 90-second request deadline and no redirect following. It records a successful HTTP exchange as provider acknowledgement. Check the seller cabinet for the results of the import and any moderation before relying on prices or quantities displayed to buyers.
-
-Connection failures, timeouts, and unexpected responses may leave the import outcome uncertain. Before attempting a second full upload, check the seller cabinet and confirm the state with MMarket when needed. The same rule applies to partial provider errors. Bazaar avoids automatically retrying an uncertain write.
-
-Bazaar encrypts stored tokens. Job history records the environment, timestamps, status and provider diagnostics. Downloadable reports limit the size of the response and redact the token and credential fields.
-
-## Endpoints and live pilot
-
-- Test import uses `https://dev.m-market.kg/api/crm/products/import_products/`.
-- Bazaar preserves `https://market.mbank.kg/api/crm/products/import_products/` for the live import. The official page links to this URL in its production line, while its displayed hostname reads `m-market.kg`. Confirm the canonical live URL with MMarket during the pilot. [MMarket API](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532)
-
-The Авантехник pilot awaits confirmation of seller approval, the matching provider-issued token, and branch IDs. Use a provider-approved test scope or a dedicated empty shop for the first confirmed snapshot. Compare its response and the seller cabinet against the intended SKUs, prices, images and branch quantities. After the cooldown, verify a second full update and a controlled zero-quantity case. Local validation and a successful Bazaar deployment do not verify these live provider steps.
+- The server uses a checked-in snapshot of the [public MMarket v2 tree](https://mmarket.kg/api/categories/?depth=6&version=2). Run `node scripts/refresh-mmarket-categories.mjs` from the repository root to refresh it and review the diff before release. The script validates the hierarchy before replacing the file. The application never contacts the seller service to fill a category.
+- The picker searches full paths and saves the terminal category ID with its original name. Ambiguous labels require an explicit choice. A matching storefront category and a complete organization attribute template are separate checks. Neither guarantees moderation. Export reads the checked category from the listing.
+- Use the category action to fill blank categories from saved evidence. Use the manufacturer action to choose one brand, enter a verified manufacturer and select up to 150 SKUs. A brand alone never fills the field. Existing values, unresolved photo discrepancies, stale drafts and active AI jobs are excluded. A changed selection fails atomically and must be reloaded.
+- The draft service supplies the four base characteristics for public leaves 3016, 4037, 3882, 3927 and 4273. It checks both the unique name and ID. A local template takes precedence, even when partial or disabled. No local attribute definitions or export templates are created or repaired here.
+- To investigate an unknown maker without contacting the merchant, compare the original photo with the manufacturer's own model page or technical sheet. Check the article number and the variant (size, rating, construction). Hold ambiguous items for review. A retailer listing, barcode prefix or matching logo alone is insufficient. Resolve any photo discrepancy against the exact source before confirmation.
+- In a draft, expand manufacturer verification. Compare the legible maker line on the product label or the official model page with the exact variant. Enter the manufacturer, attach a direct HTTPS reference, confirm the match and save. Bazaar stores the operator, date, URL, model, variant, category and source hash in the draft. The editor invalidates the link on identity changes. Batch confirmation cannot add evidence.
+- The draft filters distinguish a missing manufacturer from other content problems. An exact match in the accessible draft catalog can suggest a manufacturer or an alternate photo. Different sizes or ratings in the same model family appear for comparison only. A replacement photo needs a new check after saving. No background seller lookup runs.
+- To check supplier data, download the CSV template for the filtered eligible drafts. Keep brand, model, full variant name and any barcode intact. Complete manufacturer and sourceUrl for the variants with documented sources. Load the UTF-8 file (up to 2 MB and 10,000 rows) in the browser. The comparison keeps leading zeros and rejects mismatching codes. Conflicting manufacturers require review. The file stays in the tab. Only the individual draft save persists accepted fields and evidence.
+- These filters cover draft content. Check all mapped branches separately before deciding on export. The seller portal is the source for moderation status.
 
 ## Photo previews and export
 
@@ -60,3 +45,78 @@ In the MMarket integration, select the product thumbnail to see its outgoing cat
 Preflight checks distinct direct URLs. The worker verifies the actual raster and requires at least one rendered image and removes duplicates without padding. If a photo fails to load, decode or save to public HTTPS storage, the worker stops before the marketplace request. The job report identifies the SKU and, where applicable, the photo number. Correct the input in Bazaar and check the preview again. Managed copies live in the organization’s dedicated `products/mmarket-v1` prefix. Mutable external URLs are read again at export.
 
 For an existing listing, the [MMarket import guide](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532) requires removal of previous images before importing replacements. Bazaar does not delete remote photos. The outgoing category is a name. Check the seller portal for the actual classification and moderation result. A completed import alone does not establish either.
+
+## Specs Catalog (M-маркет API)
+
+M-маркет treats `specs` as required key/value characteristics.
+
+- Available keys per category are provided by M-маркет catalog APIs.
+- Available values per key are provided by M-маркет catalog APIs.
+- Both APIs support filtering by `?name=...` (example: `?name=Память`).
+- If a value is missing in catalog, it can be submitted as a new value.
+- If a key is missing for a category, it can be submitted for review and later added by M-маркет.
+
+### Isolation and user flow
+
+In Integrations → MMarket → Catalog, filter by branch, readiness or issue. Selecting Prepare creates missing listings in batches and preserves earlier edits. A pencil opens a single listing. Images and titles inherit from the product until overridden. Clear the override to restore inheritance. Changing the image set invalidates the old photo review. Preparation is separate from branch inclusion and sending.
+
+- The catalog includes active mapped items with zero or unknown stock so they can be prepared ahead of time. The branch check considers available stock only. A dash denotes unavailable information.
+- The marketplace content is stored in MMarketDraft. Do not update products, inventory, prices, attribute definitions, variants or other integrations. Legacy description jobs with source M_MARKET are rejected at creation and processing.
+- Prepare uses the existing draft editor, brand review and separate opt-in for AI. A photo, a generated text or a brand match alone cannot certify a manufacturer. A local category with extra required fields outside the four supported keys blocks export until reviewed.
+- The readiness buttons and issue filter follow [Akeneo's channel readiness view](https://help.akeneo.com/en_US/product-readiness/product-readiness-overview). The full review step separates item repair from publication, informed by [Channable’s marketplace workflow](https://helpcenter.channable.com/list-advertise/sell-on-marketplaces/get-started-with-marketplaces).
+
+## Branch Mapping
+
+M-маркет requires `stock[].branch_id`.
+
+- In integration settings, map each Bazaar store to a M-маркет `branch_id`.
+- A store ID identifies the job context. The payload covers the entire mapped channel. All mapped branches must be accessible. In the branch review, confirm each intended branch, price and quantity.
+
+## Rate Limit and Full Sync
+
+The importer is called with **one request per full export**.
+
+- API cooldown: **1 request every 15 minutes**.
+- Lock key: `mmarket:export:<orgId>` in Redis with 15-minute TTL.
+- If export is attempted during cooldown, job is saved as `RATE_LIMITED` with remaining seconds.
+
+M-маркет import works as full sync:
+
+- If a previously exported product is missing in the next payload, M-маркет sets its availability/stock to `0`.
+- Missing previously sent product and branch pairs block full and ready-only runs. Successful runs record SKU and branch identity. For older rows without these identifiers only the internal pair can be checked. Compare the first run with the seller portal, including offers created outside Bazaar.
+
+## Export Flow
+
+1. Configure environment (`DEV` or `PROD`) and save API token.
+2. Map stores to `branch_id` values.
+3. Prepare listings and explicitly select eligible products in each branch.
+4. Review the complete selection, including skipped products. The confirmation covers all listed branches. The service rejects stale fingerprints, missing confirmation, incomplete history, ambiguous prices, non-positive prices and non-integer quantities.
+5. The worker rechecks the selected listings, token, destination and stock after photo preparation and stops on a changed snapshot. External moderation is a separate seller-portal check. A successful job only indicates the API accepted the request.
+
+## Endpoints
+
+- DEV: `https://dev.m-market.kg/api/crm/products/import_products/`
+- PROD: `https://market.mbank.kg/api/crm/products/import_products/`
+
+Auth header format:
+
+- `Authorization: Token <token>`
+
+## Audit and Security
+
+- The token is encrypted at rest. The settings page discloses only whether a token exists. Replacing a token requires an explicit action.
+- Configuration, mapping and export require access to every store and both product and integration management permissions. Impersonation is blocked. Reports for multi-store jobs require access to every recorded branch.
+- Branch changes cannot detach a previously exported store or reuse another store's historical branch ID.
+- The import client rejects redirects and responses larger than 64 KiB. An ambiguous response, including an empty 2xx response, requires a fresh check against the seller catalog before another submission.
+- Audit events:
+  - `MMARKET_CONFIG_UPDATED`
+  - `MMARKET_EXPORT_STARTED`
+  - `MMARKET_EXPORT_FINISHED`
+  - `MMARKET_EXPORT_FAILED`
+
+## Error Reports
+
+Each failed export stores `errorReportJson` in `MMarketExportJob`.
+
+- UI exposes downloadable JSON report per job.
+- Response payload (without secrets) is persisted in `responseJson` for debugging.

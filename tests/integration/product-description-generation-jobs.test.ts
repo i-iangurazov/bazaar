@@ -331,6 +331,36 @@ describeDb("product description generation jobs", () => {
     }
   });
 
+  it("rejects legacy MMarket writers, including jobs queued before migration", async () => {
+    const { org, adminUser, product } = await seedBase();
+    const input = {
+      organizationId: org.id,
+      actorId: adminUser.id,
+      requestId: "retired",
+      productIds: [product.id],
+      runImmediately: false,
+    };
+    await expect(
+      startProductDescriptionGenerationJob({
+        ...input,
+        source: ProductDescriptionGenerationSource.M_MARKET,
+      }),
+    ).rejects.toThrow("invalidInput");
+    const job = await startProductDescriptionGenerationJob({
+      ...input,
+      source: ProductDescriptionGenerationSource.PRODUCTS_PAGE,
+    });
+    await prisma.productDescriptionGenerationJob.update({
+      where: { id: job.id },
+      data: { source: ProductDescriptionGenerationSource.M_MARKET },
+    });
+    const before = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    await runJob(PRODUCT_DESCRIPTION_GENERATION_JOB_NAME, { jobId: job.id }).catch(() => {});
+    expect((await getProductDescriptionGenerationJob(org.id, job.id)).status).toBe(
+      ProductDescriptionGenerationJobStatus.FAILED,
+    );
+    expect(await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).toEqual(before);
+  });
   it("persists per-product skipped status when a product has no usable photo", async () => {
     const { org, product, adminUser } = await seedBase();
 
@@ -466,7 +496,6 @@ describeDb("product description generation jobs", () => {
 
   it.each([
     ProductDescriptionGenerationSource.PRODUCTS_PAGE,
-    ProductDescriptionGenerationSource.M_MARKET,
     ProductDescriptionGenerationSource.BAKAI_STORE,
     ProductDescriptionGenerationSource.O_MARKET,
   ])("overwrites the description and characteristics with one request for %s", async (source) => {
@@ -484,14 +513,18 @@ describeDb("product description generation jobs", () => {
         material: "Силикон",
       },
     });
-    const fetchMock = vi.fn().mockResolvedValueOnce(openAiTextResponse(JSON.stringify({
-      description: generatedDescriptionText,
-      specs: {
-        type: "Чехол",
-        color: "Черный",
-        material: "Поликарбонат",
-      },
-    })));
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      openAiTextResponse(
+        JSON.stringify({
+          description: generatedDescriptionText,
+          specs: {
+            type: "Чехол",
+            color: "Черный",
+            material: "Поликарбонат",
+          },
+        }),
+      ),
+    );
     vi.stubEnv("AI_PROVIDER", "openai");
     vi.stubEnv("OPENAI_API_KEY", "sk-test");
     vi.stubGlobal("fetch", fetchMock);
@@ -544,7 +577,9 @@ describeDb("product description generation jobs", () => {
       strict: true,
       schema: { properties: { specs: { required: ["type", "color", "material"] } } },
     });
-    expect(body.input[1].content.filter((part: { type: string }) => part.type === "input_image")).toHaveLength(1);
+    expect(
+      body.input[1].content.filter((part: { type: string }) => part.type === "input_image"),
+    ).toHaveLength(1);
   });
 
   it("saves valid characteristics from a partial response and keeps existing and unsupported fields intact", async () => {
@@ -576,14 +611,24 @@ describeDb("product description generation jobs", () => {
     });
     vi.stubEnv("AI_PROVIDER", "deepseek");
     vi.stubEnv("DEEPSEEK_API_KEY", "test-deepseek");
-    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
-      status: "completed",
-      output_text: JSON.stringify({
-        description: "На изображении виден чехол.",
-        specs: { type: "Подмена", color: "серебристый", material: "Стекло", unrequested: "Лишнее" },
-      }),
-      usage: { input_tokens: 200, output_tokens: 100 },
-    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          status: "completed",
+          output_text: JSON.stringify({
+            description: "На изображении виден чехол.",
+            specs: {
+              type: "Подмена",
+              color: "серебристый",
+              material: "Стекло",
+              unrequested: "Лишнее",
+            },
+          }),
+          usage: { input_tokens: 200, output_tokens: 100 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const created = await startProductDescriptionGenerationJob({
@@ -603,10 +648,16 @@ describeDb("product description generation jobs", () => {
       prisma.product.findUniqueOrThrow({ where: { id: product.id } }),
       prisma.productVariant.findUniqueOrThrow({ where: { id: variant.id } }),
       getProductDescriptionGenerationJob(org.id, created.id),
-      prisma.subscriptionUsageReservation.findMany({ where: { organizationId: org.id, resource: "ai" } }),
+      prisma.subscriptionUsageReservation.findMany({
+        where: { organizationId: org.id, resource: "ai" },
+      }),
     ]);
     expect(savedProduct.description).toBeNull();
-    expect(savedVariant.attributes).toEqual({ type: "Значение магазина", store_field: "Не менять", color: "Серебристый." });
+    expect(savedVariant.attributes).toEqual({
+      type: "Значение магазина",
+      store_field: "Не менять",
+      color: "Серебристый.",
+    });
     expect(job.successCount).toBe(1);
     expect(job.items[0]?.generatedDescription).toBeNull();
     expect(allowances).toEqual([expect.objectContaining({ state: "COMMITTED", units: 1 })]);
@@ -651,7 +702,6 @@ describeDb("product description generation jobs", () => {
 
   it.each([
     ProductDescriptionGenerationSource.PRODUCTS_PAGE,
-    ProductDescriptionGenerationSource.M_MARKET,
     ProductDescriptionGenerationSource.BAKAI_STORE,
     ProductDescriptionGenerationSource.O_MARKET,
   ])("keeps existing descriptions and fills missing characteristics for %s", async (source) => {
@@ -709,7 +759,11 @@ describeDb("product description generation jobs", () => {
 
   it("reuses an active O!Market job while a catalog job reserves quota independently", async () => {
     const { org, store, product, adminUser } = await seedMeteredFixture();
-    await seedProductForAiJob({ organizationId: org.id, productId: product.id, category: "Аксессуары" });
+    await seedProductForAiJob({
+      organizationId: org.id,
+      productId: product.id,
+      category: "Аксессуары",
+    });
     const input = {
       organizationId: org.id,
       storeId: store.id,
@@ -731,12 +785,16 @@ describeDb("product description generation jobs", () => {
     expect(first.id).toBe(second.id);
     expect(first.id).not.toBe(catalog.id);
     expect(first.source).toBe(ProductDescriptionGenerationSource.O_MARKET);
-    expect(await prisma.productDescriptionGenerationJob.count({
-      where: { organizationId: org.id, storeId: store.id },
-    })).toBe(1);
-    expect(await prisma.subscriptionUsageReservation.count({
-      where: { organizationId: org.id, resource: "ai", state: "RESERVED" },
-    })).toBe(2);
+    expect(
+      await prisma.productDescriptionGenerationJob.count({
+        where: { organizationId: org.id, storeId: store.id },
+      }),
+    ).toBe(1);
+    expect(
+      await prisma.subscriptionUsageReservation.count({
+        where: { organizationId: org.id, resource: "ai", state: "RESERVED" },
+      }),
+    ).toBe(2);
   });
 
   it("skips existing descriptions and specs in missing-only mode with a clear reason", async () => {
@@ -830,10 +888,15 @@ describeDb("product description generation jobs", () => {
   });
 
   it.each([
-    ["success", openAiTextResponse(JSON.stringify({
-      description: generatedDescriptionText,
-      specs: { type: "Чехол", color: "Черный", material: "Поликарбонат" },
-    }))],
+    [
+      "success",
+      openAiTextResponse(
+        JSON.stringify({
+          description: generatedDescriptionText,
+          specs: { type: "Чехол", color: "Черный", material: "Поликарбонат" },
+        }),
+      ),
+    ],
     ["failure", new Response("provider failed", { status: 503 })],
   ])(
     "fences a stale AI item after timeout when its held provider call returns %s",

@@ -12,6 +12,11 @@ export const normalizeSpecLabel = (value?: string | null) =>
     .replace(/ё/g, "е")
     .replace(/[^\p{L}\p{N}]+/gu, "");
 
+export const normalizeMMarketSpec = (value: string) => {
+  const label = normalizeSpecLabel(value);
+  return label === "производитель" ? "производители" : label === "модели" ? "модель" : label;
+};
+
 export const toSpecString = (value: unknown): string | null => {
   if (typeof value === "string") {
     return value.trim() || null;
