@@ -559,13 +559,14 @@ export function CategoryConfirmation({
                 />
                 {t("selectGroup", { count: available.length })}
               </label>
-              {available.length > 10 ? (
+              {available.length > 5 ? (
                 <ResponsiveDataList
                   key={selectedGroup}
                   items={available}
                   getKey={({ row }) => row.productId}
                   compactPagination
-                  defaultPageSize={10}
+                  defaultPageSize={5}
+                  pageSizeOptions={[5, 10, 25]}
                   renderDesktop={(items) => (
                     <div className="divide-y divide-border">{items.map(render)}</div>
                   )}
