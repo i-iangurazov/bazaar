@@ -74,18 +74,110 @@ const families = [
   ["Сверло", /^сверло по (?:бетону|металлу|кафел|дереву|стеклу|керамике)/u, 3905, "Сверла"],
 ] as const;
 
+type CatalogFamily = [RegExp, RegExp, number, string];
+
+// A precise product name can identify a leaf even before a type has been
+// entered. An existing type must still agree. Accessories need their own leaf.
+const explicitFamilies: CatalogFamily[] = [
+  [
+    /^унитаз (?:литой|напольный|подвесной|компакт|\d{3,})(?: |$)/u,
+    /^(?:(?:напольный|подвесной) )?унитаз$/u,
+    3951,
+    "Унитазы и инсталляции",
+  ],
+  [
+    /^тропически{1,2}й душ(?: |$)(?!.*(?:лейк|шланг|держател|стойк|креплен|насадк))/u,
+    /^(?:(?:тропический )?душ|душевая система)$/u,
+    3950,
+    "Души и душевые кабины",
+  ],
+  [
+    /^(?:мыльница(?!.*(?:фото|камер|цифров))|дозатор (?:для )?жидкого мыла)(?: |$)/u,
+    /^(?:мыльница|дозатор(?: (?:для )?жидкого мыла)?)$/u,
+    3998,
+    "Мыльницы, стаканы и дозаторы",
+  ],
+  [
+    /^(?:(?:колечко )?полотенцедержатель|держатель (?:для )?туалетной бумаги)(?: |$)/u,
+    /^(?:полотенцедержатель|держатель(?: (?:для )?(?:полотенец|туалетной бумаги))?)$/u,
+    3997,
+    "Держатели и крючки",
+  ],
+  [
+    /^(?:картридж для смесителя|(?:ручка|гайка|переключатель) (?:тропического )?смесителя|(?:гибкий |цветной )?гусак (?:смесителя|(?:[а-я]+ ){0,2}на смеситель)|джойстик (?:латунь|пластик) на смеситель)(?: |$)/u,
+    /^(?:картридж|ручка|гайка|переключатель|гусак|излив|джойстик)(?: (?:для )?смесителя)?$/u,
+    3949,
+    "Комплектующие для смесителей",
+  ],
+  [
+    /^(?:душевая лейка|лейка (?:(?:для )?(?:(?:верхнего|летнего|тропического) )?душа|(?:комплект )?тропическая))(?: |$)/u,
+    /^(?:душевая )?лейка(?: (?:для )?(?:(?:верхнего|летнего|тропического) )?душа)?$/u,
+    3948,
+    "Лейки для душа",
+  ],
+  [
+    /^(?:накопительный водонагреватель|водонагреватель накопительный)(?: |$)/u,
+    /^(?:накопительный )?водонагреватель$/u,
+    3018,
+    "Накопительные водонагреватели",
+  ],
+  [
+    /^(?:проточный водонагреватель|водонагреватель проточный)(?: |$)/u,
+    /^(?:проточный )?водонагреватель$/u,
+    3019,
+    "Проточные водонагреватели",
+  ],
+  [
+    /^радиатор (?:отопления|биметаллический)(?: |$)(?!.*(?:авто|машин|двигател))/u,
+    /^(?:биметаллический )?радиатор(?: отопления)?$/u,
+    3936,
+    "Радиаторы отопления",
+  ],
+  [
+    /^трап (?:металлический квадрат \d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2} (?:скрытый клик-клак|пластик|с обратным клапаном)|(?:горизонтальный )?т[ао][- ]\d{4} (?:пластик )?(?:орио|orio|ани ?пласт))(?: |$)/u,
+    /^(?:(?:душевой|напольный|канализационный|горизонтальный|вертикальный) )?трап$/u,
+    3946,
+    "Сифоны, трапы, донные клапаны",
+  ],
+  [
+    /^(?:сифон (?:(?:двойной )?бутылочный|евро мойки|полуавтомат ванна|прямой для мойки)|(?:мини)?сифон [а-яa-z]{1,2}[- ]\d{3,5} (?:орио|orio|ани ?пласт))(?: |$)/u,
+    /^(?:двойной )?(?:(?:бутылочный|гофрированный) )?(?:мини)?сифон(?: для стиральной машины)?$/u,
+    3946,
+    "Сифоны, трапы, донные клапаны",
+  ],
+];
+
+function explicitCategory(title: string, type: string) {
+  // undefined allows the generic matcher to try. A conflicting type must
+  // instead stop here so a common word cannot silently reverse the match.
+  const match = explicitFamilies.find(([pattern]) => pattern.test(title));
+  if (!match) return undefined;
+  if (
+    title.length > 250 ||
+    /[<>]|\s\+|\+\s|https?:|(?:^| )(?:или|аналог|совместим)(?: |$)/u.test(title)
+  )
+    return null;
+  const normalizedType = type.trim().toLowerCase();
+  if (normalizedType && !match[1].test(normalizedType)) return null;
+  return catalogCategory(match[3], match[2]);
+}
+
 // Local template names are often shared between industries. Require the title
-// and a compatible type (or an explicit product-family label) for these leaves.
-const catalogFamilies: [RegExp, RegExp, number, string][] = [
+// and a compatible type for these leaves.
+const catalogFamilies: CatalogFamily[] = [
   [
     /^(?:заливной|сливной) шланг(?: на стиралку| для стиральной машины)/u,
     /шланг/u,
     3087,
     "Аксессуары и расходники для стиральных и сушильных машин",
   ],
-  [/^плоскогу(?:б|п)цы(?: |$)/u, /плоскогу/u, 3919, "Плоскогубцы и пассатижи"],
-  [/^лейка (?:тропич|.*душ)/u, /лейка/u, 3948, "Лейки для душа"],
-  [/^проточный водонагреватель/u, /водонагревател/u, 3019, "Проточные водонагреватели"],
+  [
+    /^антивибрационная подставка для стиральной машины(?: |$)/u,
+    /подставка для стиральной машины/u,
+    3087,
+    "Аксессуары и расходники для стиральных и сушильных машин",
+  ],
+  [/^плоскогу(?:[бп]цы|псы)(?: |$)/u, /плоскогу/u, 3919, "Плоскогубцы и пассатижи"],
   [/^канал\. сифон/u, /сифон/u, 3946, "Сифоны, трапы, донные клапаны"],
   [/^пробка для ванны/u, /пробк/u, 3947, "Комплектующие для ванн"],
   [
@@ -139,7 +231,9 @@ const catalogFamilies: [RegExp, RegExp, number, string][] = [
 ];
 
 export function localCatalogCategory(title: string, type: string) {
-  const normalized = title.trim().toLowerCase().replace(/ё/g, "е");
+  const normalized = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  const explicit = explicitCategory(normalized, type);
+  if (explicit !== undefined) return explicit;
   const match = catalogFamilies.find(
     ([pattern, kind]) => pattern.test(normalized) && kind.test(type.toLowerCase()),
   );
@@ -155,6 +249,8 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const titleKeys = new Set(categoryTerms(title));
   const seen = new Set(categoryTerms(type + " " + hint));
   const text = title.toLowerCase().replace(/ё/g, "е");
+  const explicit = explicitCategory(text.trim().replace(/\s+/gu, " "), type);
+  if (explicit !== undefined) return !hint || hint === explicit?.name ? explicit : null;
   for (const [kind, pattern, id, leaf] of families) {
     if (normalizeSpecLabel(type) === normalizeSpecLabel(kind) && pattern.test(text.trim()))
       return catalogCategory(leaf, id);

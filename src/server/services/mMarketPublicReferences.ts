@@ -37,7 +37,14 @@ const whiteSources: Record<string, string[]> = {
     "https://alexonline.ru/sifony/sifon-butylochnyj-3-1-2-h40-mm-s-perelivom-i-gibkoj-truboj-40-40-50-orio-a-40079",
   ],
 };
-type Fact = [model: string, alternate: RegExp, type: string, fact: string, sourceUrl: string];
+type Fact = [
+  model: string,
+  alternate: RegExp,
+  type: string,
+  fact: string,
+  sourceUrl: string,
+  officialColor?: string,
+];
 const orio: Fact[] = [
   [
     "С-990Р",
@@ -116,6 +123,121 @@ const orio: Fact[] = [
     "Фановая труба с дополнительным отводом диаметром 40 мм.",
     "https://orio.ru/c4910",
   ],
+  [
+    "А-80089",
+    /^сифон для ванны(?: с выпуском)?$/u,
+    "Сифон для ванны",
+    "Регулируемый слив ванны с переливом, стальными чашками и пробкой на латунной цепочке. Выход 40/50 мм.",
+    "https://orio.ru/a80089",
+  ],
+  [
+    "А-60089",
+    /^сифон (?:для )?ванны$/u,
+    "Сифон для ванны",
+    "Регулируемый сифон с пластиковой решёткой 70 мм и переливом. Отвод подключается к трубе 40 или 50 мм.",
+    "https://orio.ru/a60089",
+  ],
+  [
+    "К-4059",
+    /^сифон двойной бутылочный одноуровневый с одним отводом$/u,
+    "Двойной бутылочный сифон",
+    "Оба слива находятся на одном уровне. Есть один отвод под стиральную машину. Диаметр выхода 40 мм.",
+    "https://orio.ru/k4059",
+  ],
+  [
+    "А-5012",
+    /^сифон бутылочный с круглым переливом и одним отводом$/u,
+    "Бутылочный сифон",
+    "Сифон для мойки с круглым переливом и одним отводом под бытовую технику. Присоединение 3½ дюйма, выход 40 мм.",
+    "https://orio.ru/a5012",
+  ],
+  [
+    "А-4009",
+    /^сифон двойной бутылочный двухуровневый$/u,
+    "Двойной бутылочный сифон",
+    "Двухуровневый слив с парой чашек диаметром 70 мм. Подключение к канализации через отвод 40 мм.",
+    "https://orio.ru/a4009",
+  ],
+  [
+    "К-40093",
+    /^сифон двойной бутылочный разноуровневый$/u,
+    "Двойной бутылочный сифон",
+    "Для двух чаш мойки разной глубины. Предусмотрены круглый и прямоугольный переливы и один отвод для техники.",
+    "https://orio.ru/k40093",
+  ],
+  [
+    "А-20589",
+    /^сифон$/u,
+    "Сифон для душевого поддона",
+    "Для неглубокого поддона. S-образный слив с выпуском клик-клак и гибким отводом 40/50 мм.",
+    "https://orio.ru/a20589",
+  ],
+  [
+    "А-42589",
+    /^сифон душевого поддона$/u,
+    "Сифон для душевого поддона",
+    "Для неглубокого душевого поддона без перелива. S-образный слив с гибкой трубой 40/50 мм.",
+    "https://orio.ru/a42589",
+  ],
+  [
+    "А-30135",
+    /^(?:сифон )?гибкая труба с выпуском и одним отводом$/u,
+    "Гибкая труба с выпуском",
+    "Длина трубы 1250 мм. Предусмотрен один отвод для подключения стиральной или посудомоечной машины.",
+    "https://orio.ru/a30135",
+  ],
+  [
+    "АС-1012",
+    /^гофра (?:для )?раковины$/u,
+    "Гибкая труба",
+    "Гофрированная труба без выпуска. Присоединение 1½ дюйма, выход 40 мм, длина до 650 мм.",
+    "https://orio.ru/ac1012",
+  ],
+  [
+    "АС-30125",
+    /^сифон$/u,
+    "Гофрированный сифон",
+    "Удлинённый слив с отводом для бытовой техники. Для выхода 40 мм предусмотрен переходник на 50 мм.",
+    "https://orio.ru/ac30125",
+    "Белый",
+  ],
+  [
+    "В-4276",
+    /^отражатель$/u,
+    "Сантехнический отражатель",
+    "Пластиковый отражатель закрывает стык отвода сифона с канализационной трубой диаметром 40 мм.",
+    "https://orio.ru/b4276",
+    "Белый",
+  ],
+  [
+    "АВ-2231",
+    /^минисифон$/u,
+    "Минисифон для стиральной машины",
+    "Сухой затвор препятствует проникновению запахов из канализации через слив стиральной машины.",
+    "https://orio.ru/ab2231",
+    "Белый",
+  ],
+  [
+    "ТО-2115",
+    /^трап(?: пластик)?$/u,
+    "Вертикальный трап",
+    "Трап с гидрозатвором и пластиковой решёткой 150 × 150 мм. Вертикальный выход 50 мм.",
+    "https://orio.ru/to2115",
+  ],
+  [
+    "ТО-3110",
+    /^трап(?: горизонтальный)?$/u,
+    "Горизонтальный трап",
+    "Напольный слив с регулируемой высотой и боковым выпуском 50 мм. Пластиковая решётка 100 × 100 мм.",
+    "https://orio.ru/to3110",
+  ],
+  [
+    "ТО-3210",
+    /^трап(?: горизонтальный)?$/u,
+    "Горизонтальный трап",
+    "Напольный слив с гидрозатвором и боковым выпуском 50 мм. Решётка из нержавеющей стали 100 × 100 мм.",
+    "https://orio.ru/to3210",
+  ],
 ];
 const akfix: Fact[] = [
   [
@@ -160,12 +282,11 @@ for (const intake of [true, false]) {
   const label = intake ? "Заливной шланг" : "Сливной шланг";
   const type = label + " для стиральной машины";
   for (const length of [100, 150, 200, 250, 300, 350, 400, 450, 500]) {
-    if (!intake && length === 450) continue; // No verified variant in this snapshot.
     orio.push([
       series + "-" + length,
       intake ? /^заливной шланг$/u : /^сливной шланг$/u,
       type,
-      type + " длиной " + length + " см.",
+      type + " из ПВХ длиной " + length + " см.",
       intake ? "https://orio.ru/hose_inlet_shz" : "https://orio.ru/hose_drain_shsmp",
     ]);
   }
@@ -186,10 +307,13 @@ const article = (value: string) =>
   normalize(value)
     .replace(/а/g, "a")
     .replace(/к/g, "k")
+    .replace(/в/g, "b")
+    .replace(/т/g, "t")
+    .replace(/о/g, "o")
     .replace(/с/g, "c")
     .replace(/р/g, "p")
     .replace(/е/g, "e")
-    .replace(/^([akcp]|шз|шcмп)-(?=\d)/, "$1")
+    .replace(/^([abkcp]|ab|ac|to|шз|шcмп)-(?=\d)/, "$1")
     .replace(/^(шз|шcмп)(\d+) ?cм$/, "$1$2");
 const compatible = (value: string, expected: string) =>
   !value.trim() || normalize(value) === normalize(expected);
@@ -200,7 +324,10 @@ export function publicDraftReference(
   current: DraftContent,
   barcodes: string[],
 ): PublicDraftReference | null {
-  const tokens = normalize(name).split(" ");
+  // Some drain labels print the two-letter series and four digits separately.
+  const tokens = normalize(name)
+    .replace(/(^| )([тt][оo]) (\d{4})(?= |$)/gu, "$1$2-$3")
+    .split(" ");
   const gtins = new Set(
     barcodes
       .map((code) => code.trim())
@@ -253,7 +380,7 @@ export function publicDraftReference(
   tokens.splice(brandIndex, 1);
   if (isOrio && tokens[tokens.length - 1] === "россия") tokens.pop();
   const ids = tokens.map(article);
-  for (const [model, alternate, type, fact, sourceUrl] of isOrio ? orio : akfix) {
+  for (const [model, alternate, type, fact, sourceUrl, officialColor] of isOrio ? orio : akfix) {
     const code = article(model);
     const index = ids.indexOf(code);
     if (index < 0) continue;
@@ -273,11 +400,12 @@ export function publicDraftReference(
     const brand = isOrio ? "ОРИО" : "Akfix";
     const colorSources = whiteSources[model];
     const color =
-      colorSources || label.endsWith(" белый")
+      officialColor ??
+      (colorSources || label.endsWith(" белый")
         ? "Белый"
         : label.endsWith(" прозрачный")
           ? "Прозрачный"
-          : "";
+          : "");
     if (
       (color && !compatible(current.color, color)) ||
       (isOrio && !compatible(current.manufacturer, brand))

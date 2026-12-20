@@ -71,8 +71,50 @@ export function matchDraftCategory(name: string, type: string, hint: string, cat
   return exact.length === 1 ? exact[0] : "";
 }
 
+// Exact, leading technical term, with the conventional Russian abbreviation.
+// Do not equate a generic heating element or an accessory with a tubular heater.
+const tubularHeatingElement = (text: string) =>
+  /^(?:тэн|трубчатый нагревательный элемент)(?![\p{L}\d])/u.test(normalize(text).trim());
+
+// Compare only exact whole-token transliterations of single brands. Do not
+// use visual lookalikes or fuzzy matching; those can conceal a different brand.
+export const sameTransliteratedBrand = (a: string, b: string) => {
+  const letters: Record<string, string> = {
+    а: "a",
+    б: "b",
+    в: "v",
+    г: "g",
+    д: "d",
+    е: "e",
+    з: "z",
+    и: "i",
+    к: "k",
+    л: "l",
+    м: "m",
+    н: "n",
+    о: "o",
+    п: "p",
+    р: "r",
+    с: "s",
+    т: "t",
+    у: "u",
+    ф: "f",
+  };
+  const cyrillicToLatin = (text: string) => {
+    const source = normalize(text).trim();
+    if (!/^[а-я]{4,}$/u.test(source) || [...source].some((letter) => !letters[letter])) return "";
+    return [...source].map((letter) => letters[letter]).join("");
+  };
+  const matches = (cyrillic: string, latin: string) => {
+    const expected = normalize(latin).trim();
+    return /^[a-z]{4,}$/u.test(expected) && cyrillicToLatin(cyrillic) === expected;
+  };
+  return matches(a, b) || matches(b, a);
+};
+
 // Expand short forms only when the initials are actually present in the title.
 const sameType = (title: string, type: string) => {
+  if (tubularHeatingElement(title) && tubularHeatingElement(type)) return true;
   const initials = categoryTerms(type)
     .map((w) => w[0])
     .join("");
@@ -240,7 +282,8 @@ export function reconcileDraft(
       markedBrand &&
       brandInName &&
       !supported(brandInName, markedBrand) &&
-      !supported(markedBrand, brandInName)
+      !supported(markedBrand, brandInName) &&
+      !sameTransliteratedBrand(brandInName, markedBrand)
     )
       add("brand", brandInName, markedBrand);
     const sameFamily =

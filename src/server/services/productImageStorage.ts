@@ -909,9 +909,10 @@ export const readCatalogPhotoBytes = async (url: string) => {
   return Buffer.concat(chunks, length);
 };
 
-export const downloadRemoteImage = async (url: string) => {
+export const downloadRemoteImage = async (url: string, options?: { minTimeoutMs: number }) => {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), remoteImageFetchTimeoutMs);
+  const timeoutMs = Math.max(remoteImageFetchTimeoutMs, options?.minTimeoutMs ?? 0);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetchAllowedRemoteImage(url, controller.signal);

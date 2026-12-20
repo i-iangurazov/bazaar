@@ -28,6 +28,53 @@ describe("offline public MMarket facts", () => {
     expect(new URL(ref!.sourceUrl).hostname).toBe("orio.ru");
     expect(new Set(ref?.colorSources?.map((url) => new URL(url).hostname)).size).toBe(2);
   });
+  it.each([
+    ["Сифон для ванны A80089 ORIO", "a80089"],
+    ["Сифон для ванны A-60089 ORIO", "a60089"],
+    ["Двойной бутылочный сифон K-4059 ORIO", "k4059"],
+    ["Бутылочный сифон А-5012 ОРИО", "a5012"],
+    ["Двойной бутылочный сифон А-4009 ОРИО", "a4009"],
+    ["Двойной бутылочный сифон K40093 ORIO", "k40093"],
+    ["Сифон А-20589 ОРИО", "a20589"],
+    ["Сифон для душевого поддона А-42589 ОРИО", "a42589"],
+    ["Гибкая труба с выпуском А-30135 ОРИО", "a30135"],
+    ["Гибкая труба AC-1012 ORIO", "ac1012"],
+    ["Трап ТО 3210 ОРИО", "to3210"],
+    ["Трап горизонтальный TO-3110 ORIO", "to3110"],
+    ["Вертикальный трап ТО-2115 ОРИО", "to2115"],
+  ])("requires the correct family for %s", (title, slug) => {
+    const result = match(title);
+    expect(result).toMatchObject({
+      manufacturer: "ОРИО",
+      sourceUrl: "https://orio.ru/" + slug,
+      color: "",
+    });
+    expect(result?.description.length).toBeGreaterThanOrEqual(MMARKET_MIN_DESCRIPTION_LEN);
+    expect(match(title + " 32 мм")).toBeNull();
+  });
+  it.each([
+    ["Сифон AC-30125 ORIO", "ac30125"],
+    ["Отражатель В4276 ОРИО", "b4276"],
+    ["Минисифон AB-2231 ORIO", "ab2231"],
+  ])("uses a color only when specified on the exact manufacturer's page: %s", (title, slug) => {
+    const result = match(title);
+    expect(result).toMatchObject({ color: "Белый", sourceUrl: "https://orio.ru/" + slug });
+    expect(result?.colorSources).toBeUndefined();
+    expect(match(title, { color: "Серый" })).toBeNull();
+  });
+  it("keeps dimensions, materials and product subtypes tied to their own article", () => {
+    expect(match("Трап ТО-3210 ОРИО")?.description).toContain("нержавеющей стали");
+    expect(match("Трап ТО-3110 ОРИО")?.description).toContain("Пластиковая");
+    expect(match("Сливной шланг ШСМП-450 ОРИО")?.description).toContain("450 см");
+    expect(match("Гибкая труба А-1012 ОРИО")).toBeNull();
+    expect(match("Манжета С-197 прямая ОРИО")).toBeNull();
+    expect(match("Трап горизонтальный ТО-2115 ОРИО")).toBeNull();
+    expect(match("Сифон для ванны А42589 ОРИО")).toBeNull();
+    expect(match("Сифон для раковины А10132 ОРИО")).toBeNull();
+    expect(match("Сифон для раковины А10152 ОРИО")).toBeNull();
+    expect(match("Сифон для мойки А50079 ОРИО")).toBeNull();
+    expect(match("Минисифон АВ-2232 ОРИО")).toBeNull();
+  });
   it("keeps the exact hose length without assuming color", () => {
     expect(match("Сливной шланг ШСМП-150см ОРИО", { model: "ШСМП-150 см" })).toMatchObject({
       model: "ШСМП-150",

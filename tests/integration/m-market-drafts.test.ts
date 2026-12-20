@@ -138,6 +138,19 @@ describeDb("MMarket private drafts", () => {
     ).rejects.toThrow();
     expect((await api.get({ productId })).revision).toBe(1);
     expect(await api.prepare({ targets })).toEqual({ created: 1, updated: 1, filled: 2 });
+    // Manufacturer sources use the exact catalogue model and may spell the
+    // same brand in another alphabet. A distinct brand is still a conflict.
+    const review = { brand: "OPPIO", checks: [], makerSource: "", categoryHint: "" };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId, organizationId: org.id },
+      data: { review },
+    });
+    const conflictRows = await api.summaries({ productIds });
+    expect(conflictRows.find((row) => row.productId === productId)?.reference).toBeUndefined();
+    await prisma.mMarketDraft.updateMany({
+      where: { productId, organizationId: org.id },
+      data: { review: { ...review, brand: "ORIO" } },
+    });
     const rows = await api.summaries({ productIds });
     const current = rows.map(({ productId, revision }) => ({ productId, revision }));
     const references = rows.map(({ reference, productId }) => {
@@ -894,10 +907,10 @@ describeDb("MMarket private drafts", () => {
     const { draftSpecTemplates } = await import("@/server/services/mMarketDraftTemplates");
     const productId = product.id;
     expect(draftSpecTemplates.map((t) => t.category.id)).toEqual([
-      3016, 4037, 3882, 3927, 4273, 2952, 3019, 3087, 3195, 3883, 3887, 3888, 3889, 3890, 3894,
-      3903, 3904, 3905, 3906, 3907, 3908, 3913, 3914, 3916, 3917, 3918, 3919, 3920, 3922, 3923,
-      3929, 3931, 3932, 3935, 3939, 3940, 3946, 3947, 3948, 3949, 3999, 4032, 4082, 4513, 4542,
-      4550,
+      3016, 4037, 3882, 3927, 4273, 2952, 3018, 3019, 3087, 3195, 3883, 3887, 3888, 3889, 3890,
+      3894, 3903, 3904, 3905, 3906, 3907, 3908, 3913, 3914, 3916, 3917, 3918, 3919, 3920, 3922,
+      3923, 3929, 3931, 3932, 3935, 3936, 3939, 3940, 3946, 3947, 3948, 3949, 3950, 3951, 3997,
+      3998, 3999, 4032, 4082, 4513, 4542, 4550,
     ]);
     const before = await snapshot();
     const templates = await prisma.categoryAttributeTemplate.findMany();

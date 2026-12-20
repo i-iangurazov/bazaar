@@ -76,7 +76,7 @@ const readManagedLocalImage = async (sourceUrl: string): Promise<DownloadedImage
   }
 };
 
-const loadImageForPrompt = async (rawUrl: string) => {
+const loadImageForPrompt = async (rawUrl: string, options?: { minTimeoutMs: number }) => {
   const normalizedUrl = normalizeProductImageUrl(rawUrl);
   if (!normalizedUrl) {
     return null;
@@ -90,7 +90,7 @@ const loadImageForPrompt = async (rawUrl: string) => {
     return null;
   }
 
-  return downloadRemoteImage(normalizedUrl);
+  return downloadRemoteImage(normalizedUrl, options);
 };
 
 const toDataUrl = (image: DownloadedImage) =>
@@ -224,7 +224,8 @@ export const prepareProductAiImage = async (url: string) => {
 
 // Read small nameplates without changing the catalog image. Keep the overview for context.
 export const prepareProductLabelViews = async (url: string) => {
-  const image = await loadImageForPrompt(url);
+  // MMarket reads the full-resolution label. Large originals may outlast a quick preview.
+  const image = await loadImageForPrompt(url, { minTimeoutMs: 12_000 });
   if (!image || image.buffer.length > 10 * 1024 * 1024) return [];
   const source = sharp(image.buffer, { pages: 1, limitInputPixels: 40_000_000 }).rotate();
   const { data, info } = await source

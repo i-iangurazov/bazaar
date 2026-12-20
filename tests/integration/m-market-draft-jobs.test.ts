@@ -23,7 +23,9 @@ vi.mock("@/server/services/aiProvider", async (importOriginal) => ({
 }));
 vi.mock("@/server/services/productAiImages", async (importOriginal) => ({
   ...(await importOriginal<typeof ProductAiImages>()),
-  prepareProductLabelViews: async () => ["data:image/jpeg;base64,abc"],
+  prepareProductLabelViews: async (url: string) => [
+    "data:image/jpeg;base64," + Buffer.from(url).toString("base64"),
+  ],
 }));
 
 const modelResponse = () =>
@@ -83,7 +85,7 @@ async function setup(count = 1) {
     unit: product.unit,
     baseUnitId: product.baseUnitId,
     name: "Отвёртка A-16",
-    photoUrl: "https://example.invalid/identity.jpg",
+    photoUrl: "https://example.invalid/identity-" + i + ".jpg",
   }));
   await prisma.product.createMany({ data: additional });
   await prisma.storeProduct.createMany({

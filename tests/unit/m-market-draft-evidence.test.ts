@@ -140,6 +140,67 @@ describe("MMarket evidence before draft fill", () => {
     expect(check("Клапан VX-27").content.model).toBe("");
     expect(check("Клапан VX‑42").content.model).toBe("VX-42");
   });
+  it("recognizes exact single-token transliteration without accepting OCR lookalikes", () => {
+    const title = "Сифон для раковины А32019 ОРИО РОССИЯ";
+    const observation = {
+      ...sample,
+      type: "Сифон для раковины",
+      category: "Сифоны",
+      model: "А32019",
+      brand: "ORIO",
+      label: "ORIO А32019",
+    };
+    expect(reconcileDraft(title, [], observation, true).review.checks).toEqual([]);
+    for (const brand of ["OPPIO", "ОРНО"]) {
+      expect(
+        reconcileDraft(
+          title,
+          [],
+          { ...observation, brand, label: brand + " А32019" },
+          true,
+        ).review.checks.some((issue) => issue.kind === "brand"),
+      ).toBe(true);
+    }
+    expect(
+      reconcileDraft(
+        title,
+        [],
+        { ...observation, model: "А32020", label: "ORIO А32020" },
+        true,
+      ).review.checks.some((issue) => issue.kind === "model"),
+    ).toBe(true);
+  });
+
+  it("matches the exact tubular heating element abbreviation without suppressing electrical or model checks", () => {
+    const title = "ТЭН для водонагревателя 1200W ТП-081";
+    const observation = {
+      ...sample,
+      type: "трубчатый нагревательный элемент",
+      category: "нагревательный элемент",
+      model: "ТП-081",
+      brand: "",
+      label: "ТП-081",
+      rating: "",
+    };
+    expect(reconcileDraft(title, [], observation, true).review.checks).toEqual([
+      { kind: "unreadable", title: "1200 W", photo: "" },
+    ]);
+    const mismatch = reconcileDraft(
+      title,
+      [],
+      { ...observation, model: "ТП-086", label: "ТП-086 2000W", rating: "2000W" },
+      true,
+    );
+    expect(mismatch.review.checks.map((issue) => issue.kind)).toEqual(["model", "rating"]);
+    for (const type of ["плоский нагревательный элемент", "прокладка для ТЭН"]) {
+      expect(
+        reconcileDraft(title, [], { ...observation, type }, true).review.checks.some(
+          (issue) => issue.kind === "identity",
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("does not trust mismatched usage, color, brand or unrelated images", () => {
     expect(check("Клапан для воды", { type: "Клапан для газа" }).review.checks[0].kind).toBe(
       "identity",

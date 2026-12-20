@@ -37,7 +37,7 @@ import {
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
 import { localDraftFacts } from "./mMarketLocalFacts";
 import { publicDraftReference } from "./mMarketPublicReferences";
-import { possibleBrand } from "./mMarketDraftEvidence";
+import { possibleBrand, sameTransliteratedBrand } from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
 import { normalizeProductImageUrl } from "./productImageStorage";
 import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
@@ -552,7 +552,9 @@ function referenceFor({ draft, source, stale, variants, barcodes }: CatalogItem)
   if (
     review &&
     (review.checks.length ||
-      (review.brand && draftBrandKey(review.brand) !== draftBrandKey(ref.brand)))
+      (review.brand &&
+        draftBrandKey(review.brand) !== draftBrandKey(ref.brand) &&
+        !sameTransliteratedBrand(review.brand, ref.brand)))
   )
     return;
   const color = !draft.color && ref.colorSources?.length ? ref.color : "";
