@@ -36,7 +36,7 @@ import {
   requiresCategoryContext,
 } from "./mMarketDraftCatalog";
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
-import { localDraftFacts } from "./mMarketLocalFacts";
+import { isDraftVariantDesignation, localDraftFacts } from "./mMarketLocalFacts";
 import { publicDraftReference } from "./mMarketPublicReferences";
 import { possibleBrand, sameTransliteratedBrand } from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
@@ -150,7 +150,7 @@ async function templates(organizationId: string, db: Prisma.TransactionClient = 
     if (!localNames.has(category.name))
       labels.set(category.name, new Map(fields.map((d) => [normalizeSpecLabel(d.labelRu), d.key])));
   }
-  const categories = [...labels]
+  const configuredCategories = [...labels]
     .filter(
       ([name, map]) =>
         name.trim() &&
@@ -160,7 +160,16 @@ async function templates(organizationId: string, db: Prisma.TransactionClient = 
         MMARKET_BASE_TEMPLATE_DEFINITIONS.every((d) => map.has(normalizeSpecLabel(d.labelRu))),
     )
     .map(([name]) => name);
-  return { labels, categories, localCategories: categories.filter((name) => localNames.has(name)) };
+  // The API requires the four base specs for every public category. A Bazaar
+  // attribute template only supplies defaults; its absence is not an export error.
+  const categories = [
+    ...new Set([...configuredCategories, ...draftCategories.map((row) => row.name)]),
+  ];
+  return {
+    labels,
+    categories,
+    localCategories: configuredCategories.filter((name) => localNames.has(name)),
+  };
 }
 
 function pendingCheck(draft: MMarketDraft) {
@@ -590,7 +599,8 @@ function referenceFor({ draft, source, stale, variants, barcodes }: CatalogItem)
     draft.photoUrls.length ||
     draft.listingTitle ||
     draft.makerConfirmation ||
-    !draft.model
+    !draft.model ||
+    isDraftVariantDesignation(draft.model)
   )
     return;
   const ref = publicDraftReference(
@@ -743,6 +753,10 @@ export async function editDraft(
         ? { verified: { userId: scope.userId, at: new Date().toISOString() } }
         : {}),
     };
+    if (changedTitle || target.content.manufacturer !== draft.manufacturer) {
+      delete review.makerKind;
+      review.makerSource = "";
+    }
   }
   let proof: Prisma.InputJsonObject | undefined;
   if (target.reference) {
@@ -831,11 +845,21 @@ export async function fillDraft(scope: Scope, target: Target) {
         if (proposal.content[key]) content[key] = proposal.content[key];
       }
     }
+    if (
+      untouched(draft) &&
+      isDraftVariantDesignation(content.model) &&
+      proposal.content.model &&
+      !isDraftVariantDesignation(proposal.content.model) &&
+      !proposal.review.checks.length
+    ) {
+      content.model = proposal.content.model;
+    }
     if (!content.category || (inheritedLabel && !proposal.content.category)) {
       const matched = proposeCatalogCategory(name, content.type, proposal.review.categoryHint);
       if (matched && !requiresCategoryContext(matched.name)) content.category = matched.name;
     }
     const filled = draftFields.filter((key) => content[key] !== draft[key]);
+    const { makerKind, ...proposalReview } = proposal.review;
     const verified = draft.review ? draftReview.parse(draft.review).verified : undefined;
     const reset =
       !!(draft.makerConfirmation || verified) &&
@@ -851,7 +875,8 @@ export async function fillDraft(scope: Scope, target: Target) {
       reset
         ? freshIdentityReview(content, proposal.review.checks, filled)
         : {
-            ...proposal.review,
+            ...proposalReview,
+            ...(filled.includes("manufacturer") && makerKind ? { makerKind } : {}),
             filled,
             ...(verified && !proposal.review.checks.length ? { verified } : {}),
           },
@@ -1151,11 +1176,12 @@ export async function draftMatches(scope: Scope) {
         ? (draftCategory(draft.category, draft.categoryId)?.id ?? null)
         : null;
       const check = draft && pendingCheck(draft);
+      const exactModel = draft && !isDraftVariantDesignation(draft.model) ? draft.model : "";
       if (draft) {
         const eligible = !!(
           canConfirm(draft, stale, brand) &&
           categoryId &&
-          draft.model &&
+          exactModel &&
           draft.type &&
           draft.color
         );
@@ -1168,7 +1194,7 @@ export async function draftMatches(scope: Scope) {
           });
       }
       const reviewed =
-        draft && makerReference(draft, hash)
+        draft && exactModel && makerReference(draft, hash)
           ? confirmedCatalogue.parse(draft.makerConfirmation)
           : null;
       rows.push({
@@ -1177,7 +1203,7 @@ export async function draftMatches(scope: Scope) {
         title: source.name,
         brand,
         categoryId,
-        model: draft?.model ?? "",
+        model: exactModel,
         type: draft?.type ?? "",
         color: draft?.color ?? "",
         barcodes: barcodes?.map((b) => b.value) ?? [],

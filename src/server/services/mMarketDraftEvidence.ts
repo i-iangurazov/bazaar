@@ -3,6 +3,7 @@ import {
   MMARKET_MIN_DESCRIPTION_LEN,
   draftContent,
   draftReview,
+  manufacturerInput,
   type DraftReview,
 } from "@/lib/mMarketDraft";
 import { normalizeSpecLabel } from "./mMarketCatalogFields";
@@ -270,6 +271,34 @@ export function possibleBrand(name: string) {
   return /^(?:IP|ГОСТ|DIN|ISO|LED|USB|IEC|EN|ППР|ПВХ|УЗО|ТЭН)$/u.test(suffix) ? "" : suffix;
 }
 
+// MMarket accepts a readable trade brand in its free-form producer field.
+// A country, generic packaging phrase, standard or product type is not a brand.
+function verifiedPhotoBrand(observation: Observation, label: string) {
+  const { brand, manufacturer, makerSource, model, type, category } = observation;
+  const key = normalize(brand)
+    .replace(/[^\p{L}\d]+/gu, " ")
+    .trim();
+  if (
+    !manufacturerInput.safeParse(brand).success ||
+    !supported(label, brand) ||
+    makerSource ||
+    (manufacturer &&
+      normalizeSpecLabel(manufacturer) !== normalizeSpecLabel(brand) &&
+      !sameTransliteratedBrand(manufacturer, brand)) ||
+    (model && modelKey(brand) === modelKey(model)) ||
+    supported(type, brand) ||
+    supported(category, brand) ||
+    /^(?:made in .+|(?:p r c|prc|китай|china|россия|russia|турция|turkey|türkiye|кыргызстан|kyrgyzstan|казахстан|kazakhstan|узбекистан|uzbekistan|германия|germany|италия|italy|rf|рф|eu|сша|usa)|без бренда|no brand|unbranded|none|unknown|not specified|неизвестен|неизвестно|производитель|изготовитель|марка|бренд|brand|manufacturer|товар|изделие|factory|завод|original|оригинал|professional(?: tools)?|industrial(?: tools)?|tools|quality|top quality|super quality|standard|pro|universal|универсальный|модель|model|s2|cr v|crv|hss|abs|pp|pvc|пвх|ппр|[a-zа-я] \d+)$/iu.test(
+      key,
+    ) ||
+    /^(?:ip|гост|din|iso|iec|en|eac|ce|ul|ccc|rohs|tuv|tüv|usb|led|smd|mpa|pn|dn)(?:\s*\d+.*)?$/iu.test(
+      key,
+    )
+  )
+    return "";
+  return brand;
+}
+
 export function reconcileDraft(
   name: string,
   categories: string[],
@@ -380,6 +409,15 @@ export function reconcileDraft(
   }
   const blocked = checks.some((check) => check.kind !== "brand");
   const category = matchDraftCategory(name, o.type, o.category, categories);
+  const photoBrand = hasPhoto && !checks.length ? verifiedPhotoBrand(o, label) : "";
+  const producer = checks.length ? "" : maker || titleMaker || photoBrand;
+  const makerKind = !producer
+    ? undefined
+    : maker
+      ? "label-manufacturer"
+      : titleMaker
+        ? "source-manufacturer"
+        : "label-brand";
   const content = draftContent.parse({
     category,
     type: blocked ? "" : o.type,
@@ -388,14 +426,15 @@ export function reconcileDraft(
     model: checks.some((check) => check.kind === "model")
       ? ""
       : titleModel || (blocked ? "" : photoModel),
-    manufacturer: checks.length ? "" : titleMaker || maker,
+    manufacturer: producer,
   });
   return {
     content,
     review: draftReview.parse({
       checks,
-      brand,
+      brand: makerKind === "label-brand" ? photoBrand : brand,
       makerSource: maker ? o.makerSource : titleMaker ? name.slice(0, 500) : "",
+      ...(makerKind ? { makerKind } : {}),
       categoryHint: content.category ? "" : o.category,
     }),
   };

@@ -1037,6 +1037,11 @@ export function Editor({
                         >
                           {t("makerReference", { host: draft.makerReference.host })}
                         </a>
+                      ) : draft.review?.makerKind === "label-brand" &&
+                        draft.content.manufacturer === original?.content.manufacturer ? (
+                        <span className="mt-1 block break-words text-xs text-muted-foreground">
+                          {t("brandFromPhoto", { name: draft.review.brand })}
+                        </span>
                       ) : draft.review &&
                         (draft.review.makerSource ||
                           (!draft.content.manufacturer && draft.review.brand)) ? (

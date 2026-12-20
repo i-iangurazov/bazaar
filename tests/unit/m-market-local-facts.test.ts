@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { draftContent, MMARKET_MIN_DESCRIPTION_LEN, type DraftContent } from "@/lib/mMarketDraft";
-import { localDraftFacts } from "@/server/services/mMarketLocalFacts";
+import { isDraftVariantDesignation, localDraftFacts } from "@/server/services/mMarketLocalFacts";
 import { catalogCategory } from "@/server/services/mMarketDraftCatalog";
 
 const blank: DraftContent = Object.freeze({
@@ -38,6 +38,32 @@ describe("MMarket local draft facts", () => {
     ["Крышка унитаза Су87", "СУ87"],
   ])("keeps the exact series instead of a rating: %s", (name, model) => {
     expect(localDraftFacts(name, blank).model).toBe(model);
+  });
+  it.each([
+    ["Переход сварной 120/80", "Размер 120/80"],
+    ["Канал. Тройник 50х32 45 градусов (сер) ПРИМЕР", "Размер 50х32 45 градусов"],
+    ["Канал. Крестовина 75x50x50 90°", "Размер 75x50x50 90°"],
+    ["ПП-Труба 50/250 (Оранж)", "Размер 50/250"],
+    ["Канал. труба 50/1000", "Размер 50/1000"],
+    ["Труба ДУ20", "Размер ДУ20"],
+    ["Фланец DN 50", "Размер DN 50"],
+    ["Муфта диаметр 25 мм", "Размер диаметр 25 мм"],
+    ["Перчатки размер 10", "Размер 10"],
+    ["Комбинированный накидной ключ 15×15 мм", "Размер 15×15 мм"],
+    ["Сверло по металлу 5,5 мм", "Размер 5,5 мм"],
+    ["Бур по бетону 6*160", "Размер 6*160"],
+  ])("preserves the explicit variant without inventing a model or unit: %s", (title, model) => {
+    const patch = localDraftFacts(title, blank);
+    expect(patch.model).toBe(model);
+    expect(isDraftVariantDesignation(model)).toBe(true);
+    expect(localDraftFacts(title, { ...blank, ...patch })).toEqual({});
+  });
+  it("keeps real models ahead of size designations and respects conflicting types", () => {
+    expect(isDraftVariantDesignation("HS-120")).toBe(false);
+    expect(localDraftFacts("Переход сварной 120/80 HS-120", blank).model).toBe("HS-120");
+    const title = "Переход сварной 120/80";
+    expect(localDraftFacts(title, { ...blank, model: "A-25" }).model).toBeUndefined();
+    expect(localDraftFacts(title, { ...blank, type: "Клапан" }).model).toBeUndefined();
   });
   it.each([
     "Бита бейсбольная",
@@ -118,7 +144,27 @@ describe("MMarket local draft facts", () => {
     "Сифон А-1234 К-30000",
     "Кран А-1234/А-1235",
     "Шланг 200см",
-  ])("does not treat sizes, ratings or competing codes as models in %s", (title) => {
+    "Переход сварной 120/80 или 120/90",
+    "Переход сварной 120/80 / 120/90",
+    "Переход сварной 120/80 100/90",
+    "Переход сварной 120/80 ZY-456",
+    "Переход сварной 120/80 аналог",
+    "Переход сварной 120/80 PN16",
+    "Переход сварной 120/80/40",
+    "Переход сварной 120/0",
+    "Переход сварной 120",
+    "Труба DN20 DN25",
+    "Труба DN20 или DN25",
+    "Канал. Отвод 5045гр",
+    "Тройник 15",
+    "Кран 100 Вт",
+    "Тэн 1500W",
+    "Водонагреватель 1500 Вт",
+    "Лейка 999",
+    "Перчатки размер 8-10",
+    "Муфта 20/25",
+    "Маслостойкий шланг 25/1.6",
+  ])("rejects bare sizes, unrelated ratings and competing codes in %s", (title) => {
     expect(localDraftFacts(title, blank).model).toBeUndefined();
   });
 

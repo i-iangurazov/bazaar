@@ -139,6 +139,7 @@ const types: [prefix: string, purpose?: string, label?: string][] = [
     "Клипса для канализационной трубы",
   ],
   ["Канал. Муфта", "Соединяет участки канализационной трубы.", "Канализационная муфта"],
+  ["Канал. Труба", "", "Канализационная труба"],
   [
     "Канал. Переходник",
     "Позволяет состыковать участки канализации разных диаметров.",
@@ -766,8 +767,8 @@ function titleColor(text: string) {
   if (found.size === 1) return [...found][0];
 }
 
-// Ratings (PN, DN, IP, breaker curves), bare sizes and compatibility codes
-// must not become models. Do not pick one of several possible variants.
+// A manufacturer model takes priority over the fallback variant below.
+// Ratings, bare sizes and compatibility codes aren't manufacturer models.
 function titleModel(name: string) {
   if (
     /креплени[ея] для|насадка на |чехол|запчаст|ремкомплект|для модели|совместим|аналог|переходник для|(?:для|под) [а-яa-z]{1,6}-?\d|(?:для|под) (?:модел[иья] |ушм |насоса |дрели |пилы |фильтра )[а-яa-z]{1,6}-?\D?\d|^(?:фильтр|прокладка|кабель|заглушка|крышка|насадка|чехол|картридж|запчасть) .*для |комплект|набор/iu.test(
@@ -808,6 +809,34 @@ function titleModel(name: string) {
   if (new Set(candidates).size === 1) return candidates[0];
 }
 
+const variantPrefix = "Размер ";
+export const isDraftVariantDesignation = (value: string) =>
+  value.trim().toLowerCase().startsWith(variantPrefix.toLowerCase());
+
+// The marketplace also accepts an explicit variant in its model field.
+// Capture the literal designation, including the angle on an angled fitting.
+// Never infer a unit, turn an unrelated rating into a size or choose one option.
+const variantTitles = [
+  /^(?:переход сварной|муфта чугунная переходная|переход бочонок желтый|футорка(?: желтый| нержавейка)?|ерш переход(?: хром)?|пп-труба|канал\. (?:труба|переходник)) ([1-9]\d{1,3}[/хx×][1-9]\d{1,3}(?: ?мм)?)$/iu,
+  /^канал\. (?:тройник|крестовина|(?:универсальный )?(?:полу)?отвод) ([1-9]\d{1,2}(?:[/хx×][1-9]\d{1,2}){0,2} (?:15|30|45|67|87|90) ?(?:°|гр\.?|градус(?:а|ов)?))$/iu,
+  /^(?:труба(?: гор\.вода| ппр| ppr)?|кран(?: шаровой)?|фланец|муфта|переход сварной|тройник|вентиль|уголок|шланг) ((?:dn|ду|ø|диаметр) ?[1-9]\d{0,3}(?: ?мм)?)$/iu,
+  /^(?:комбинированный (?:рожковый|накидной) ключ|сверло по (?:бетону|металлу|дереву)|алмазная коронка по керамике) ([1-9]\d{0,2}(?:[.,]\d+|[хx×][1-9]\d{0,2})? ?мм)$/iu,
+  /^(?:бур по бетону|анкер(?: золотой)?) ([1-9]\d{0,2}[хx×*][1-9]\d{1,3}(?: ?мм)?)$/iu,
+  /^(?:перчатки|перчатка|муфта|труба|фланец|шланг|уголок|тройник) размер ([1-9]\d{0,3}(?: ?мм)?)$/iu,
+];
+
+function titleVariant(title: string) {
+  // A trailing colour or plain wordmark is not part of a dimension.
+  // Keep any additional code, number or choice in the input so it fails closed.
+  const core = title
+    .replace(/ (?!(?:ГРАДУС|РАЗМЕР|НАБОР|КОМПЛЕКТ|АНАЛОГ))[А-ЯЁA-Z]{3,24}$/u, "")
+    .replace(/ (?:\((?:сер|серый|оранж)\)|серый|сер|оранж\.)$/iu, "");
+  for (const pattern of variantTitles) {
+    const size = pattern.exec(core)?.[1];
+    if (size) return variantPrefix + size;
+  }
+}
+
 type LocalFacts = Partial<Omit<DraftContent, "manufacturer">>;
 export function localDraftFacts(name: string, current: DraftContent): LocalFacts {
   const title = name.trim().replace(/\s+/gu, " ");
@@ -816,7 +845,9 @@ export function localDraftFacts(name: string, current: DraftContent): LocalFacts
   if (!/[а-я]{3}/u.test(text)) return {};
   const patch: LocalFacts = {};
   const match = classify(text);
-  if (match && (!current.type.trim() || normalize(current.type.trim()) === normalize(match.type))) {
+  const compatible =
+    match && (!current.type.trim() || normalize(current.type.trim()) === normalize(match.type));
+  if (compatible) {
     const { type } = match;
     const isDrain = siphon.test(text) || floorDrain.test(text) || drainValve.test(text);
     if (!current.type.trim()) patch.type = type;
@@ -840,7 +871,7 @@ export function localDraftFacts(name: string, current: DraftContent): LocalFacts
     if (color) patch.color = color;
   }
   if (!current.model.trim()) {
-    const model = titleModel(title);
+    const model = titleModel(title) ?? (compatible ? titleVariant(title) : undefined);
     if (model) patch.model = model;
   }
   return patch;

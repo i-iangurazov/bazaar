@@ -805,6 +805,38 @@ describeDb("MMarket private drafts", () => {
     expect(await snapshot()).toEqual(before);
     expect(provider).not.toHaveBeenCalled();
   });
+  it("fills the marketplace producer from readable brand evidence without declaring a factory", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name: "Отвёртка A-16 ACME", photoUrl: "https://images.example.test/brand.jpg" },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    provider.mockResolvedValueOnce(
+      responseFor({
+        ...suggestion,
+        ...evidence,
+        manufacturer: "",
+        brand: "ACME",
+        label: "ACME A-16",
+      }),
+    );
+    await api.fill({ productId, revision: 1, allowProvider: true });
+    const item = await api.get({ productId });
+    expect(item.content.manufacturer).toBe("ACME");
+    expect(item.review).toMatchObject({
+      brand: "ACME",
+      makerKind: "label-brand",
+      makerSource: "",
+      checks: [],
+    });
+    expect(item.makerReference).toBeNull();
+    expect((await api.list(ids))[0].missing).not.toContain("manufacturer");
+    expect(await snapshot()).toEqual(before);
+    expect(provider).toHaveBeenCalledOnce();
+  });
   it.each(["Электрика", "Освещение"])(
     "requires an explicit choice for %s, including a legacy automatic leaf",
     async (category) => {
@@ -1033,7 +1065,7 @@ describeDb("MMarket private drafts", () => {
     expect(provider).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("applies the verified draft templates by leaf without populating fields or changing organization settings", async () => {
+  it("supports the base specs for every public leaf without populating fields or changing organization settings", async () => {
     const { api, ids, product, org } = await setup();
     const { draftSpecTemplates } = await import("@/server/services/mMarketDraftTemplates");
     const productId = product.id;
@@ -1081,9 +1113,25 @@ describeDb("MMarket private drafts", () => {
     await prisma.categoryAttributeTemplate.create({
       data: { organizationId: org.id, category: "Фонари", attributeKey: def.key },
     });
-    expect((await api.get({ productId })).templateCheck).toBe(true);
+    expect((await api.get({ productId })).templateCheck).toBe(false);
     await prisma.attributeDefinition.update({ where: { id: saved.id }, data: { isActive: false } });
-    expect((await api.list(ids))[0].templateCheck).toBe(true);
+    expect((await api.list(ids))[0].templateCheck).toBe(false);
+    const otherLeaf = (await api.categories()).find(
+      (choice) => !draftSpecTemplates.some((template) => template.category.id === choice.id),
+    )!;
+    const current = await api.get({ productId });
+    await api.edit({
+      productId,
+      revision: current.revision,
+      hash: current.hash,
+      categoryId: otherLeaf.id,
+      content: { ...current.content, category: otherLeaf.name },
+    });
+    expect((await api.get({ productId })).categories).toContain(otherLeaf.name);
+    expect((await api.list(ids))[0]).toMatchObject({ categoryCheck: false, templateCheck: false });
+    expect(
+      await prisma.categoryAttributeTemplate.count({ where: { organizationId: org.id } }),
+    ).toBe(templates.filter((entry) => entry.organizationId === org.id).length + 1);
     expect(fetch).not.toHaveBeenCalled();
   });
 

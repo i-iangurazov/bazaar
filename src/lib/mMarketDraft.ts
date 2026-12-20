@@ -55,6 +55,7 @@ export const draftReview = z
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),
     brand: z.string().max(250),
     makerSource: z.string().max(500),
+    makerKind: z.enum(["label-brand", "label-manufacturer", "source-manufacturer"]).optional(),
     categoryHint: z.string().max(250),
     checks: z
       .array(
