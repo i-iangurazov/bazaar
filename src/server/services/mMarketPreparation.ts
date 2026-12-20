@@ -10,7 +10,7 @@ import { mMarketSellingPrices } from "./mMarketSellingPrice";
 
 const MIN_NAME_LENGTH = 7;
 const MAX_NAME_LENGTH = 250;
-const READ_BATCH_SIZE = 1_000;
+const READ_BATCH_SIZE = 2_000;
 
 type PreparationIssue =
   | "missingSku"
@@ -49,29 +49,40 @@ type CandidateStock = {
   hasBaseStock: boolean;
   hasVariantStock: boolean;
 };
+type CatalogStock = CandidateStock & { unavailableQuantity: number | null };
 
+// Compute positive stock and unavailable membership in one scoped traversal.
+// A variant with positive stock still blocks a base-only listing. Preserve the
+// distinction between absent base stock and a base stock record with zero.
 const loadCandidateStock = (
   tx: Prisma.TransactionClient,
   organizationId: string,
   storeIds: string[],
-) =>
-  tx.$queryRaw<CandidateStock[]>`
-    SELECT stock."productId", stock."storeId",
-      max(stock."onHand") FILTER (WHERE stock."variantId" IS NULL) AS quantity,
-      bool_or(stock."variantId" IS NULL) AS "hasBaseStock",
-      bool_or(stock."variantId" IS NOT NULL) AS "hasVariantStock"
-    FROM "InventorySnapshot" AS stock
-    JOIN "StoreProduct" AS membership
-      ON membership."storeId" = stock."storeId" AND membership."productId" = stock."productId"
-    JOIN "Product" AS product ON product.id = stock."productId"
+  productIds?: string[],
+) => tx.$queryRaw<CatalogStock[]>`
+    SELECT membership."productId", membership."storeId",
+      max(stock."onHand") FILTER (
+        WHERE stock."variantId" IS NULL AND stock."variantKey" = 'BASE'
+          AND stock."onHand" > 0 AND stock."onHand" < 'Infinity'::float8
+      ) AS quantity,
+      coalesce(bool_or(stock."variantId" IS NULL AND stock."variantKey" = 'BASE'
+        AND stock."onHand" > 0 AND stock."onHand" < 'Infinity'::float8), false) AS "hasBaseStock",
+      coalesce(bool_or(stock."variantId" IS NOT NULL AND variant."isActive"
+        AND stock."onHand" > 0 AND stock."onHand" < 'Infinity'::float8), false) AS "hasVariantStock",
+      max(stock."onHand") FILTER (
+        WHERE stock."variantId" IS NULL AND stock."variantKey" = 'BASE'
+      ) AS "unavailableQuantity"
+    FROM "StoreProduct" AS membership
+    JOIN "Product" AS product ON product.id = membership."productId"
+      AND product."organizationId" = membership."organizationId" AND NOT product."isDeleted"
+    LEFT JOIN "InventorySnapshot" AS stock
+      ON stock."storeId" = membership."storeId" AND stock."productId" = membership."productId"
     LEFT JOIN "ProductVariant" AS variant
       ON variant.id = stock."variantId" AND variant."productId" = product.id
-    WHERE stock."storeId" IN (${Prisma.join(storeIds)})
+    WHERE membership."storeId" IN (${Prisma.join(storeIds)})
       AND membership."organizationId" = ${organizationId} AND membership."isActive"
-      AND product."organizationId" = membership."organizationId" AND NOT product."isDeleted"
-      AND stock."onHand" > 0 AND stock."onHand" < 'Infinity'::float8
-      AND ((stock."variantId" IS NULL AND stock."variantKey" = 'BASE') OR variant."isActive")
-    GROUP BY stock."productId", stock."storeId"
+      ${productIds ? Prisma.sql`AND membership."productId" IN (${Prisma.join(productIds)})` : Prisma.empty}
+    GROUP BY membership."productId", membership."storeId"
   `;
 
 const loadPhotoLinks = (
@@ -118,6 +129,7 @@ export async function withPreparationSnapshot<T>(
     offers: Map<string, Offer>,
   ) => Promise<T>,
   includeUnavailable = false,
+  scopedProductIds?: string[],
 ): Promise<T> {
   await assertMarketplaceFeature(organizationId);
 
@@ -154,32 +166,23 @@ export async function withPreparationSnapshot<T>(
       if (!stores.length) return finish();
 
       const storeIds = stores.map(({ id }) => id);
-      const stockRows = await loadCandidateStock(tx, organizationId, storeIds);
+      if (scopedProductIds && !scopedProductIds.length) return finish();
+      const stockRows = await loadCandidateStock(tx, organizationId, storeIds, scopedProductIds);
       const stockByProduct = new Map<string, CandidateStock[]>();
-      for (const stock of stockRows) {
-        const previous = stockByProduct.get(stock.productId) ?? [];
-        previous.push(stock);
-        stockByProduct.set(stock.productId, previous);
-      }
-      // Keep the working assortment visible even before an inventory record exists.
       const inactiveStock = new Map<string, PreparationRow["unavailable"]>();
-      if (includeUnavailable) {
-        const entries = await tx.$queryRaw<
-          { productId: string; storeId: string; quantity: number | null }[]
-        >`
-         SELECT m."productId",m."storeId",i."onHand" AS quantity
-         FROM "StoreProduct" m INNER JOIN "Product" p ON p.id=m."productId" AND p."organizationId"=m."organizationId"
-         LEFT JOIN "InventorySnapshot" i ON i."productId"=p.id AND i."storeId"=m."storeId" AND i."variantKey"='BASE' AND i."variantId" IS NULL
-         WHERE m."organizationId"=${organizationId} AND m."isActive" AND NOT p."isDeleted"
-           AND m."storeId" IN (${Prisma.join(storeIds)}) AND (i."onHand" IS NULL OR i."onHand"<=0)
-         ORDER BY m."productId",m."storeId"`;
-        for (const entry of entries) {
-          const stock = stockByProduct.get(entry.productId) ?? [];
-          if (stock.some((x) => x.storeId === entry.storeId)) continue;
-          stockByProduct.set(entry.productId, stock);
-          const list = inactiveStock.get(entry.productId) ?? [];
-          list.push({ storeId: entry.storeId, quantity: entry.quantity });
-          inactiveStock.set(entry.productId, list);
+      for (const { unavailableQuantity, ...stock } of stockRows) {
+        if (stock.hasBaseStock || stock.hasVariantStock) {
+          const previous = stockByProduct.get(stock.productId) ?? [];
+          previous.push(stock);
+          stockByProduct.set(stock.productId, previous);
+        } else if (
+          includeUnavailable &&
+          (unavailableQuantity === null || unavailableQuantity <= 0)
+        ) {
+          if (!stockByProduct.has(stock.productId)) stockByProduct.set(stock.productId, []);
+          const list = inactiveStock.get(stock.productId) ?? [];
+          list.push({ storeId: stock.storeId, quantity: unavailableQuantity });
+          inactiveStock.set(stock.productId, list);
         }
       }
       const productIds = [...stockByProduct.keys()];

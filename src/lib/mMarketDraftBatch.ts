@@ -2,7 +2,7 @@ import { z } from "zod";
 import { draftBatchLimit, type DraftSummary } from "./mMarketDraft";
 
 export const draftActions = ["prepare", "create", "match", "fill"] as const;
-const batchSlot = z
+export const draftSlotSchema = z
   .object({
     action: z.enum(draftActions),
     productId: z.string().min(1).max(200),
@@ -23,7 +23,7 @@ const batchSlot = z
       .optional(),
   })
   .strict();
-export type DraftSlot = z.infer<typeof batchSlot>;
+export type DraftSlot = z.infer<typeof draftSlotSchema>;
 type Failure = NonNullable<DraftSlot["issue"]>;
 export type DraftAction = DraftSlot["action"];
 type Target = Pick<DraftSlot, "productId" | "revision">;
@@ -50,7 +50,7 @@ export function readDraftCheckpoint(key: string): DraftSlot[] {
   if (!key) return [];
   try {
     const saved = sessionStorage.getItem(key);
-    return saved ? z.array(batchSlot).parse(JSON.parse(saved)) : [];
+    return saved ? z.array(draftSlotSchema).parse(JSON.parse(saved)) : [];
   } catch {
     return [];
   }

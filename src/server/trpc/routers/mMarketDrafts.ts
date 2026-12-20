@@ -1,6 +1,15 @@
 import { startDraftJob, readDraftJob, cancelDraftJob } from "@/server/services/mMarketDraftJobs";
 import { assertAiConsent } from "@/server/services/aiPrivacy";
 import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import {
+  readMMarketCatalogPage,
+  readMMarketCatalogSelection,
+  refreshMMarketCatalog,
+} from "@/server/services/mMarketCatalogGateway";
+import { catalogPageSchema, catalogSelectionSchema } from "@/lib/mMarketCatalogPage";
+import { workspacePageSchema, workspaceActionSchema } from "@/lib/mMarketWorkspacePage";
+import { mMarketCatalogLocalRouter } from "./mMarketCatalogLocal";
+import { readWorkspacePage, readWorkspaceAction } from "@/server/services/mMarketWorkspacePage";
 import { z } from "zod";
 import { draftCategories } from "@/server/services/mMarketDraftCatalog";
 import { assertMarketplaceFeature } from "@/server/services/marketplaceSubscription";
@@ -68,22 +77,38 @@ const targets = z
   .max(draftBatchLimit)
   .refine((items) => new Set(items.map((t) => t.productId)).size === items.length);
 export const mMarketDraftRouter = router({
+  local: mMarketCatalogLocalRouter,
   preview: scoped
     .use(rateLimit({ windowMs: 60000, max: 15, prefix: "mmarket-draft-preview" }))
     .input(z.object({ includeUnavailable: z.boolean() }).strict().optional())
-    .query(
-      async ({ ctx, input }) =>
-        (
-          await handle(
-            previewDraftCatalog(
-              ctx.draftScope,
-              false,
-              input?.includeUnavailable,
-              input?.includeUnavailable,
-            ),
-          )
-        ).report,
-    ),
+    .query(async ({ ctx, input }) => {
+      const { report } = await handle(
+        previewDraftCatalog(ctx.draftScope, false, input?.includeUnavailable, false, true),
+      );
+      const { workspaceMatches, ...publicReport } = report;
+      void workspaceMatches;
+      return publicReport;
+    }),
+  catalogPage: scoped
+    .use(rateLimit({ windowMs: 60000, max: 120, prefix: "mmarket-catalog-page" }))
+    .input(catalogPageSchema)
+    .query(({ ctx, input }) => handle(readMMarketCatalogPage(ctx.draftScope, input))),
+  // Read-only POST, so a selection does not put its scope or product IDs in a URL.
+  catalogSelection: scoped
+    .use(rateLimit({ windowMs: 60000, max: 120, prefix: "mmarket-catalog-selection" }))
+    .input(catalogSelectionSchema)
+    .mutation(({ ctx, input }) => handle(readMMarketCatalogSelection(ctx.draftScope, input))),
+  catalogRefresh: scoped
+    .use(rateLimit({ windowMs: 60000, max: 60, prefix: "mmarket-catalog-refresh" }))
+    .mutation(({ ctx }) => handle(refreshMMarketCatalog(ctx.draftScope))),
+  workspacePage: scoped
+    .use(rateLimit({ windowMs: 60000, max: 180, prefix: "mmarket-workspace-page" }))
+    .input(workspacePageSchema)
+    .mutation(({ ctx, input }) => handle(readWorkspacePage(ctx.draftScope, input))),
+  workspaceAction: scoped
+    .use(rateLimit({ windowMs: 60000, max: 100, prefix: "mmarket-workspace-action" }))
+    .input(workspaceActionSchema)
+    .mutation(({ ctx, input }) => handle(readWorkspaceAction(ctx.draftScope, input))),
   categories: scoped.query(async ({ ctx }) => {
     await handle(assertMarketplaceFeature(ctx.draftScope.organizationId));
     return draftCategories;

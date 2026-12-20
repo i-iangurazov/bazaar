@@ -28,7 +28,9 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { downloadTableFile } from "@/lib/fileExport";
 import { trpc } from "@/lib/trpc";
-import type { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import type { CatalogFilter } from "@/lib/mMarketCatalogPage";
+import type { WorkspaceSelection } from "@/lib/mMarketWorkspacePage";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EditIcon, MinusIcon, AdjustIcon } from "@/components/icons";
 import { IconButton } from "@/components/ui/icon-button";
@@ -37,18 +39,20 @@ import { useLocale } from "next-intl";
 import { formatKgsMoney } from "@/lib/currencyDisplay";
 import { MMarketPhotoPreview } from "./photo-preview";
 import { useCatalogReason } from "./draft-preview";
-import { branchSummary } from "@/lib/mMarketBranches";
+import type { MarketRow } from "@/lib/mMarketBranches";
 import { useConfirmDialog } from "@/components/ui/use-confirm-dialog";
 import { BranchDetails, BranchSummaryLink } from "./branch-details";
+import { CatalogProgress, projectionInterval, projectionState } from "./catalog-progress";
+import { CatalogLocalJobNotice, useCatalogLocalJob } from "./catalog-local-job";
+import { CatalogPager } from "./catalog-pager";
 import { CatalogReview } from "./catalog-review";
-type Report = Awaited<ReturnType<typeof previewDraftCatalog>>["report"];
 
 import { CatalogDrafts, Editor } from "./catalog-drafts";
 import { DraftPhotoJobNotice, useDraftPhotoJob } from "./draft-photo-job";
 
-type Product = Report["rows"][number];
-type StatusFilter = "all" | "ready" | "needsData" | "selected";
-
+type Report = NonNullable<ReturnType<typeof useCatalogWindow>["query"]["data"]>;
+type Product = MarketRow & { thumbnailUrl?: string };
+const UNAVAILABLE_PAGE_SIZE = 50;
 const PAGE_SIZE_OPTIONS = [10, 25, 50];
 
 const ProductIssues = ({ product }: { product: Product }) => {
@@ -75,6 +79,60 @@ type Props = {
   configure: () => void;
   exported: () => void;
 };
+function useCatalogWindow() {
+  const [workspace, setWorkspace] = useState<{ selection: WorkspaceSelection; failed: boolean }>();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState<CatalogFilter>({ status: "all" });
+  const [search, setSearch] = useState("");
+  const term = useDebouncedValue(search.trim(), 220);
+  const waiting = term !== search.trim();
+  const filter: CatalogFilter = { ...filters, search: term || undefined };
+  const utils = trpc.useUtils();
+  const rebuild = trpc.mMarket.drafts.catalogRefresh.useMutation({
+    retry: false,
+    onSuccess: () => utils.mMarket.drafts.catalogPage.invalidate(),
+  });
+  const query = trpc.mMarket.drafts.catalogPage.useQuery(
+    { ...filter, page, pageSize },
+    {
+      enabled: !workspace && !waiting && !rebuild.isLoading,
+      keepPreviousData: true,
+      refetchOnWindowFocus: false,
+      refetchInterval: (report, request) =>
+        request.state.status === "error" ? false : projectionInterval(report),
+      refetchIntervalInBackground: false,
+      retry: false,
+      staleTime: 10_000,
+      cacheTime: 60_000,
+    },
+  );
+  const changeFilter = (patch: Partial<CatalogFilter>) => {
+    setPage(1);
+    setFilters((old) => ({ ...old, ...patch }));
+  };
+  return {
+    workspace,
+    setWorkspace,
+    query,
+    filter,
+    changeFilter,
+    search,
+    setSearch,
+    filtersOpen,
+    setFiltersOpen,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    pending: waiting || query.isFetching || query.isPreviousData || rebuild.isLoading,
+    refresh: () => rebuild.mutate(),
+    refreshView: () => void query.refetch(),
+    refreshError: rebuild.error,
+  };
+}
+
 const PreparationResults = ({
   data,
   configure,
@@ -82,8 +140,29 @@ const PreparationResults = ({
   allowReview,
   exported,
   busy,
-  refresh,
-}: Props & { data: Report; refresh: () => void }) => {
+  controls,
+}: Props & { data: Report; controls: ReturnType<typeof useCatalogWindow> }) => {
+  const {
+    search,
+    setSearch,
+    filter,
+    changeFilter,
+    setWorkspace,
+    filtersOpen,
+    setFiltersOpen,
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    refresh,
+    refreshView,
+    pending,
+  } = controls;
+  const projection = projectionState(data);
+  const live = projection === "BUILDING" || projection === "FAILED";
+  const refreshing = projection === "REFRESHING";
+  const editorBlocked = busy || live;
+  busy = busy || live || refreshing;
   const c = useTranslations("mMarketDrafts.channel");
   const errors = useTranslations("errors");
   const locale = useLocale();
@@ -107,29 +186,29 @@ const PreparationResults = ({
       refresh();
     }
   };
-  const [reasonKey, setReasonKey] = useState("all");
   const reason = useCatalogReason();
   const selection = trpc.mMarket.updateProducts.useMutation({
     onError: (error) => toast({ variant: "error", description: translateError(errors, error) }),
   });
   const onInclude = (storeId: string, productIds: string[], included = true) =>
     selection.mutate({ storeId, productIds, included }, { onSettled: refresh });
-  busy = busy || adding || selection.isLoading || create.isLoading;
+  const resolve = trpc.mMarket.drafts.catalogSelection.useMutation({ retry: false });
+  busy = busy || adding || selection.isLoading || create.isLoading || resolve.isLoading;
   const t = useTranslations("mMarketPreparation");
 
   const { toast } = useToast();
   const searchId = useId();
   const mounted = useRef(false);
   const common = useTranslations("common");
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [storeId, setStoreId] = useState("all");
-  const [category, setCategory] = useState("all");
-  const [status, setStatus] = useState<StatusFilter>("all");
   const draftText = useTranslations("mMarketDrafts");
-  const [draftRows, setDraftRows] = useState<Product[]>();
   const photoJob = useDraftPhotoJob(refresh);
-  const [showFailedDrafts, setShowFailedDrafts] = useState(false);
+  const localJob = useCatalogLocalJob(!!projection, refreshView);
+  busy = busy || localJob.running;
+  const [pausedPage, setPausedPage] = useState<{
+    id: string;
+    offset: number;
+    items: Report["unavailableSelections"];
+  }>();
   const [downloading, setDownloading] = useState(false);
   useEffect(() => {
     mounted.current = true;
@@ -142,80 +221,107 @@ const PreparationResults = ({
     () => new Map(data.stores.map(({ id, name }) => [id, name])),
     [data.stores],
   );
-  const activeStore = stores.has(storeId) ? storeId : "all";
-  const storeRows = useMemo(
-    () =>
-      activeStore === "all"
-        ? data.rows
-        : data.rows.flatMap((row): Product[] => {
-            if (row.storeIds.includes(activeStore)) return [row];
-            if (!row.unavailable.some((s) => s.storeId === activeStore)) return [];
-            return [
-              {
-                ...row,
-                price: null,
-                reasons: ["unavailable", ...row.reasons.filter((k) => k !== "unavailable")],
-              },
-            ];
-          }),
-    [activeStore, data.rows],
-  );
-  const categories = useMemo(
-    () => [...new Set(storeRows.map((row) => row.category))].sort(),
-    [storeRows],
-  );
-  const activeCategory =
-    category.startsWith("category:") && categories.includes(category.slice(9)) ? category : "all";
-  const group = useMemo(
-    () =>
-      activeCategory === "all"
-        ? storeRows
-        : storeRows.filter((row) => row.category === activeCategory.slice(9)),
-    [activeCategory, storeRows],
-  );
-  const normalizedSearch = search.trim().toLocaleLowerCase();
-  const searched = group.filter(
-    (row) =>
-      !normalizedSearch ||
-      [row.name, row.sku, ...row.barcodes].some((v) =>
-        v.toLocaleLowerCase().includes(normalizedSearch),
-      ),
-  );
-  const ready = searched.filter((row) => !row.reasons.length).length;
-  const issues = Array.from(new Set(searched.flatMap((r) => r.reasons)));
-  const activeReason = issues.find((key) => key === reasonKey);
+  const {
+    categories,
+    issues,
+    readyCount: ready,
+    includedCount,
+    selectedTotal,
+    scope,
+    snapshotId,
+  } = data;
+  const { status } = filter;
+  const activeStore = data.activeStore ?? "all";
+  const category = live ? filter.category : data.activeCategory;
+  const activeCategory = category === undefined ? "all" : `category:${category}`;
+  const activeReason = live ? filter.reason : data.activeReason;
   const showFilters =
     filtersOpen || activeStore !== "all" || activeCategory !== "all" || !!activeReason;
-  const includedCount = searched.filter((r) =>
-    activeStore === "all" ? r.selectedStores.length : r.selectedStores.includes(activeStore),
-  ).length;
-  const filtered = searched.filter((row) => {
-    if (activeReason && !row.reasons.includes(activeReason)) return false;
-    if (
-      status === "selected" &&
-      !(activeStore === "all"
-        ? row.selectedStores.length
-        : row.selectedStores.includes(activeStore))
-    )
-      return false;
-
-    if (status === "ready" && row.reasons.length) return false;
-    if (status === "needsData" && !row.reasons.length) return false;
-    return true;
-  });
-  const selectedTotal = data.rows.reduce((n, row) => n + row.selectedStores.length, 0);
-  const scope = branchSummary(filtered, activeStore === "all" ? null : activeStore);
+  const filters = {
+    ...filter,
+    storeId: data.activeStore,
+    category: data.activeCategory,
+    reason: activeReason,
+  };
+  const reportFailure = (error: unknown) => {
+    if (!mounted.current) return;
+    toast({ variant: "error", description: translateError(errors, error as typeof resolve.error) });
+    refresh();
+  };
+  const openWorkspace = async (failed = false) => {
+    if (busy) return;
+    try {
+      const { scope: selection } = await resolve.mutateAsync({
+        snapshotId,
+        filters: failed ? { status: "all" } : filters,
+        action: "prepare",
+      });
+      if (!mounted.current) return;
+      if (!selection || (!failed && selection.count !== data.total)) throw new Error("conflict");
+      setWorkspace({
+        failed,
+        selection: {
+          snapshotId: selection.snapshotId,
+          selectionId: selection.selectionId,
+          projection: selection.projection,
+          filter: selection.filters,
+          count: selection.count,
+        },
+      });
+    } catch (error) {
+      reportFailure(error);
+    }
+  };
+  const readSelection = async (action: "selectReady" | "photos") => {
+    const additions: { storeId: string; productIds: string[] }[] = [];
+    const photos: Pick<Product, "sku" | "name" | "barcodes" | "missingPhotos">[] = [];
+    let offset: number | null = 0;
+    while (offset !== null && mounted.current) {
+      const part = await resolve.mutateAsync({ snapshotId, filters, action, offset, limit: 5000 });
+      additions.push(...part.additions);
+      photos.push(...part.photos);
+      offset = part.nextOffset;
+    }
+    return { additions, photos };
+  };
+  const loadPaused = async (offset: number) => {
+    if (busy) return;
+    if (!offset) {
+      setPausedPage(undefined);
+      return;
+    }
+    try {
+      const result = await resolve.mutateAsync({
+        snapshotId,
+        filters: { status: "all" },
+        action: "unavailable",
+        offset,
+        limit: UNAVAILABLE_PAGE_SIZE,
+      });
+      if (mounted.current)
+        setPausedPage({ id: snapshotId, offset, items: result.unavailableSelections });
+    } catch (error) {
+      reportFailure(error);
+    }
+  };
   const selectReady = async () => {
     if (busy || !scope.toAdd || data.duplicate) return;
     const choice = await confirm({
       title: b("choose", { count: scope.toAdd }),
-      description: b("confirm", { stores: scope.additions.size }),
+      description: b("confirm", { stores: scope.storeCount }),
       confirmLabel: b("add"),
     });
     if (!choice || !mounted.current) return;
     setAdding(true);
+    let updating = false;
     try {
-      for (const [storeId, ids] of scope.additions) {
+      // Resolve the complete confirmed snapshot before changing the first branch.
+      const { additions } = await readSelection("selectReady");
+      if (!mounted.current) return;
+      if (additions.reduce((n, row) => n + row.productIds.length, 0) !== scope.toAdd)
+        throw new Error("conflict");
+      updating = true;
+      for (const { storeId, productIds: ids } of additions) {
         for (let offset = 0; offset < ids.length && mounted.current; offset += 5000) {
           await selection.mutateAsync({
             storeId,
@@ -224,8 +330,13 @@ const PreparationResults = ({
           });
         }
       }
-    } catch {
-      // The mutation reports the error. Refresh completed branches before retry.
+    } catch (error) {
+      // The update mutation reports errors once a branch has started.
+      if (mounted.current && !updating)
+        toast({
+          variant: "error",
+          description: translateError(errors, error as typeof resolve.error),
+        });
     } finally {
       if (mounted.current) {
         setAdding(false);
@@ -233,11 +344,15 @@ const PreparationResults = ({
       }
     }
   };
-  const supplierRows = filtered.filter((row) => row.missingPhotos > 0);
 
   const downloadPhotoRequest = async () => {
+    if (busy || downloading) return;
     setDownloading(true);
+    let resolved = false;
     try {
+      const { photos: supplierRows } = await readSelection("photos");
+      if (!mounted.current) return;
+      resolved = true;
       await downloadTableFile({
         format: "xlsx",
         fileNameBase: "bazaar-mmarket-photo-request",
@@ -257,8 +372,9 @@ const PreparationResults = ({
         ]),
         shouldDownload: () => mounted.current,
       });
-    } catch {
-      toast({ variant: "error", description: t("downloadError") });
+    } catch (error) {
+      if (!resolved) reportFailure(error);
+      else toast({ variant: "error", description: t("downloadError") });
     } finally {
       setDownloading(false);
     }
@@ -274,46 +390,67 @@ const PreparationResults = ({
       </div>
     );
   }
-  const unavailable = data.unavailableSelections;
-  const exclusions = unavailable.length ? (
-    <details className="rounded-lg border border-border p-3 text-sm">
-      <summary className="cursor-pointer font-medium text-destructive">
-        {b("paused", { count: unavailable.length })}
-      </summary>
-      <div className="mt-2 max-h-56 divide-y divide-border overflow-y-auto">
-        {unavailable.map((item) => (
-          <div
-            key={JSON.stringify([item.productId, item.storeId])}
-            className="flex flex-wrap items-center justify-between gap-1 py-2"
-          >
-            <div className="min-w-0 flex-1 break-words">
-              <p>
-                {item.sku} · {stores.get(item.storeId)}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {item.outsideAssortment
-                  ? b("outside")
-                  : item.quantity == null
-                    ? b("unknown")
-                    : b("balance") + " · " + item.quantity}
-                {item.wasExported ? " · " + b("prior") : ""}
-              </p>
+  const paused = pausedPage?.id === snapshotId ? pausedPage : undefined;
+  const unavailable = paused?.items ?? data.unavailableSelections;
+  const pausedOffset = paused?.offset ?? 0;
+  const exclusions =
+    !live && data.unavailableCount ? (
+      <details className="rounded-lg border border-border p-3 text-sm">
+        <summary className="cursor-pointer font-medium text-destructive">
+          {b("paused", { count: data.unavailableCount })}
+        </summary>
+        <div key={pausedOffset} className="mt-2 max-h-56 divide-y divide-border overflow-y-auto">
+          {unavailable.map((item) => (
+            <div
+              key={JSON.stringify([item.productId, item.storeId])}
+              className="flex flex-wrap items-center justify-between gap-1 py-2"
+            >
+              <div className="min-w-0 flex-1 break-words">
+                <p>
+                  {item.sku} · {stores.get(item.storeId)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {item.outsideAssortment
+                    ? b("outside")
+                    : item.quantity == null
+                      ? b("unknown")
+                      : b("balance") + " · " + item.quantity}
+                  {item.wasExported ? " · " + b("prior") : ""}
+                </p>
+              </div>
+              {item.wasExported ? null : (
+                <IconButton
+                  variant="ghost"
+                  icon={MinusIcon}
+                  label={b("unselect", { sku: item.sku, store: stores.get(item.storeId) ?? "" })}
+                  disabled={busy}
+                  onClick={() => onInclude(item.storeId, [item.productId], false)}
+                />
+              )}
             </div>
-            {item.wasExported ? null : (
-              <IconButton
-                variant="ghost"
-                icon={MinusIcon}
-                label={b("unselect", { sku: item.sku, store: stores.get(item.storeId) ?? "" })}
-                disabled={busy}
-                onClick={() => onInclude(item.storeId, [item.productId], false)}
-              />
-            )}
-          </div>
-        ))}
-      </div>
-    </details>
-  ) : null;
-  if (!data.rows.length) {
+          ))}
+        </div>
+        <CatalogPager
+          label={b("paused", { count: data.unavailableCount })}
+          page={1 + pausedOffset / UNAVAILABLE_PAGE_SIZE}
+          pageSize={UNAVAILABLE_PAGE_SIZE}
+          total={data.unavailableCount}
+          disabled={busy}
+          onChange={(index) => void loadPaused((index - 1) * UNAVAILABLE_PAGE_SIZE)}
+        />
+      </details>
+    ) : null;
+  if (
+    !data.total &&
+    !live &&
+    !refreshing &&
+    !pending &&
+    !search &&
+    !filter.storeId &&
+    filter.category === undefined &&
+    !filter.reason &&
+    status === "all"
+  ) {
     if (exclusions) return exclusions;
     return (
       <p
@@ -347,7 +484,9 @@ const PreparationResults = ({
         variant="ghost"
         icon={EditIcon}
         label={draftText("edit", { sku: row.sku })}
-        disabled={busy}
+        disabled={
+          editorBlocked || create.isLoading || adding || selection.isLoading || resolve.isLoading
+        }
         onClick={() => void openEditor(row)}
       />
     </div>
@@ -365,6 +504,7 @@ const PreparationResults = ({
           name: product.name,
           sku: product.sku,
           imageUrl: product.image,
+          thumbnailUrl: product.thumbnailUrl,
           lastExportedAt: product.lastExportedAt,
         }}
       />
@@ -391,32 +531,19 @@ const PreparationResults = ({
       open={() => setBranchProduct(product.productId)}
     />
   );
-  if (draftRows) {
-    return (
-      <CatalogDrafts
-        autoPrepare={!showFailedDrafts}
-        initialFilter={showFailedDrafts ? "batchFailed" : undefined}
-        products={draftRows}
-        back={() => {
-          setDraftRows(undefined);
-          setShowFailedDrafts(false);
-          refresh();
-        }}
-      />
-    );
-  }
-
   const empty = (
     <div className="flex flex-wrap items-center gap-2 p-4 text-sm text-muted-foreground">
       <span role="status">{t("noMatches")}</span>
       <Button
         variant="ghost"
         onClick={() => {
-          setCategory("all");
+          changeFilter({
+            storeId: undefined,
+            category: undefined,
+            status: "all",
+            reason: undefined,
+          });
           setSearch("");
-          setReasonKey("all");
-          setStatus("all");
-          setStoreId("all");
         }}
       >
         {c("clear")}
@@ -427,12 +554,10 @@ const PreparationResults = ({
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">{c("isolated")}</p>
+      <CatalogLocalJobNotice state={localJob} />
       <DraftPhotoJobNotice
         state={photoJob}
-        onFailures={() => {
-          setShowFailedDrafts(true);
-          setDraftRows(data.rows);
-        }}
+        onFailures={busy ? undefined : () => void openWorkspace(true)}
       />
       {confirmDialog}
       {branchRow ? (
@@ -444,7 +569,7 @@ const PreparationResults = ({
       ) : null}
       {exclusions}
       {data.limited || !allowReview ? <p role="alert">{c("limited")}</p> : null}
-      {data.omitted ? <p role="alert">{c("omitted", { count: data.omitted })}</p> : null}
+      {!live && data.omitted ? <p role="alert">{c("omitted", { count: data.omitted })}</p> : null}
       {editing ? (
         <Editor
           product={editing}
@@ -474,9 +599,9 @@ const PreparationResults = ({
       >
         {(
           [
-            ["all", searched.length],
+            ["all", data.searchedCount],
             ["ready", ready],
-            ["needsData", searched.length - ready],
+            ["needsData", data.searchedCount - ready],
             ["selected", includedCount],
           ] as const
         ).map(([key, n]) => (
@@ -486,13 +611,15 @@ const PreparationResults = ({
             variant="ghost"
             className="shrink-0 gap-1 px-2 aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:h-12 max-sm:flex-col max-sm:gap-0 max-sm:px-0 max-sm:text-xs"
             aria-pressed={status === key}
+            disabled={live}
             onClick={() => {
-              setStatus(key);
-              setReasonKey("all");
+              changeFilter({ status: key, reason: undefined });
             }}
           >
             {c(key)}
-            <span className="tabular-nums max-sm:text-base max-sm:font-semibold">{n}</span>
+            {!live ? (
+              <span className="tabular-nums max-sm:text-base max-sm:font-semibold">{n}</span>
+            ) : null}
           </Button>
         ))}
       </div>
@@ -505,7 +632,11 @@ const PreparationResults = ({
             <Input
               id={searchId}
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              maxLength={200}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
               placeholder={t("searchPlaceholder")}
             />
           </div>
@@ -526,10 +657,12 @@ const PreparationResults = ({
               className="h-10 sm:hidden"
               aria-label={c("clear")}
               onClick={() => {
-                setStoreId("all");
-                setCategory("all");
-                setReasonKey("all");
-                setStatus("all");
+                changeFilter({
+                  storeId: undefined,
+                  category: undefined,
+                  status: "all",
+                  reason: undefined,
+                });
                 setFiltersOpen(false);
               }}
             >
@@ -543,10 +676,12 @@ const PreparationResults = ({
             <Select
               value={activeStore}
               onValueChange={(value) => {
-                setStoreId(value);
-                setReasonKey("all");
-                setStatus("all");
-                setCategory("all");
+                changeFilter({
+                  storeId: value === "all" ? undefined : value,
+                  category: undefined,
+                  status: "all",
+                  reason: undefined,
+                });
               }}
             >
               <SelectTrigger aria-label={t("branch")}>
@@ -565,10 +700,10 @@ const PreparationResults = ({
           <div className="min-w-0 space-y-1.5">
             <p className="text-xs font-medium">{t("category")}</p>
             <Select
+              disabled={live}
               value={activeCategory}
               onValueChange={(v) => {
-                setCategory(v);
-                setReasonKey("all");
+                changeFilter({ category: v === "all" ? undefined : v.slice(9), reason: undefined });
               }}
             >
               <SelectTrigger aria-label={t("category")}>
@@ -576,7 +711,7 @@ const PreparationResults = ({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t("allCategories")}</SelectItem>
-                {categories.map((name) => (
+                {(live && category !== undefined ? [category] : categories).map((name) => (
                   <SelectItem key={name} value={`category:${name}`}>
                     {name || t("uncategorized")}
                   </SelectItem>
@@ -587,10 +722,13 @@ const PreparationResults = ({
           <div className="col-span-2 min-w-0 space-y-1.5 xl:col-span-1">
             <p className="text-xs font-medium">{c("reason")}</p>
             <Select
+              disabled={live}
               value={activeReason ?? "all"}
               onValueChange={(key) => {
-                setReasonKey(key);
-                if (key !== "all") setStatus("needsData");
+                changeFilter({
+                  reason: issues.find((issue) => issue === key),
+                  status: key === "all" ? status : "needsData",
+                });
               }}
             >
               <SelectTrigger aria-label={c("reason")}>
@@ -598,7 +736,7 @@ const PreparationResults = ({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{c("any")}</SelectItem>
-                {issues.map((key) => (
+                {(live && activeReason ? [activeReason] : issues).map((key) => (
                   <SelectItem value={key} key={key}>
                     {reason(key)}
                   </SelectItem>
@@ -609,27 +747,33 @@ const PreparationResults = ({
         </div>
       </div>
 
-      <p className="text-sm font-medium tabular-nums" role="status">
-        {b("summary", { products: scope.products, pairs: scope.pairs })}
-        {scope.pairs !== scope.available ? (
-          <span className="text-muted-foreground">
-            {" "}
-            · {b("available", { count: scope.available })}
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        {!live ? (
+          <p className="text-sm font-medium tabular-nums" role="status" aria-busy={pending}>
+            {pending && !refreshing ? <Spinner className="mr-2 inline-block" /> : null}
+            {b("summary", { products: scope.products, pairs: scope.pairs })}
+            {scope.pairs !== scope.available ? (
+              <span className="text-muted-foreground">
+                {" "}
+                · {b("available", { count: scope.available })}
+              </span>
+            ) : null}
+          </p>
         ) : null}
-      </p>
+        <CatalogProgress report={data} retry={refresh} busy={pending} />
+      </div>
       <div className="flex flex-wrap items-center gap-2 max-sm:[&>button]:grow">
-        {filtered.length ? (
+        {data.total ? (
           <Button
             type="button"
             disabled={busy}
             variant="primary"
-            onClick={() => setDraftRows(filtered)}
+            onClick={() => void openWorkspace()}
           >
-            {c("prepare", { count: filtered.length })}
+            {live ? c("preparePending") : c("prepare", { count: data.total })}
           </Button>
         ) : null}
-        {scope.toAdd > 0 && !data.duplicate ? (
+        {!live && scope.toAdd > 0 && !data.duplicate ? (
           <Button
             type="button"
             disabled={busy}
@@ -641,11 +785,15 @@ const PreparationResults = ({
           </Button>
         ) : null}
         {connected ? (
-          allowReview && selectedTotal > 0 ? (
+          !live && allowReview && selectedTotal > 0 ? (
             <Button
               variant="secondary"
               disabled={
-                busy || data.duplicate || data.limited || !!data.omitted || unavailable.length > 0
+                busy ||
+                data.duplicate ||
+                data.limited ||
+                !!data.omitted ||
+                data.unavailableCount > 0
               }
               onClick={() => setReview(true)}
             >
@@ -655,12 +803,12 @@ const PreparationResults = ({
         ) : (
           <Button onClick={configure}>{c("connection")}</Button>
         )}
-        {supplierRows.length ? (
+        {!live && data.supplierCount ? (
           <Button
             type="button"
             variant="secondary"
             onClick={() => void downloadPhotoRequest()}
-            disabled={downloading}
+            disabled={busy || downloading}
             className="max-w-full self-stretch whitespace-normal sm:self-auto"
           >
             {downloading ? <Spinner /> : <DownloadIcon className="h-4 w-4" aria-hidden />}
@@ -671,18 +819,18 @@ const PreparationResults = ({
 
       <div className="overflow-hidden rounded-lg border border-border">
         <ResponsiveDataList
-          key={JSON.stringify([
-            activeStore,
-            activeCategory,
-            status,
-            activeReason,
-            normalizedSearch,
-          ])}
-          items={filtered}
+          items={data.rows}
+          page={page}
+          totalItems={data.total}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
           getKey={(item) => item.productId}
           compactPagination
-          scrollToTopOnPageChange
-          defaultPageSize={10}
+          scrollToTopOnPageChange="instant"
+          defaultPageSize={pageSize}
           pageSizeOptions={PAGE_SIZE_OPTIONS}
           mobileItemsClassName="divide-y divide-border"
           empty={empty}
@@ -691,16 +839,18 @@ const PreparationResults = ({
               <Table className="table-fixed" sortable={false}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[32%]" wrap>
+                    <TableHead className={live ? "w-[56%]" : "w-[32%]"} wrap>
                       {t("product")}
                     </TableHead>
-                    <TableHead className="w-[25%]" wrap>
+                    <TableHead className={live ? undefined : "w-[25%]"} wrap>
                       {b("heading")}
                     </TableHead>
-                    <TableHead wrap>{t("status")}</TableHead>
-                    <TableHead className="w-24 text-right" wrap>
-                      {c("selection")}
-                    </TableHead>
+                    {!live ? <TableHead wrap>{t("status")}</TableHead> : null}
+                    {!live ? (
+                      <TableHead className="w-24 text-right" wrap>
+                        {c("selection")}
+                      </TableHead>
+                    ) : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -710,10 +860,12 @@ const PreparationResults = ({
                       <TableCell className="whitespace-normal break-words text-muted-foreground">
                         {storeNames(product)}
                       </TableCell>
-                      <TableCell className="whitespace-normal">
-                        <ProductIssues product={product} />
-                      </TableCell>
-                      <TableCell>{actions(product)}</TableCell>
+                      {!live ? (
+                        <TableCell className="whitespace-normal">
+                          <ProductIssues product={product} />
+                        </TableCell>
+                      ) : null}
+                      {!live ? <TableCell>{actions(product)}</TableCell> : null}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -726,10 +878,12 @@ const PreparationResults = ({
             <div className="space-y-2.5 p-3 text-sm">
               {productTitle(product)}
               {storeNames(product)}
-              <div className="flex items-center justify-between gap-2">
-                <ProductIssues product={product} />
-                {actions(product)}
-              </div>
+              {!live ? (
+                <div className="flex items-center justify-between gap-2">
+                  <ProductIssues product={product} />
+                  {actions(product)}
+                </div>
+              ) : null}
             </div>
           )}
         />
@@ -740,10 +894,20 @@ const PreparationResults = ({
 
 export const MMarketCatalogPreparation = (props: Props) => {
   const t = useTranslations("mMarketPreparation");
-  const query = trpc.mMarket.drafts.preview.useQuery(
-    { includeUnavailable: true },
-    { retry: false, refetchOnWindowFocus: false, staleTime: 0 },
-  );
+  const controls = useCatalogWindow();
+  const { workspace, setWorkspace, query, pending, refresh, refreshError } = controls;
+  if (workspace)
+    return (
+      <CatalogDrafts
+        autoPrepare={!workspace.failed}
+        initialFilter={workspace.failed ? "batchFailed" : undefined}
+        selection={workspace.selection}
+        back={() => {
+          setWorkspace(undefined);
+          refresh();
+        }}
+      />
+    );
   if (query.isError && !query.data)
     return <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />;
   if (!query.data)
@@ -755,14 +919,16 @@ export const MMarketCatalogPreparation = (props: Props) => {
     );
   return (
     <>
-      {query.isError ? (
+      {refreshError ? (
+        <QueryErrorState error={refreshError} onRetry={refresh} />
+      ) : query.isError ? (
         <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : null}
       <PreparationResults
         {...props}
-        busy={props.busy || query.isFetching || query.isError}
+        busy={props.busy || pending || query.isError || !!refreshError}
         data={query.data}
-        refresh={() => void query.refetch()}
+        controls={controls}
       />
     </>
   );

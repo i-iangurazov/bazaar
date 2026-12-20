@@ -184,6 +184,35 @@ describeDb("MMarket durable draft AI batch", () => {
     expect(await sourceSnapshot()).toEqual(before);
   });
 
+  it("does not charge or overwrite the same selected revision twice across two operators", async () => {
+    const { scope, managerUser, store, request, targets } = await setup();
+    await prisma.user.update({
+      where: { id: managerUser.id },
+      data: {
+        aiConsentVersion: AI_PRIVACY_CONSENT_VERSION,
+        aiConsentGrantedAt: new Date(),
+        aiConsentRevokedAt: null,
+      },
+    });
+    const managerScope = { ...scope, userId: managerUser.id, storeIds: [store.id] };
+    const before = await sourceSnapshot();
+    const [ownerJob, managerJob] = await Promise.all([
+      startDraftJob(scope, request),
+      startDraftJob(managerScope, { ...request, requestId: randomUUID() }),
+    ]);
+    await Promise.all([
+      runMMarketDraftJob({ jobId: ownerJob.id }),
+      runMMarketDraftJob({ jobId: managerJob.id }),
+    ]);
+    const jobs = await Promise.all([readDraftJob(scope), readDraftJob(managerScope)]);
+    expect(jobs.every((job) => job?.status === "COMPLETED")).toBe(true);
+    expect(jobs.reduce((sum, job) => sum + job!.successCount, 0)).toBe(1);
+    expect(jobs.reduce((sum, job) => sum + job!.skippedCount, 0)).toBe(1);
+    expect(provider).toHaveBeenCalledOnce();
+    expect((await readDraft(scope, targets[0].productId)).revision).toBe(2);
+    expect(await sourceSnapshot()).toEqual(before);
+  });
+
   it("keeps batch status private and refuses provider calls after consent is revoked", async () => {
     const { scope, managerUser, store, request } = await setup(2);
     const started = await startDraftJob(scope, request);
@@ -230,6 +259,41 @@ describeDb("MMarket durable draft AI batch", () => {
     });
     expect(provider.mock.calls.length).toBeGreaterThan(0);
     expect(provider.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
+  it("continues after scattered recognition failures", async () => {
+    const { scope, request } = await setup(13);
+    const missing = ["identity.jpg", "identity-3.jpg", "identity-7.jpg"].map((file) =>
+      Buffer.from("https://example.invalid/" + file).toString("base64"),
+    );
+    provider.mockImplementation(async (_config, body) =>
+      missing.some((base64) => JSON.stringify(body).includes(base64))
+        ? Response.json({}, { status: 503 })
+        : modelResponse(),
+    );
+    const job = await startDraftJob(scope, request);
+    await runMMarketDraftJob({ jobId: job.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "COMPLETED",
+      processedCount: 13,
+      failedCount: 3,
+      successCount: 10,
+    });
+    expect(provider).toHaveBeenCalledTimes(13);
+  });
+
+  it("leaves unstarted items available for retry after consecutive recognition failures", async () => {
+    const { scope, request } = await setup(8);
+    provider.mockImplementation(async () => Response.json({}, { status: 503 }));
+    const job = await startDraftJob(scope, request);
+    await runMMarketDraftJob({ jobId: job.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "FAILED",
+      errorMessage: "recognition",
+      failedCount: 4,
+      skippedCount: 4,
+    });
+    expect(provider).toHaveBeenCalledTimes(4);
   });
 
   it("cancels pending items while preserving the outcome of in-flight requests", async () => {
@@ -284,5 +348,38 @@ describeDb("MMarket durable draft AI batch", () => {
       skippedCount: 1,
     });
     expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("recovers an interrupted selection already completed by another operator without claiming that success", async () => {
+    const { scope, managerUser, request, targets } = await setup(2);
+    const job = await startDraftJob(scope, request);
+    await prisma.mMarketDraftJob.update({
+      where: { id: job.id },
+      data: {
+        status: "PROCESSING",
+        leaseToken: randomUUID(),
+        leaseExpiresAt: new Date(0),
+        startedAt: new Date(0),
+      },
+    });
+    await prisma.mMarketDraftJobItem.update({
+      where: { jobId_productId: { jobId: job.id, productId: targets[0].productId } },
+      data: { status: "RUNNING" },
+    });
+    await prisma.mMarketDraft.updateMany({
+      where: { organizationId: scope.organizationId, productId: targets[0].productId },
+      data: { revision: 2, aiAt: new Date(), updatedById: managerUser.id, color: "Зелёный" },
+    });
+    await runMMarketDraftJob({ jobId: job.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "COMPLETED",
+      processedCount: 2,
+      successCount: 1,
+      skippedCount: 1,
+      failedCount: 0,
+      failures: [{ productId: targets[0].productId, errorMessage: "changed" }],
+    });
+    expect(provider).toHaveBeenCalledOnce();
+    expect((await readDraft(scope, targets[0].productId)).content.color).toBe("Зелёный");
   });
 });

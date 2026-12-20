@@ -8,6 +8,9 @@ describe("commerce job registry", () => {
       expect.arrayContaining([
         "mmarket-export",
         "mmarket-draft-ai",
+        "mmarket-catalog-projection",
+        "mmarket-catalog-local",
+        "mmarket-catalog-projection-cleanup",
         "bakai-store-export",
         "bakai-store-api-sync",
         "o-market-export",

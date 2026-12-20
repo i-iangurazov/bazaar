@@ -33,7 +33,11 @@ export function previewDraftCatalog(
   selectedOnly = false,
   includeUnavailable = false,
   includeWorkspaceSummaries = false,
+  reportOnly = false,
+  scopedProductIds?: string[],
 ) {
+  if (scopedProductIds && !reportOnly)
+    throw new Error("A partial catalog cannot be used for export");
   const { organizationId, storeIds } = scope;
   return withPreparationSnapshot(
     organizationId,
@@ -50,7 +54,11 @@ export function previewDraftCatalog(
           select: { id: true },
         }));
       const selection = await tx.mMarketIncludedProduct.findMany({
-        where: { orgId: organizationId, ...(storeIds ? { storeId: { in: storeIds } } : {}) },
+        where: {
+          orgId: organizationId,
+          ...(storeIds ? { storeId: { in: storeIds } } : {}),
+          ...(scopedProductIds ? { productId: { in: scopedProductIds } } : {}),
+        },
         orderBy: [{ productId: "asc" }, { storeId: "asc" }],
         select: {
           productId: true,
@@ -119,6 +127,7 @@ export function previewDraftCatalog(
         scopedRows.map((r) => r.productId),
         tx,
         includeWorkspaceSummaries,
+        !!scopedProductIds,
       );
 
       const identities: { productId: string; sku: string; storeId: string; branchId: string }[] =
@@ -171,26 +180,27 @@ export function previewDraftCatalog(
             reasons.add("incomplete");
           if (status.missing.includes("description")) reasons.add("shortDescription");
           if (!reasons.size && offer.price !== null && !source.hasDuplicateBranches && !limited) {
-            products.push({
-              sku,
-              name,
-              price: offer.price,
-              category: content.category,
-              description: content.description,
-              stock,
-              images,
-              specs: {
-                Тип: content.type,
-                Цвет: content.color,
-                Производители: content.manufacturer,
-                Модель: content.model,
-              },
-            });
             covered.set(productId, new Set(storeIds));
-            for (const storeId of storeIds) {
-              const branchId = branches.get(storeId)!;
-
-              identities.push({ productId, storeId, branchId, sku });
+            if (!reportOnly) {
+              products.push({
+                sku,
+                name,
+                price: offer.price,
+                category: content.category,
+                description: content.description,
+                stock,
+                images,
+                specs: {
+                  Тип: content.type,
+                  Цвет: content.color,
+                  Производители: content.manufacturer,
+                  Модель: content.model,
+                },
+              });
+              for (const storeId of storeIds) {
+                const branchId = branches.get(storeId)!;
+                identities.push({ productId, storeId, branchId, sku });
+              }
             }
           }
         }
@@ -206,7 +216,7 @@ export function previewDraftCatalog(
           selectedStores,
           exportedStores,
           category: draft?.content.category || row.category,
-          image: images[0] ?? null,
+          image: images.length ? images[0] : null,
           reasons: [...reasons],
           revision: draft?.status.revision ?? null,
           draftSummary: includeWorkspaceSummaries ? (draft?.status ?? null) : undefined,
@@ -215,13 +225,21 @@ export function previewDraftCatalog(
           stock,
         };
       });
+      const counts = new Map<string, { count: number; passed: number }>();
+      for (const row of rows) {
+        for (const storeId of row.storeIds) {
+          const entry = counts.get(storeId) ?? { count: 0, passed: 0 };
+          entry.count++;
+          if (!row.reasons.length) entry.passed++;
+          counts.set(storeId, entry);
+        }
+      }
       const stores = source.stores.map((store) => {
-        const entries = rows.filter((r) => r.storeIds.includes(store.id));
+        const entry = counts.get(store.id) ?? { count: 0, passed: 0 };
         return {
           ...store,
           branchId: branches.get(store.id)!,
-          count: entries.length,
-          passed: entries.filter((r) => !r.reasons.length).length,
+          ...entry,
         };
       });
       const omitted = history.filter(
@@ -241,15 +259,31 @@ export function previewDraftCatalog(
         duplicate: source.hasDuplicateBranches,
         omitted: restricted ? null : omitted,
         passed: rows.filter((r) => !r.reasons.length).length,
+        workspaceMatches: includeWorkspaceSummaries ? drafts.matches : undefined,
       };
       // A candidate with missing historical listings must never masquerade as a full catalog.
       const candidate =
-        restricted || omitted || unavailableSelections.length || !products.length
+        reportOnly || restricted || omitted || unavailableSelections.length || !products.length
           ? null
           : { products: products.sort((a, b) => a.sku.localeCompare(b.sku, "en")) };
-      return { report, candidate, identities, history };
+      return {
+        report,
+        candidate,
+        identities,
+        history,
+        matchInputs: scopedProductIds ? drafts.matchInputs : undefined,
+      };
     },
     // Always reconcile the entire selection. The UI's positive-stock filter is applied above.
     true,
+    scopedProductIds,
   );
+}
+
+// A projection worker supplies bounded product IDs from the authorized mapped
+// assortment. Partial results never create an export candidate.
+export function readCatalogProjectionChunk(scope: Scope, productIds: string[]) {
+  if (productIds.length > 2000 || new Set(productIds).size !== productIds.length)
+    throw new Error("Invalid catalog projection batch");
+  return previewDraftCatalog(scope, false, true, true, true, productIds);
 }

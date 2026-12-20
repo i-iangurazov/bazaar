@@ -2,6 +2,11 @@ import { MMarketEnvironment } from "@prisma/client";
 import { z } from "zod";
 import { mMarketSellerSnapshot } from "@/lib/mMarketSeller";
 
+import {
+  createCatalogReview,
+  readCatalogReviewPage,
+  reviewPageSchema,
+} from "@/server/services/mMarketCatalogReview";
 import { mMarketDraftRouter } from "./mMarketDrafts";
 import {
   getMMarketOverview,
@@ -224,6 +229,60 @@ export const mMarketRouter = router({
           productIds: input.productIds,
           included: input.included,
         });
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  review: catalogProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-review" }))
+    .input(z.object({ storeId: z.string().min(1) }).strict())
+    .query(async ({ ctx, input }) => {
+      try {
+        const { storeId } = input;
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, storeId);
+        const scope = { organizationId: ctx.user.organizationId, actorId: ctx.user.id, storeId };
+        return await createCatalogReview(
+          scope,
+          await runMMarketPreflight(scope.organizationId, storeId),
+        );
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  reviewSeller: catalogProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 15, prefix: "mmarket-compare-seller" }))
+    .input(z.object({ storeId: z.string().min(1), snapshot: mMarketSellerSnapshot }).strict())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const { storeId } = input;
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, storeId);
+        const scope = { organizationId: ctx.user.organizationId, actorId: ctx.user.id, storeId };
+        return await createCatalogReview(
+          scope,
+          await runMMarketPreflight(scope.organizationId, storeId, input.snapshot),
+        );
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  // Keep the review token and search terms out of URLs.
+  reviewPage: catalogProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 120, prefix: "mmarket-review-page" }))
+    .input(reviewPageSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
+        return await readCatalogReviewPage(
+          {
+            organizationId: ctx.user.organizationId,
+            actorId: ctx.user.id,
+            storeId: input.storeId,
+          },
+          input,
+        );
       } catch (error) {
         throw toTRPCError(error);
       }

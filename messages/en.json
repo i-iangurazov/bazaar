@@ -2056,6 +2056,18 @@
     }
   },
   "mMarketDrafts": {
+    "localJob": {
+      "title": "Product preparation",
+      "QUEUED": "Queued",
+      "PROCESSING": "Processing",
+      "SUCCEEDED": "Completed",
+      "FAILED": "Failed",
+      "CANCELED": "Canceled",
+      "review": "Review failures",
+      "retryFailed": "Retry failed",
+      "created": "Drafts created · {count}",
+      "updated": "Drafts updated · {count}"
+    },
     "seller": {
       "title": "Compare with the seller account",
       "summary": "Products {items} · Branch listings to send {pairs}",
@@ -2170,6 +2182,11 @@
       "links": "One direct HTTPS link per line. Leave blank to use original photos.",
       "restore": "Restore original title and photos",
       "isolated": "Bazaar prices and stock are read-only.",
+      "calculating": "Checking readiness",
+      "refreshing": "Updating readiness",
+      "calculationFailed": "Could not check the catalog",
+      "snapshotPeriod": "Data from {period}",
+      "preparePending": "Prepare for M‑market",
       "review": "Review all branches · {count} listings",
       "unavailable": "Out of stock",
       "limited": "Export requires access to every connected branch.",

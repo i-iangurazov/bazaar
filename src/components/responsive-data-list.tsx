@@ -32,7 +32,7 @@ type ResponsiveDataListProps<T> = {
   totalItems?: number;
   onPageChange?: (page: number) => void;
   onPageSizeChange?: (pageSize: number) => void;
-  scrollToTopOnPageChange?: boolean;
+  scrollToTopOnPageChange?: boolean | "instant";
 };
 
 export const ResponsiveDataList = <T,>({
@@ -122,9 +122,11 @@ export const ResponsiveDataList = <T,>({
     previousPage.current = page;
     if (!changed || !scrollToTopOnPageChange) return;
     containerRef.current?.scrollIntoView({
-      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
+      behavior:
+        scrollToTopOnPageChange === "instant" ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
       block: "start",
     });
   }, [page, scrollToTopOnPageChange]);

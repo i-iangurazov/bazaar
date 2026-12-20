@@ -242,9 +242,15 @@ export function localCatalogCategory(title: string, type: string) {
 
 // Compare complete leaf names, not individual comma fragments such as "маски" in diving equipment.
 // A broad family word (e.g. a cosmetic mask) must not match unrelated protective equipment.
-const indexed = draftCategories
-  .filter((c) => !requiresCategoryContext(c.name))
-  .map((c) => ({ c, terms: categoryTerms(c.name) }));
+const indexed = new Map<string, Array<{ c: DraftCategory; terms: string[] }>>();
+for (const c of draftCategories) {
+  if (requiresCategoryContext(c.name)) continue;
+  const terms = categoryTerms(c.name);
+  if (!terms.length) continue;
+  const group = indexed.get(terms[0]) ?? [];
+  group.push({ c, terms });
+  indexed.set(terms[0], group);
+}
 export function proposeCatalogCategory(title: string, type: string, hint: string) {
   const titleKeys = new Set(categoryTerms(title));
   const seen = new Set(categoryTerms(type + " " + hint));
@@ -289,7 +295,10 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const primary = [type, hint]
     .map((s) => categoryTerms(s.split(/\s+для\s+/iu)[0])[0])
     .filter(Boolean);
-  const matches = indexed.filter(({ terms, c }) => {
+  // Every accepted leaf must have all of its terms in `seen`. Its first
+  // term therefore identifies a complete, much smaller candidate set.
+  const candidates = [...seen].flatMap((term) => indexed.get(term) ?? []);
+  const matches = candidates.filter(({ terms, c }) => {
     if (/^(?:аксессуары|расходники|комплектующие|запчасти) /iu.test(c.name)) return false;
     if (c.id === 3903 || (c.id === 3904 && !/бур по (?:бетону|камню|кирпичу)/u.test(text)))
       return false;

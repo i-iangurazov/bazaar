@@ -23,10 +23,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { trpc } from "@/lib/trpc";
-import type { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { CatalogProgress, projectionInterval, projectionState } from "./catalog-progress";
+import type { MarketRow as Row } from "@/lib/mMarketBranches";
 
-type Report = Awaited<ReturnType<typeof previewDraftCatalog>>["report"];
-type Row = Report["rows"][number];
 type Reason = Row["reasons"][number];
 
 export function useCatalogReason() {
@@ -56,44 +56,60 @@ export function useCatalogReason() {
 }
 export function DraftPreview({
   open: visibleDialog,
+  snapshotId,
   close,
   edit,
 }: {
   open: boolean;
+  snapshotId?: string;
   close: () => void;
   edit: (row: Row) => void;
 }) {
   const t = useTranslations("mMarketDrafts");
   const p = useTranslations("mMarketPreparation");
-  const query = trpc.mMarket.drafts.preview.useQuery(undefined, {
-    enabled: visibleDialog,
-    staleTime: 0,
-    retry: false,
-    cacheTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnMount: "always",
-  });
-  const report = query.data;
   const [branch, setBranch] = useState<string>();
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<"all" | "pass" | Reason>("all");
   const [term, setTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [expired, setExpired] = useState<string>();
+  const search = useDebouncedValue(term.trim(), 220);
+  const waiting = search !== term.trim();
+  const issue = filter === "all" || filter === "pass" ? undefined : filter;
+  const pinned = snapshotId === expired ? undefined : snapshotId;
+  const query = trpc.mMarket.drafts.catalogPage.useQuery(
+    {
+      page,
+      pageSize,
+      snapshotId: pinned,
+      status: filter === "pass" ? "ready" : "all",
+      storeId: branch === "*" ? undefined : branch,
+      reason: issue,
+      search: search || undefined,
+      availableOnly: true,
+    },
+    {
+      enabled: visibleDialog && !waiting,
+      retry: false,
+      cacheTime: 60_000,
+      staleTime: pinned ? 20_000 : 0,
+      refetchOnWindowFocus: false,
+      refetchInterval: (report, request) =>
+        request.state.status === "error" ? false : projectionInterval(report),
+      refetchIntervalInBackground: false,
+      keepPreviousData: true,
+    },
+  );
+  const report = query.data;
+  const projection = projectionState(report);
+  const pending = query.isFetching || query.isPreviousData || waiting;
   const selected = report?.stores.find((s) => s.id === branch);
   const reason = useCatalogReason();
-  const rows =
-    report?.rows.filter(
-      (row) =>
-        (!selected || row.storeIds.includes(selected.id)) &&
-        (row.name + " " + row.sku).toLowerCase().includes(term.toLowerCase().trim()),
-    ) ?? [];
-  const counts = new Map<string, number>();
-  for (const row of rows)
-    for (const key of row.reasons.length ? row.reasons : ["pass"])
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-  const visible = rows.filter(
-    (r) =>
-      filter === "all" ||
-      (filter === "pass" ? !r.reasons.length : r.reasons.some((key) => key === filter)),
-  );
+  // The preparation view drops an unavailable reason. Here a selected filter
+  // remains visible at zero until the operator explicitly changes it.
+  const missing = !!issue && !report?.reasonCounts[issue];
+  const visible = missing ? [] : (report?.rows ?? []);
+  const total = missing ? 0 : (report?.total ?? 0);
   const empty = <p className="py-4 text-sm text-muted-foreground">{t("empty")}</p>;
   const render = (row: Row) => (
     <div className="flex items-center gap-2 py-3 text-sm" key={row.productId}>
@@ -113,6 +129,7 @@ export function DraftPreview({
           size="icon"
           title={t("edit", { sku: row.sku })}
           aria-label={t("edit", { sku: row.sku })}
+          disabled={pending || projection === "REFRESHING"}
           onClick={() => edit(row)}
         >
           <EditIcon className="h-4 w-4" aria-hidden />
@@ -121,6 +138,7 @@ export function DraftPreview({
     </div>
   );
   const open = (id: string | undefined) => {
+    setPage(1);
     setTerm("");
     setFilter("all");
     setBranch(id);
@@ -181,7 +199,7 @@ export function DraftPreview({
           <DialogDescription>{t("preview.note")}</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3 py-4">
-          {query.isFetching ? (
+          {pending && !report ? (
             <div role="status" className="flex items-center gap-2 text-sm">
               <Spinner />
               {p("loading")}
@@ -189,12 +207,30 @@ export function DraftPreview({
           ) : query.isError || !report ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
               {t("loadError")}
-              <Button type="button" variant="secondary" onClick={() => void query.refetch()}>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  if (pinned && query.error?.data?.code === "CONFLICT") setExpired(pinned);
+                  else void query.refetch();
+                }}
+              >
                 {t("retry")}
               </Button>
             </div>
+          ) : projection === "BUILDING" || projection === "FAILED" ? (
+            <CatalogProgress
+              report={report}
+              busy={query.isFetching}
+              retry={() => void query.refetch()}
+            />
           ) : (
             <>
+              <CatalogProgress
+                report={report}
+                busy={query.isFetching}
+                retry={() => void query.refetch()}
+              />
               {report.limited ? (
                 <p role="alert" className="text-sm text-destructive">
                   {t("preview.limited")}
@@ -219,8 +255,8 @@ export function DraftPreview({
                     {branchButton(
                       report.limited ? t("preview.accessible") : p("allBranches"),
                       "*",
-                      report.rows.length,
-                      report.passed,
+                      report.searchedCount,
+                      report.readyCount,
                     )}
                     {report.stores.map((s) =>
                       branchButton(s.name, s.id, s.count, s.passed, s.branchId),
@@ -239,32 +275,45 @@ export function DraftPreview({
                       aria-label={t("search")}
                       placeholder={t("search")}
                       value={term}
-                      onChange={(e) => setTerm(e.target.value)}
+                      maxLength={200}
+                      onChange={(e) => {
+                        setTerm(e.target.value);
+                        setPage(1);
+                      }}
                     />
-                    <Select value={filter} onValueChange={setFilter}>
+                    <Select
+                      value={filter}
+                      onValueChange={(key) => {
+                        setPage(1);
+                        setFilter(
+                          key === "all" || key === "pass"
+                            ? key
+                            : (report.issues.find((entry) => entry === key) ?? "all"),
+                        );
+                      }}
+                    >
                       <SelectTrigger aria-label={t("filter")}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">
-                          {t("all")} · {rows.length}
+                          {t("all")} · {report.searchedCount}
                         </SelectItem>
-                        {Array.from(
-                          new Set([
-                            "pass",
-                            ...counts.keys(),
-                            ...(filter === "all" ? [] : [filter]),
-                          ]),
-                        ).map((key) => (
-                          <SelectItem key={key} value={key}>
-                            {key === "pass" ? t("preview.pass") : reason(key as Reason)} ·{" "}
-                            {counts.get(key) ?? 0}
-                          </SelectItem>
-                        ))}
+                        <SelectItem value="pass">
+                          {t("preview.pass")} · {report.readyCount}
+                        </SelectItem>
+                        {Array.from(new Set([...report.issues, ...(issue ? [issue] : [])])).map(
+                          (key) => (
+                            <SelectItem key={key} value={key}>
+                              {reason(key)} · {report.reasonCounts[key] ?? 0}
+                            </SelectItem>
+                          ),
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
-                  {visible.length <= 10 ? (
+                  {pending ? <Spinner /> : null}
+                  {total <= 10 ? (
                     visible.length ? (
                       <div className="divide-y divide-border">{visible.map(render)}</div>
                     ) : (
@@ -272,12 +321,18 @@ export function DraftPreview({
                     )
                   ) : (
                     <ResponsiveDataList
-                      key={JSON.stringify([term, filter])}
                       items={visible}
+                      page={page}
+                      totalItems={total}
+                      onPageChange={setPage}
+                      onPageSizeChange={(size) => {
+                        setPageSize(size);
+                        setPage(1);
+                      }}
                       getKey={(r) => r.productId}
                       compactPagination
-                      scrollToTopOnPageChange
-                      defaultPageSize={10}
+                      scrollToTopOnPageChange="instant"
+                      defaultPageSize={pageSize}
                       empty={empty}
                       renderDesktop={(items) =>
                         items.length ? (

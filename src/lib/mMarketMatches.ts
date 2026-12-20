@@ -46,16 +46,22 @@ export function localMatches(
 ) {
   const models = new Map<string, MatchSource[]>();
   const index = new Map<string, MatchSource[]>();
+  const modelTitles = new Map<string, Set<string>>();
   for (const item of rows) {
     if (item.model.length >= 3 && /[0-9]/.test(item.model)) {
       const model = key(item.model);
       const family = models.get(model) ?? [];
       family.push(item);
       models.set(model, family);
+      const titles = modelTitles.get(model) ?? new Set<string>();
+      titles.add(titleKey(item));
+      modelTitles.set(model, titles);
     }
-    const group = index.get(titleKey(item)) ?? [];
-    group.push(item);
-    index.set(titleKey(item), group);
+    if (item.proof || item.photos.length) {
+      const group = index.get(titleKey(item)) ?? [];
+      group.push(item);
+      index.set(titleKey(item), group);
+    }
   }
   const result: MatchRecord[] = [];
   for (const row of rows) {
@@ -72,15 +78,22 @@ export function localMatches(
       hash: target.hash,
       eligible: target.eligible,
     };
-    const similar = (models.get(key(row.model)) ?? []).filter(
-      (other) =>
-        other.productId !== row.productId &&
-        agree(other.brand, brand) &&
-        titleKey(row) !== titleKey(other),
-    );
-    if (similar.length)
-      match.related = similar.slice(0, 5).map(({ sku, title }) => ({ sku, title }));
-    for (const other of index.get(titleKey(row)) ?? []) {
+    const modelKey = key(row.model);
+    const rowTitle = titleKey(row);
+    if ((modelTitles.get(modelKey)?.size ?? 0) > 1) {
+      for (const other of models.get(modelKey) ?? []) {
+        if (
+          other.productId === row.productId ||
+          !agree(other.brand, brand) ||
+          titleKey(other) === rowTitle
+        )
+          continue;
+        (match.related ??= []).push({ sku: other.sku, title: other.title });
+        if (match.related.length === 5) break;
+      }
+    }
+    for (const other of index.get(rowTitle) ?? []) {
+      if ((!target.needsPhoto || match.photo) && (!target.eligible || match.ambiguous)) break;
       if (
         productId === other.productId ||
         !sameCode(barcodes, other.barcodes) ||

@@ -20,7 +20,7 @@ import {
   type DraftContent,
   type DraftSummary,
 } from "@/lib/mMarketDraft";
-import { localMatches, type MatchSource } from "@/lib/mMarketMatches";
+import { localMatches, type MatchRecord, type MatchSource } from "@/lib/mMarketMatches";
 import { prisma } from "@/server/db/prisma";
 import { AppError } from "./errors";
 import {
@@ -43,6 +43,7 @@ import { possibleBrand, sameTransliteratedBrand } from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
 import { normalizeProductImageUrl } from "./productImageStorage";
 import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
+import { resolveProductMediaUrls } from "@/lib/productMedia";
 import { assertMarketplaceFeature } from "./marketplaceSubscription";
 
 type Scope = { organizationId: string; userId: string; storeIds: string[] | null };
@@ -169,6 +170,7 @@ async function templates(organizationId: string, db: Prisma.TransactionClient = 
   return {
     labels,
     categories,
+    categorySet: new Set(categories),
     localCategories: configuredCategories.filter((name) => localNames.has(name)),
   };
 }
@@ -200,6 +202,7 @@ const canConfirm = (draft: MMarketDraft, stale: boolean, brand: string) =>
   !pendingCheck(draft) &&
   (draft.categoryId != null || !requiresCategoryContext(draft.category));
 type DraftTemplates = Awaited<ReturnType<typeof templates>>;
+const SNAPSHOT_READ_SIZE = 2000;
 // A local label such as "Электрика" can coincide with a leaf in a different industry.
 // Only an explicit leaf selection is authoritative for these labels.
 const draftCategory = (name: string, id?: number | null) =>
@@ -311,7 +314,7 @@ const summary = (
         ? check.title + " / " + check.photo
         : null,
     categoryCheck: !category,
-    templateCheck: !!category && !options.categories.includes(draft.category),
+    templateCheck: !!category && !options.categorySet.has(draft.category),
     brand,
     canConfirmMaker: canConfirm(draft, stale, brand),
     canMatchCategory,
@@ -323,11 +326,12 @@ function workspaceSummary(item: CatalogItem, options: DraftTemplates): DraftSumm
   const { draft, stale, source } = item;
   if (!draft) return undefined;
   const lead = referenceFor(item);
+  const image = draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null;
   return {
     ...summary(draft, stale, options, source),
     canPrepare: localContent(item, options) !== null,
     ...(lead ? { ...lead, canConfirmMaker: true } : {}),
-    thumbnail: draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,
+    thumbnail: resolveProductMediaUrls(image).thumbnailUrl ?? image,
   };
 }
 
@@ -336,25 +340,39 @@ export async function readDraftSnapshot(
   ids: string[],
   tx: Prisma.TransactionClient,
   includeWorkspaceSummaries = false,
+  collectMatchInputs = false,
 ) {
   const options = await templates(scope.organizationId, tx);
   const rows = new Map<
     string,
     { status: DraftSummary; content: DraftContent; listing: ListingFields; busy: boolean }
-  >();
-  const existing = await tx.mMarketDraft.findMany({
-    where: { organizationId: scope.organizationId },
-    select: { productId: true },
-  });
-  const drafted = new Set(existing.map((x) => x.productId));
-  const selected = ids.filter((id) => drafted.has(id));
+  >() as Map<
+    string,
+    { status: DraftSummary; content: DraftContent; listing: ListingFields; busy: boolean }
+  > & {
+    matches?: MatchRecord[];
+    matchInputs?: ReturnType<ReturnType<typeof createMatchCollector>["inputs"]>;
+  };
+  const selected: string[] = [];
+  for (let offset = 0; offset < ids.length; offset += 5000) {
+    const existing = await tx.mMarketDraft.findMany({
+      where: {
+        organizationId: scope.organizationId,
+        productId: { in: ids.slice(offset, offset + 5000) },
+      },
+      select: { productId: true },
+    });
+    selected.push(...existing.map((row) => row.productId));
+  }
   if (!selected.length) return rows;
+  const matching = includeWorkspaceSummaries ? createMatchCollector() : undefined;
   const mapped = await mappedProducts(scope, tx);
-  for (let i = 0; i < selected.length; i += draftReadLimit) {
-    const items = await sources(scope, selected.slice(i, i + draftReadLimit), tx, mapped);
+  for (let i = 0; i < selected.length; i += SNAPSHOT_READ_SIZE) {
+    const items = await sources(scope, selected.slice(i, i + SNAPSHOT_READ_SIZE), tx, mapped);
     for (const item of items) {
       const { draft, stale, source } = item;
       if (!draft) continue;
+      matching?.add(item);
       const status = includeWorkspaceSummaries
         ? workspaceSummary(item, options)!
         : summary(draft, stale, options, source);
@@ -365,6 +383,10 @@ export async function readDraftSnapshot(
         busy: !available(draft),
       });
     }
+  }
+  if (matching) {
+    if (collectMatchInputs) rows.matchInputs = matching.inputs();
+    else rows.matches = matching.result();
   }
   return rows;
 }
@@ -467,12 +489,18 @@ const getInitialContent = (source: Source, aliases: Map<string, string> | undefi
   return result;
 };
 
-export async function createDrafts(scope: Scope, ids: string[]) {
-  const items = (await sources(scope, ids)).filter((item) => !item.draft);
+export async function createDrafts(
+  scope: Scope,
+  ids: string[],
+  transaction?: Prisma.TransactionClient,
+) {
+  const db = transaction ?? prisma;
+  const items = (await sources(scope, ids, db)).filter((item) => !item.draft);
+  if (transaction && items.length !== ids.length) throw conflict();
   if (!items.length) return { created: 0 };
   const { organizationId } = scope;
-  const { labels } = await templates(organizationId);
-  const { count } = await prisma.mMarketDraft.createMany({
+  const { labels } = await templates(organizationId, db);
+  const { count } = await db.mMarketDraft.createMany({
     data: items.map(({ source, hash }) => ({
       organizationId,
       productId: source.id,
@@ -483,6 +511,7 @@ export async function createDrafts(scope: Scope, ids: string[]) {
     })),
     skipDuplicates: true,
   });
+  if (transaction && count !== ids.length) throw conflict();
   return { created: count };
 }
 
@@ -541,65 +570,71 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
   return { ...content, categoryId: leaf?.id ?? categoryId };
 }
 
-export async function prepareDrafts(scope: Scope, { targets }: DraftBatch) {
+export async function prepareDrafts(
+  scope: Scope,
+  { targets }: DraftBatch,
+  transaction?: Prisma.TransactionClient,
+) {
   const revisions = new Map(targets.map((t) => [t.productId, t.revision]));
   const { organizationId, userId } = scope;
-  return prisma.$transaction(
-    async (tx) => {
-      const items = await sources(
-        scope,
-        targets.map((t) => t.productId),
-        tx,
-        await mappedProducts(scope, tx),
-      );
-      const options = await templates(organizationId, tx);
-      const creates: Prisma.MMarketDraftCreateManyInput[] = [];
-      let updated = 0,
-        filled = 0;
-      for (const item of items) {
-        const { draft, source, hash } = item;
-        if ((draft?.revision ?? 0) !== revisions.get(source.id)) throw conflict();
-        const result = localContent(item, options);
-        if (!result) continue;
-        const before =
-          draft ?? getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
-        if (draftFields.some((k) => result[k] !== before[k])) filled++;
-        const data = { ...result, sourceHash: hash, updatedById: userId };
-        if (!draft) {
-          creates.push({ ...data, organizationId, productId: source.id });
-          continue;
-        }
-        const saved = await tx.mMarketDraft.updateMany({
-          where: {
-            organizationId,
-            productId: source.id,
-            revision: draft.revision,
-            sourceHash: draft.sourceHash,
-            OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }],
-          },
-          data: {
-            ...data,
-            revision: { increment: 1 },
-            review: {
-              localRevision: draft.revision + 1,
-              brand: "",
-              makerSource: "",
-              categoryHint: "",
-              checks: [],
-            },
-          },
-        });
-        if (!saved.count) throw conflict();
-        updated++;
+  const execute = async (tx: Prisma.TransactionClient) => {
+    const items = await sources(
+      scope,
+      targets.map((t) => t.productId),
+      tx,
+      await mappedProducts(scope, tx),
+    );
+    const options = await templates(organizationId, tx);
+    const creates: Prisma.MMarketDraftCreateManyInput[] = [];
+    let updated = 0,
+      filled = 0;
+    for (const item of items) {
+      const { draft, source, hash } = item;
+      if ((draft?.revision ?? 0) !== revisions.get(source.id)) throw conflict();
+      const result = localContent(item, options);
+      if (!result) continue;
+      const before =
+        draft ?? getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
+      if (draftFields.some((k) => result[k] !== before[k])) filled++;
+      const data = { ...result, sourceHash: hash, updatedById: userId };
+      if (!draft) {
+        creates.push({ ...data, organizationId, productId: source.id });
+        continue;
       }
-      if (creates.length) {
-        const saved = await tx.mMarketDraft.createMany({ data: creates, skipDuplicates: true });
-        if (saved.count !== creates.length) throw conflict();
-      }
-      return { created: creates.length, updated, filled };
-    },
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
-  );
+      const saved = await tx.mMarketDraft.updateMany({
+        where: {
+          organizationId,
+          productId: source.id,
+          revision: draft.revision,
+          sourceHash: draft.sourceHash,
+          OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }],
+        },
+        data: {
+          ...data,
+          revision: { increment: 1 },
+          review: {
+            localRevision: draft.revision + 1,
+            brand: "",
+            makerSource: "",
+            categoryHint: "",
+            checks: [],
+          },
+        },
+      });
+      if (!saved.count) throw conflict();
+      updated++;
+    }
+    if (creates.length) {
+      const saved = await tx.mMarketDraft.createMany({ data: creates, skipDuplicates: true });
+      if (saved.count !== creates.length) throw conflict();
+    }
+    return { created: creates.length, updated, filled };
+  };
+  if (transaction) return execute(transaction);
+  return prisma.$transaction(execute, {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    timeout: 15000,
+  });
 }
 
 // Never trust a client supplied URL or a brand alone. Reconstruct the exact
@@ -1065,50 +1100,53 @@ export async function confirmDraftManufacturer(
   );
 }
 
-export async function matchDraftCategories(scope: Scope, input: DraftBatch) {
+export async function matchDraftCategories(
+  scope: Scope,
+  input: DraftBatch,
+  transaction?: Prisma.TransactionClient,
+) {
   const revisions = new Map(input.targets.map((t) => [t.productId, t.revision]));
-  return prisma.$transaction(
-    async (tx) => {
-      const items = await sources(
-        scope,
-        input.targets.map((t) => t.productId),
-        tx,
-      );
-      const options = await templates(scope.organizationId, tx);
-      const groups = new Map<
-        number,
-        { name: string; targets: (Target & { category: string })[] }
-      >();
-      for (const { source, draft, stale } of items) {
-        if (!draft || stale || draft.revision !== revisions.get(source.id)) throw conflict();
-        const option = proposeFromDraft(draft, source, options);
-        if (!option) continue;
-        const group = groups.get(option.id) ?? { name: option.name, targets: [] };
-        group.targets.push({
-          productId: source.id,
-          revision: draft.revision,
-          category: draft.category,
-        });
-        groups.set(option.id, group);
-      }
-      let updated = 0;
-      for (const [categoryId, { name, targets }] of groups) {
-        const result = await tx.mMarketDraft.updateMany({
-          where: { organizationId: scope.organizationId, OR: targets },
-          data: {
-            categoryId,
-            category: name,
-            revision: { increment: 1 },
-            updatedById: scope.userId,
-          },
-        });
-        if (result.count !== targets.length) throw conflict();
-        updated += result.count;
-      }
-      return { updated };
-    },
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
-  );
+  const execute = async (tx: Prisma.TransactionClient) => {
+    const items = await sources(
+      scope,
+      input.targets.map((t) => t.productId),
+      tx,
+    );
+    const options = await templates(scope.organizationId, tx);
+    const groups = new Map<number, { name: string; targets: (Target & { category: string })[] }>();
+    for (const { source, draft, stale } of items) {
+      if (!draft || stale || draft.revision !== revisions.get(source.id)) throw conflict();
+      const option = proposeFromDraft(draft, source, options);
+      if (!option) continue;
+      const group = groups.get(option.id) ?? { name: option.name, targets: [] };
+      group.targets.push({
+        productId: source.id,
+        revision: draft.revision,
+        category: draft.category,
+      });
+      groups.set(option.id, group);
+    }
+    let updated = 0;
+    for (const [categoryId, { name, targets }] of groups) {
+      const result = await tx.mMarketDraft.updateMany({
+        where: { organizationId: scope.organizationId, OR: targets },
+        data: {
+          categoryId,
+          category: name,
+          revision: { increment: 1 },
+          updatedById: scope.userId,
+        },
+      });
+      if (result.count !== targets.length) throw conflict();
+      updated += result.count;
+    }
+    return { updated };
+  };
+  if (transaction) return execute(transaction);
+  return prisma.$transaction(execute, {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    timeout: 15000,
+  });
 }
 
 // Apply only the explicitly selected leaf to exact, unchanged candidate drafts.
@@ -1160,6 +1198,72 @@ export async function confirmDraftCategory(
 
 // One read of the mapped assortment. No marketplace calls, network lookups or writes.
 // Strict variant equality and freshness are required to reuse a catalogue reference.
+function createMatchCollector() {
+  const targets: Parameters<typeof localMatches>[1] = new Map();
+  const rows: MatchSource[] = [];
+  const add = ({ source, draft, hash, stale, barcodes, variants }: CatalogItem) => {
+    if (stale || variants?.length || (draft && !available(draft))) return;
+    // A custom channel title is not evidence that the source SKU still
+    // matches another variant. Never let a renamed listing donate or receive proof.
+    if (draft?.listingTitle && draft.listingTitle !== source.name.trim()) return;
+    const photos = (draft?.photoUrls.length ? draft.photoUrls : mMarketPhotoSources(source)).filter(
+      (url) => directMMarketPhoto(url)?.startsWith("https://"),
+    );
+    const brand = draft ? brandOf(draft, source) : draftBrandKey(possibleBrand(source.name));
+    const categoryId = draft ? (draftCategory(draft.category, draft.categoryId)?.id ?? null) : null;
+    const check = draft && pendingCheck(draft);
+    const exactModel = draft && !isDraftVariantDesignation(draft.model) ? draft.model : "";
+    if (draft) {
+      const eligible = !!(
+        canConfirm(draft, stale, brand) &&
+        categoryId &&
+        exactModel &&
+        draft.type &&
+        draft.color
+      );
+      if (eligible || check || !photos.length)
+        targets.set(source.id, {
+          hash,
+          revision: draft.revision,
+          eligible,
+          needsPhoto: !!check || !photos.length,
+        });
+    }
+    const reviewed =
+      draft && exactModel && makerReference(draft, hash)
+        ? confirmedCatalogue.parse(draft.makerConfirmation)
+        : null;
+    rows.push({
+      productId: source.id,
+      sku: source.sku,
+      title: source.name,
+      brand,
+      categoryId,
+      model: exactModel,
+      type: draft?.type ?? "",
+      color: draft?.color ?? "",
+      barcodes: barcodes?.map((b) => b.value) ?? [],
+      photos,
+      blocked: !!check,
+      listingTitle: draft?.listingTitle ?? "",
+      ...(reviewed
+        ? {
+            proof: {
+              manufacturer: reviewed.manufacturer,
+              sourceUrl: reviewed.catalogue.sourceUrl,
+              variant: reviewed.catalogue.variant,
+            },
+          }
+        : {}),
+    });
+  };
+  return {
+    add,
+    result: () => localMatches(rows, targets),
+    inputs: () => ({ rows, targets: [...targets] }),
+  };
+}
+
 export async function draftMatches(scope: Scope) {
   const scopeFilter = await mappedProducts(scope, prisma);
   const ids = await prisma.product.findMany({
@@ -1167,73 +1271,15 @@ export async function draftMatches(scope: Scope) {
     select: { id: true },
     orderBy: { id: "asc" },
   });
-  const targets: Parameters<typeof localMatches>[1] = new Map();
-  const rows: MatchSource[] = [];
-  for (let offset = 0; offset < ids.length; offset += draftBatchLimit) {
+  const collector = createMatchCollector();
+  for (let offset = 0; offset < ids.length; offset += draftReadLimit) {
     const items = await sources(
       scope,
-      ids.slice(offset, offset + draftBatchLimit).map((x) => x.id),
+      ids.slice(offset, offset + draftReadLimit).map((x) => x.id),
       prisma,
       scopeFilter,
     );
-    for (const { source, draft, hash, stale, barcodes, variants } of items) {
-      if (stale || variants?.length || (draft && !available(draft))) continue;
-      // A custom channel title is not evidence that the source SKU still
-      // matches another variant. Never let a renamed listing donate or receive proof.
-      if (draft?.listingTitle && draft.listingTitle !== source.name.trim()) continue;
-      const photos = (
-        draft?.photoUrls.length ? draft.photoUrls : mMarketPhotoSources(source)
-      ).filter((url) => directMMarketPhoto(url)?.startsWith("https://"));
-      const brand = draft ? brandOf(draft, source) : draftBrandKey(possibleBrand(source.name));
-      const categoryId = draft
-        ? (draftCategory(draft.category, draft.categoryId)?.id ?? null)
-        : null;
-      const check = draft && pendingCheck(draft);
-      const exactModel = draft && !isDraftVariantDesignation(draft.model) ? draft.model : "";
-      if (draft) {
-        const eligible = !!(
-          canConfirm(draft, stale, brand) &&
-          categoryId &&
-          exactModel &&
-          draft.type &&
-          draft.color
-        );
-        if (eligible || check || !photos.length)
-          targets.set(source.id, {
-            hash,
-            revision: draft.revision,
-            eligible,
-            needsPhoto: !!check || !photos.length,
-          });
-      }
-      const reviewed =
-        draft && exactModel && makerReference(draft, hash)
-          ? confirmedCatalogue.parse(draft.makerConfirmation)
-          : null;
-      rows.push({
-        productId: source.id,
-        sku: source.sku,
-        title: source.name,
-        brand,
-        categoryId,
-        model: exactModel,
-        type: draft?.type ?? "",
-        color: draft?.color ?? "",
-        barcodes: barcodes?.map((b) => b.value) ?? [],
-        photos,
-        blocked: !!check,
-        listingTitle: draft?.listingTitle ?? "",
-        ...(reviewed
-          ? {
-              proof: {
-                manufacturer: reviewed.manufacturer,
-                sourceUrl: reviewed.catalogue.sourceUrl,
-                variant: reviewed.catalogue.variant,
-              },
-            }
-          : {}),
-      });
-    }
+    for (const item of items) collector.add(item);
   }
-  return localMatches(rows, targets);
+  return collector.result();
 }

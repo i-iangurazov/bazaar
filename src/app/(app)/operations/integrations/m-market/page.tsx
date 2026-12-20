@@ -107,9 +107,15 @@ const MMarketSettingsPage = () => {
     },
   });
 
+  const refreshMappings = trpc.mMarket.drafts.catalogRefresh.useMutation({
+    retry: false,
+    onError: (error) => toast({ variant: "error", description: translateError(tErrors, error) }),
+    onSettled: () => trpcUtils.mMarket.drafts.catalogPage.invalidate(),
+  });
   const saveMappingsMutation = trpc.mMarket.saveBranchMappings.useMutation({
     onSuccess: async () => {
-      await Promise.all([settingsQuery.refetch(), trpcUtils.mMarket.drafts.preview.invalidate()]);
+      refreshMappings.mutate();
+      await settingsQuery.refetch();
       toast({ variant: "success", description: t("branches.saved") });
     },
     onError: (error) => {

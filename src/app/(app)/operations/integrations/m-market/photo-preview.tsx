@@ -13,6 +13,7 @@ type Product = {
   name: string;
   sku: string;
   imageUrl: string | null;
+  thumbnailUrl?: string | null;
   lastExportedAt: Date | string | null;
 };
 
@@ -20,7 +21,11 @@ export function MMarketPhotoPreview({ product, storeId }: { product: Product; st
   const t = useTranslations("mMarketSettings.photos");
   const [open, setOpen] = useState(false);
   const [broken, setBroken] = useState(false);
-  const [thumbFailed, setThumbFailed] = useState(false);
+  const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+  const thumbnail =
+    product.thumbnailUrl && !failedImages.has(product.thumbnailUrl)
+      ? product.thumbnailUrl
+      : product.imageUrl;
   const preview = trpc.mMarket.previewPhotos.useMutation({ retry: false });
   const load = () => {
     setBroken(false);
@@ -42,14 +47,15 @@ export function MMarketPhotoPreview({ product, storeId }: { product: Product; st
           if (!preview.isLoading) load();
         }}
       >
-        {product.imageUrl && !thumbFailed ? (
+        {thumbnail && !failedImages.has(thumbnail) ? (
           <img
-            src={product.imageUrl}
+            src={thumbnail}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="h-11 w-11 object-contain"
             alt=""
-            onError={() => setThumbFailed(true)}
+            onError={() => setFailedImages((previous) => new Set([...previous, thumbnail]))}
           />
         ) : (
           product.name.trim().charAt(0).toUpperCase() || "#"

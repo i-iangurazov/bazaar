@@ -21,8 +21,13 @@ import { trpc } from "@/lib/trpc";
 import { translateError } from "@/lib/translateError";
 import { formatKgsMoney } from "@/lib/currencyDisplay";
 
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import type { readCatalogReviewPage } from "@/server/services/mMarketCatalogReview";
+import { CatalogPager } from "./catalog-pager";
 import { SellerStatement } from "./seller-statement";
 import { MMARKET_SELLER_MAX_AGE_MS, type MMarketSellerSnapshot } from "@/lib/mMarketSeller";
+const initialPages = { page: 1, pageSize: 10, failedPage: 1, omittedPage: 1 };
+type ReviewPage = Awaited<ReturnType<typeof readCatalogReviewPage>>;
 export function CatalogReview({
   storeId,
   close,
@@ -40,32 +45,94 @@ export function CatalogReview({
   const locale = useLocale();
   const { toast } = useToast();
   const [accepted, setAccepted] = useState("");
-  const query = trpc.mMarket.preflight.useQuery(
+  const query = trpc.mMarket.review.useQuery(
     { storeId },
     { retry: false, cacheTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false },
   );
   const s = useTranslations("mMarketDrafts.seller");
   const issues = useTranslations("mMarketSettings.issues");
-  const comparison = trpc.mMarket.compareSeller.useMutation({ retry: false });
+  const comparison = trpc.mMarket.reviewSeller.useMutation({ retry: false, cacheTime: 0 });
   const [snapshot, setSnapshot] = useState<MMarketSellerSnapshot>();
   const [expired, setExpired] = useState(false);
   const result = comparison.data ?? query.data;
   const checked = !!snapshot && comparison.data?.coverage.status === "matched" && !expired;
   const coverage = result?.coverage;
   const previous = useMemo(
-    () => new Map(coverage?.pairs.map((p) => [JSON.stringify([p.sku, p.branch_id]), p])),
-    [coverage],
+    () => new Map(snapshot?.rows.map((p) => [JSON.stringify([p.sku, p.branch_id]), p])),
+    [snapshot],
   );
+  const [pages, setPages] = useState(initialPages);
+  const [loaded, setLoaded] = useState<{ key: string; reviewId: string; data: ReviewPage }>();
+  const [pageError, setPageError] = useState(false);
+  const term = useDebouncedValue(search.trim(), 220);
+  const reviewId = result?.reviewId;
+  const fingerprint = result?.fingerprint;
+  const first =
+    !term &&
+    pages.page === 1 &&
+    pages.pageSize === 10 &&
+    pages.failedPage === 1 &&
+    pages.omittedPage === 1;
+  const key = JSON.stringify([reviewId, fingerprint, pages, term]);
+  const { mutateAsync: readPage } = trpc.mMarket.reviewPage.useMutation({
+    retry: false,
+    cacheTime: 0,
+  });
+  useEffect(() => {
+    if (!reviewId || !fingerprint || first || expired || pageError || search.trim() !== term)
+      return;
+    let current = true;
+    void readPage({ storeId, reviewId, fingerprint, ...pages, search: term }).then(
+      (data) => {
+        if (current) {
+          setLoaded({ key, reviewId, data });
+        }
+      },
+      () => {
+        if (current) {
+          setPageError(true);
+          setAccepted("");
+        }
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [
+    storeId,
+    reviewId,
+    fingerprint,
+    first,
+    pages,
+    term,
+    search,
+    expired,
+    pageError,
+    key,
+    readPage,
+  ]);
+  const pagePending = search.trim() !== term || (!first && loaded?.key !== key && !pageError);
+  const pageData = first || loaded?.reviewId !== reviewId ? result?.firstPage : loaded?.data;
+  const changePages = (patch: Partial<typeof initialPages>) => {
+    setAccepted("");
+    setPages((previous) => ({ ...previous, ...patch }));
+  };
+  const clearPages = () => {
+    setPages(initialPages);
+    setLoaded(undefined);
+    setPageError(false);
+    setSearch("");
+  };
   const reset = () => {
     comparison.reset();
     setSnapshot(undefined);
     setAccepted("");
-    setSearch("");
+    clearPages();
     setExpired(false);
   };
   const compare = async (next: MMarketSellerSnapshot) => {
     setAccepted("");
-    setSearch("");
+    clearPages();
     setExpired(false);
     setSnapshot(undefined);
     try {
@@ -75,26 +142,34 @@ export function CatalogReview({
       /* The inline error keeps the file available for retry. */
     }
   };
+  const expiresAt = result?.expiresAt;
   useEffect(() => {
-    if (!snapshot) return;
+    if (!expiresAt) return;
+    const until = snapshot
+      ? Math.min(expiresAt, Date.parse(snapshot.capturedAt) + MMARKET_SELLER_MAX_AGE_MS)
+      : expiresAt;
+    setExpired(false);
     const handle = setTimeout(
       () => {
         setExpired(true);
         setAccepted("");
       },
-      Math.max(0, Date.parse(snapshot.capturedAt) + MMARKET_SELLER_MAX_AGE_MS - Date.now()),
+      Math.max(0, until - Date.now()),
     );
     return () => clearTimeout(handle);
-  }, [snapshot]);
+  }, [snapshot, expiresAt]);
   const send = trpc.mMarket.exportNow.useMutation({ retry: false });
   const ready = trpc.mMarket.exportReadyNow.useMutation({ retry: false });
   const submitting = send.isLoading || ready.isLoading;
   const allowed =
-    checked && !comparison.isLoading && result?.canExportReady && !result.cooldown.active;
-  const filtered =
-    result?.listings.filter((item) =>
-      (item.name + " " + item.sku).toLowerCase().includes(search.toLowerCase().trim()),
-    ) ?? [];
+    checked &&
+    !comparison.isLoading &&
+    result?.canExportReady &&
+    !result.cooldown.active &&
+    !pageError &&
+    !pagePending &&
+    !search;
+  const filtered = pageData?.listings ?? [];
   const renderItem = (item: (typeof filtered)[number]) => (
     <div key={item.sku} className="space-y-1 py-2">
       <div className="flex justify-between gap-3 font-medium">
@@ -104,7 +179,9 @@ export function CatalogReview({
       <p className="text-xs text-muted-foreground">{item.sku}</p>
       <dl className="space-y-1 pt-2">
         {item.stock.map((line) => {
-          const prior = previous.get(JSON.stringify([item.sku, line.branch_id]));
+          const prior = line.status
+            ? previous.get(JSON.stringify([item.sku, line.branch_id]))
+            : undefined;
           return (
             <div
               key={line.branch_id}
@@ -114,18 +191,18 @@ export function CatalogReview({
                 {result?.branches.find((b) => b.branchId === line.branch_id)?.name}{" "}
                 <span className="text-xs text-muted-foreground">
                   · {line.branch_id}
-                  {prior ? " · " + s(prior.status) : ""}
+                  {line.status ? " · " + s(line.status) : ""}
                 </span>
               </dt>
               <dd className="font-medium tabular-nums">
-                {prior?.previousQuantity != null && prior.previousQuantity !== line.quantity ? (
-                  <span className="text-muted-foreground">{prior.previousQuantity} → </span>
+                {prior?.quantity != null && prior.quantity !== line.quantity ? (
+                  <span className="text-muted-foreground">{prior.quantity} → </span>
                 ) : null}
                 {line.quantity}
               </dd>
-              {prior?.previousPrice != null && prior.previousPrice !== item.price ? (
+              {prior?.price != null && prior.price !== item.price ? (
                 <dd className="w-full text-right text-sm tabular-nums">
-                  {formatKgsMoney(prior.previousPrice, locale, null)} →{" "}
+                  {formatKgsMoney(prior.price, locale, null)} →{" "}
                   {formatKgsMoney(item.price, locale, null)}
                 </dd>
               ) : null}
@@ -142,6 +219,8 @@ export function CatalogReview({
       !!search ||
       !allowed ||
       submitting ||
+      Date.now() >= result.expiresAt ||
+      Date.now() >= Date.parse(snapshot.capturedAt) + MMARKET_SELLER_MAX_AGE_MS ||
       accepted !== result.fingerprint ||
       query.isFetching ||
       query.isError
@@ -185,14 +264,18 @@ export function CatalogReview({
         <DialogBody className="space-y-4 py-4 text-sm">
           {query.isError ? (
             <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />
-          ) : query.isFetching || !result ? (
+          ) : pageError || expired ? (
+            <p role="alert" className="text-destructive">
+              {pageError ? d("loadError") : errors("productPreparationStale")}
+            </p>
+          ) : query.isFetching || !result || !pageData ? (
             <Spinner />
           ) : (
             <>
               <p className="font-medium tabular-nums">
                 {s("summary", {
-                  items: result.listings.length,
-                  pairs: result.listings.reduce((n, row) => n + row.stock.length, 0),
+                  items: result.listingCount,
+                  pairs: result.pairCount,
                 })}
               </p>
               {result.omitted ? (
@@ -205,12 +288,12 @@ export function CatalogReview({
                   })}
                 </p>
               ) : null}
-              {result.failedProducts.length ? (
+              {result.failedCount ? (
                 <details>
                   <summary className="cursor-pointer">
-                    {c("skipped", { count: result.failedProducts.length })}
+                    {c("skipped", { count: result.failedCount })}
                   </summary>
-                  {result.failedProducts.map((p) => (
+                  {pageData.failedProducts.map((p) => (
                     <p key={p.productId} className="break-words py-1">
                       {p.sku} · {p.name} ·{" "}
                       {p.issues
@@ -218,6 +301,14 @@ export function CatalogReview({
                         .join(" · ")}
                     </p>
                   ))}
+                  <CatalogPager
+                    label={c("skipped", { count: result.failedCount })}
+                    total={result.failedCount}
+                    page={pages.failedPage}
+                    pageSize={10}
+                    disabled={submitting || pagePending || expired}
+                    onChange={(failedPage) => changePages({ failedPage })}
+                  />
                 </details>
               ) : null}
               {coverage && coverage.status !== "matched" && coverage.status !== "required" ? (
@@ -225,32 +316,35 @@ export function CatalogReview({
                   {s(coverage.status)}
                 </p>
               ) : null}
-              {coverage?.omitted.length ? (
+              {coverage?.missingCount ? (
                 <details open>
                   <summary className="cursor-pointer font-medium">
-                    {s("missing", { count: coverage.omitted.length })}
+                    {s("missing", { count: coverage.missingCount })}
                   </summary>
-                  <div className="max-h-40 overflow-y-auto py-2">
-                    {coverage.omitted.map(({ sku, branch_id }) => (
+                  <div key={pages.omittedPage} className="max-h-40 overflow-y-auto py-2">
+                    {pageData.missing.map(({ sku, branch_id }) => (
                       <p className="break-words" key={JSON.stringify([sku, branch_id])}>
                         {sku} · {result.branches.find((b) => b.branchId === branch_id)?.name} · ID{" "}
                         {branch_id}
                       </p>
                     ))}
                   </div>
+                  <CatalogPager
+                    label={s("missing", { count: coverage.missingCount })}
+                    total={coverage.missingCount}
+                    page={pages.omittedPage}
+                    pageSize={10}
+                    disabled={submitting || pagePending || expired}
+                    onChange={(omittedPage) => changePages({ omittedPage })}
+                  />
                 </details>
-              ) : null}
-              {expired ? (
-                <p role="alert" className="text-destructive">
-                  {s("stale")}
-                </p>
               ) : null}
               {comparison.isError ? (
                 <p role="alert" className="text-destructive">
                   {translateError(errors, comparison.error)}
                 </p>
               ) : null}
-              {result.listings.length === 0 || result.omitted ? (
+              {result.listingCount === 0 || result.omitted ? (
                 <p role="alert">{t("disabledFailed")}</p>
               ) : (
                 <>
@@ -274,25 +368,30 @@ export function CatalogReview({
                       onCompare={(next) => void compare(next)}
                     />
                   )}
-                  {result.listings.length > 10 ? (
+                  {result.listingCount > 10 ? (
                     <Input
                       value={search}
+                      maxLength={200}
+                      disabled={submitting}
                       placeholder={d("search")}
                       aria-label={d("search")}
                       onChange={(e) => {
-                        setAccepted("");
+                        changePages({ page: 1 });
                         setSearch(e.target.value);
                       }}
                     />
                   ) : null}
-                  {result.listings.length > 10 ? (
+                  {result.listingCount > 10 ? (
                     <ResponsiveDataList
                       items={filtered}
+                      totalItems={pageData.filteredCount}
+                      page={pages.page}
+                      onPageChange={(page) => changePages({ page })}
+                      onPageSizeChange={(pageSize) => changePages({ page: 1, pageSize })}
                       getKey={(item) => item.sku}
                       compactPagination
-                      scrollToTopOnPageChange
-                      defaultPageSize={10}
-                      key={search}
+                      scrollToTopOnPageChange="instant"
+                      defaultPageSize={pages.pageSize}
                       renderMobile={renderItem}
                       renderDesktop={(items) => (
                         <div className="divide-y divide-border">{items.map(renderItem)}</div>
@@ -302,6 +401,7 @@ export function CatalogReview({
                   ) : (
                     <div className="divide-y divide-border">{filtered.map(renderItem)}</div>
                   )}
+                  {pagePending && !expired ? <Spinner /> : null}
                   {checked ? (
                     <label className="flex items-start gap-3">
                       <Checkbox
@@ -321,7 +421,7 @@ export function CatalogReview({
           <Button variant="secondary" disabled={submitting} onClick={close}>
             {c("back")}
           </Button>
-          {result?.cooldown.active ? (
+          {result?.cooldown.active || pageError || expired ? (
             <Button
               disabled={query.isFetching}
               onClick={() => {
@@ -343,7 +443,7 @@ export function CatalogReview({
               onClick={() => void submit()}
             >
               {submitting ? <Spinner /> : null}
-              {c("send", { count: result?.listings.length ?? 0 })}
+              {c("send", { count: result?.listingCount ?? 0 })}
             </Button>
           ) : null}
         </DialogFooter>

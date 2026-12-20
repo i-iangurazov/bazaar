@@ -594,6 +594,9 @@ model Organization {
   productImageStudioJobs        ProductImageStudioJob[]
   productDescriptionJobs        ProductDescriptionGenerationJob[]
   mMarketDraftJobs               MMarketDraftJob[]
+  mMarketCatalogReadGenerations  MMarketCatalogReadGeneration[]
+  mMarketCatalogReadSelections   MMarketCatalogReadSelection[]
+  mMarketCatalogLocalJobs        MMarketCatalogLocalJob[]
   productDescriptionJobItems    ProductDescriptionGenerationJobItem[]
   productCosts                  ProductCost[]
   productBundleComponents       ProductBundleComponent[]
@@ -983,6 +986,7 @@ model User {
   productImageStudioJobsCreated ProductImageStudioJob[]           @relation("productImageStudioRequestedBy")
   productDescriptionJobsCreated ProductDescriptionGenerationJob[] @relation("productDescriptionGenerationRequestedBy")
   mMarketDraftJobsCreated       MMarketDraftJob[]
+  mMarketCatalogLocalJobs       MMarketCatalogLocalJob[]
   markingCodeCaptures           MarkingCodeCapture[]              @relation("markingCapturedBy")
   ettnReferencesCreated         EttnReference[]                   @relation("ettnReferenceCreatedBy")
   esfReferencesCreated          EsfReference[]                    @relation("esfReferenceCreatedBy")
@@ -1801,6 +1805,231 @@ model MMarketDraftJobItem {
 
   @@id([jobId, productId])
   @@index([jobId, status, position])
+}
+
+// Disposable, organization- and branch-scope-specific read model. Export never
+// consumes these data: the export worker reads current source records freshly.
+enum MMarketCatalogReadStatus {
+  BUILDING
+  MATCHING
+  READY
+  FAILED
+  DELETING
+}
+
+model MMarketCatalogReadGeneration {
+  id             String                   @id @default(uuid())
+  organizationId String
+  createdById    String
+  scopeHash      String
+  allStores      Boolean
+  storeIds       String[]                 @default([])
+  status         MMarketCatalogReadStatus @default(BUILDING)
+  cursor         String?
+  matchCursor    String?
+  processedCount Int                      @default(0)
+  matchProcessedCount Int                 @default(0)
+  consecutiveFailures Int                 @default(0)
+  totalCount     Int?
+  leaseToken     String?
+  leaseExpiresAt DateTime?
+  errorMessage   String?
+  capturedAt     DateTime                 @default(now())
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  completedAt    DateTime?
+  refreshRequestedAt DateTime?
+  expiresAt      DateTime
+  metadata       Json?
+  organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  rows           MMarketCatalogReadRow[]
+  pairs          MMarketCatalogReadPair[]
+  history        MMarketCatalogReadHistory[]
+  unavailable    MMarketCatalogReadUnavailable[]
+
+  @@index([organizationId, scopeHash, status, completedAt], map: "MMCatalogReadGeneration_scope_status_idx")
+  @@index([status, leaseExpiresAt, updatedAt], map: "MMCatalogReadGeneration_lease_idx")
+  @@index([expiresAt], map: "MMCatalogReadGeneration_expiry_idx")
+}
+
+model MMarketCatalogReadRow {
+  generationId    String
+  productId       String
+  sku             String
+  name            String
+  category        String
+  sortName        String
+  sortSku         String
+  normalizedSku   String
+  searchText      String
+  workspaceSearchText String
+  barcodes        String[]                     @default([])
+  reasons         String[]                     @default([])
+  reviewKeys      String[]                     @default([])
+  ready           Boolean
+  missingPhotos   Int
+  selectedCount   Int
+  availableCount  Int
+  pairCount       Int @default(0)
+  toAddStores     String[] @default([])
+  draftRevision   Int?
+  draftStale      Boolean @default(false)
+  canPrepare      Boolean
+  canMatch        Boolean
+  canConfirmMaker Boolean
+  hasReference    Boolean @default(false)
+  hasCategoryGroup Boolean @default(false)
+  canFill         Boolean @default(false)
+  aiEligible      Boolean
+  supplierEligible Boolean @default(false)
+  matchTitleKey   String?
+  matchModelKey   String?
+  matchBrandKey   String?
+  matchTypeKey    String?
+  matchColorKey   String?
+  matchListingKey String?
+  matchManufacturerKey String?
+  hasMatchTarget  Boolean                      @default(false)
+  matchSource     Json?
+  matchTarget     Json?
+  matchRecord     Json?
+  matchRecordMakerKey String?
+  payload         Json
+  generation      MMarketCatalogReadGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@id([generationId, productId])
+  @@index([generationId, sortName, sortSku, productId], map: "MMCatalogReadRow_name_idx")
+  @@index([generationId, sortSku, sortName, productId], map: "MMCatalogReadRow_sku_idx")
+  @@index([generationId, category, sortName, sortSku, productId], map: "MMCatalogReadRow_category_idx")
+  @@index([generationId, ready, sortName, sortSku, productId], map: "MMCatalogReadRow_ready_idx")
+  @@index([generationId, normalizedSku], map: "MMCatalogReadRow_normalizedSku_idx")
+  @@index([generationId, matchTitleKey, productId], map: "MMCatalogReadRow_match_title_idx")
+  @@index([generationId, matchModelKey, productId], map: "MMCatalogReadRow_match_model_idx")
+  @@index([generationId, hasMatchTarget, productId], map: "MMCatalogReadRow_match_target_idx")
+  @@index([reasons], type: Gin, map: "MMCatalogReadRow_reasons_gin_idx")
+  @@index([reviewKeys], type: Gin, map: "MMCatalogReadRow_reviewKeys_gin_idx")
+  @@index([searchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_search_gin_idx")
+  @@index([workspaceSearchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_workspace_search_gin_idx")
+  @@index([generationId(ops: raw("text_ops")), searchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_scope_search_gin_idx")
+  @@index([generationId(ops: raw("text_ops")), workspaceSearchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_scope_workspace_search_gin_idx")
+}
+
+model MMarketCatalogReadPair {
+  generationId     String
+  productId        String
+  storeId          String
+  branchId         String
+  quantity         Float?
+  price            Float?
+  available        Boolean
+  selected         Boolean
+  exported         Boolean
+  generation       MMarketCatalogReadGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@id([generationId, productId, storeId])
+  @@index([generationId, storeId, available, productId], map: "MMCatalogReadPair_store_available_idx")
+  @@index([generationId, storeId, selected, productId], map: "MMCatalogReadPair_store_selected_idx")
+}
+
+model MMarketCatalogReadHistory {
+  generationId String
+  productId    String
+  storeKey     String
+  storeId      String?
+  sentSku      String?
+  sentBranchId String?
+  generation   MMarketCatalogReadGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@id([generationId, productId, storeKey])
+}
+
+model MMarketCatalogReadUnavailable {
+  generationId String
+  productId    String
+  storeId      String
+  payload      Json
+  generation   MMarketCatalogReadGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@id([generationId, productId, storeId])
+}
+
+// A confirmed selection outlives any particular read generation. Its exact IDs
+// are intersected with freshly authorized rows when the workspace refreshes.
+model MMarketCatalogReadSelection {
+  id             String                        @id @default(uuid())
+  organizationId String
+  userId         String
+  scopeHash      String
+  generationId   String
+  filter         Json
+  count          Int
+  statsGenerationId String?
+  stats          Json?
+  createdAt      DateTime                      @default(now())
+  expiresAt      DateTime
+  organization   Organization                  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  rows           MMarketCatalogReadSelectionRow[]
+
+  @@index([organizationId, userId, scopeHash, expiresAt], map: "MMCatalogReadSelection_scope_idx")
+  @@index([expiresAt], map: "MMCatalogReadSelection_expiry_idx")
+}
+
+model MMarketCatalogReadSelectionRow {
+  selectionId String
+  productId   String
+  selection   MMarketCatalogReadSelection @relation(fields: [selectionId], references: [id], onDelete: Cascade)
+
+  @@id([selectionId, productId])
+}
+
+// Frozen local-only work queue. Rows contain identities and optimistic revisions,
+// never prices, balances, seller credentials or a copy of a product.
+model MMarketCatalogLocalJob {
+  id               String                 @id @default(uuid())
+  organizationId   String
+  createdById      String
+  requestId        String
+  targetDigest     String
+  selectionId      String
+  generationId     String
+  scopeHash        String
+  allStores        Boolean
+  storeIds         String[]               @default([])
+  action           String
+  status           MMarketDraftJobStatus  @default(QUEUED)
+  cursor           String?
+  totalCount       Int                    @default(0)
+  processedCount   Int                    @default(0)
+  failedCount      Int                    @default(0)
+  createdCount     Int                    @default(0)
+  updatedCount     Int                    @default(0)
+  filledCount      Int                    @default(0)
+  attempts         Int                    @default(0)
+  errorMessage     String?
+  cancelRequestedAt DateTime?
+  leaseToken       String?
+  leaseExpiresAt   DateTime?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  completedAt      DateTime?
+  organization     Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy        User                   @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  items            MMarketCatalogLocalJobItem[]
+
+  @@unique([organizationId, createdById, requestId], map: "MMCatalogLocalJob_request_key")
+  @@index([organizationId, createdById, selectionId, createdAt], map: "MMCatalogLocalJob_selection_idx")
+  @@index([status, leaseExpiresAt, updatedAt], map: "MMCatalogLocalJob_lease_idx")
+  @@index([completedAt], map: "MMCatalogLocalJob_cleanup_idx")
+}
+
+model MMarketCatalogLocalJobItem {
+  jobId        String
+  productId    String
+  revision     Int
+  errorMessage String?
+  job          MMarketCatalogLocalJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, productId])
 }
 
 model MMarketIncludedProduct {

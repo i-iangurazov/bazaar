@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { CatalogReview } from "@/app/(app)/operations/integrations/m-market/catalog-review";
 import ru from "../../messages/ru.json";
 
@@ -13,38 +13,48 @@ const mock = vi.hoisted(() => ({
   reset: vi.fn(),
   cooldown: false,
   omitted: 0,
+  count: 1,
+  readPage: vi.fn(),
 }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/lib/trpc", () => {
   const review = (checked: boolean) => ({
     fingerprint: "a".repeat(64),
-    listings: [
-      {
-        sku: "TEST-1",
-        name: "Тестовый товар",
-        price: 125.45,
-        stock: [
-          { branch_id: "017", quantity: 19 },
-          { branch_id: "018", quantity: 24 },
-        ],
-      },
-    ],
+    reviewId: checked ? "compared" : "initial",
+    expiresAt: Date.now() + 600_000,
+    listingCount: mock.count,
+    failedCount: mock.omitted,
+    pairCount: mock.count * 2,
+    firstPage: {
+      filteredCount: mock.count,
+      missing: [],
+      failedProducts: mock.omitted
+        ? [{ productId: "bad", sku: "TEST-BAD", name: "Без цены", issues: ["MISSING_PRICE"] }]
+        : [],
+      listings: [
+        {
+          sku: "TEST-1",
+          name: "Тестовый товар",
+          price: 125.45,
+          stock: [
+            { branch_id: "017", quantity: 19 },
+            { branch_id: "018", quantity: 24 },
+          ],
+        },
+      ],
+    },
     branches: [
       { name: "Магазин А", branchId: "017" },
       { name: "Магазин Б", branchId: "018" },
     ],
     canExport: checked,
     canExportReady: checked,
-    failedProducts: mock.omitted
-      ? [{ productId: "bad", sku: "TEST-BAD", name: "Без цены", issues: ["MISSING_PRICE"] }]
-      : [],
     omitted: mock.omitted,
     cooldown: { active: mock.cooldown, remainingSeconds: mock.cooldown ? 10 : 0 },
     coverage: {
       status: checked ? "matched" : "required",
       allowEmpty: true,
-      omitted: [],
-      pairs: [],
+      missingCount: 0,
       added: 2,
       changed: 0,
       unchanged: 0,
@@ -53,8 +63,9 @@ vi.mock("@/lib/trpc", () => {
   return {
     trpc: {
       mMarket: {
-        preflight: { useQuery: () => ({ data: review(false), refetch: mock.refetch }) },
-        compareSeller: {
+        reviewPage: { useMutation: () => ({ mutateAsync: mock.readPage }) },
+        review: { useQuery: () => ({ data: review(false), refetch: mock.refetch }) },
+        reviewSeller: {
           useMutation: () => ({
             data: mock.compare.mock.calls.length ? review(true) : undefined,
             mutateAsync: mock.compare,
@@ -80,6 +91,7 @@ describe("MMarket seller review", () => {
     vi.clearAllMocks();
     mock.cooldown = false;
     mock.omitted = 0;
+    mock.count = 1;
     mock.send.mockResolvedValue({ job: { status: "QUEUED" } });
   });
   afterEach(cleanup);
@@ -114,6 +126,47 @@ describe("MMarket seller review", () => {
       confirmed: true,
       snapshot: mock.compare.mock.calls[0][0].snapshot,
     });
+    expect(mock.partial).not.toHaveBeenCalled();
+  });
+
+  it("uses the compared review ID for pagination and clears the previous consent", async () => {
+    const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    onTestFinished(() => {
+      HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    });
+    mock.count = 11;
+    mock.readPage.mockResolvedValue({
+      filteredCount: 11,
+      listings: [
+        {
+          sku: "TEST-11",
+          name: "Последний товар",
+          price: 5,
+          stock: [{ branch_id: "017", quantity: 1 }],
+        },
+      ],
+      failedProducts: [],
+      missing: [],
+    });
+    mount();
+    fireEvent.click(screen.getByRole("checkbox", { name: seller.first }));
+    fireEvent.click(screen.getByRole("checkbox", { name: seller.confirmEmpty }));
+    fireEvent.click(screen.getByRole("button", { name: seller.compare }));
+    const confirm = await screen.findByRole("checkbox", { name: channel.confirm });
+    fireEvent.click(confirm);
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: channel.send.replace("{count}", "11"),
+    });
+    expect(send.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: ru.common.pagination.next }));
+    await waitFor(() => expect(mock.readPage).toHaveBeenCalledOnce());
+    expect(mock.readPage).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: "compared", page: 2, fingerprint: "a".repeat(64) }),
+    );
+    expect(screen.getAllByText("TEST-11").length).toBeGreaterThan(0);
+    expect(send.disabled).toBe(true);
+    expect(mock.send).not.toHaveBeenCalled();
     expect(mock.partial).not.toHaveBeenCalled();
   });
 

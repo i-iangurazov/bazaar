@@ -119,7 +119,13 @@ vi.mock("@/lib/trpc", async () => {
     "mMarket.overview",
     "mMarket.preflight",
     "mMarket.previewPhotos",
-    "mMarket.drafts.preview",
+    "mMarket.drafts.catalogPage",
+    "mMarket.drafts.catalogRefresh",
+    "mMarket.drafts.local.status",
+    "mMarket.drafts.local.start",
+    "mMarket.drafts.local.cancel",
+    "mMarket.drafts.local.retry",
+    "mMarket.drafts.local.failures",
     "mMarket.saveBranchMappings",
     "mMarket.saveConnection",
     "mMarket.settings",
@@ -290,14 +296,14 @@ it("hides token editing and branch changes from a store-scoped manager",()=>{
 
 it("loads the MMarket preparation on demand and retries it without writing or exporting", () => {
   state.hasBranch=false;
-  state.failed = "mMarket.drafts.preview";
+  state.failed = "mMarket.drafts.catalogPage";
   render(<MMarket />);
   const read = () => state.queries.some((entry) => entry.path === state.failed && entry.enabled);
   expect(read()).toBe(false);
   fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.catalog" }));
   expect(read()).toBe(true);
   fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "common.tryAgain" }));
-  expect(state.retries).toEqual(["mMarket.drafts.preview"]);
+  expect(state.retries).toEqual(["mMarket.drafts.catalogPage"]);
   expect(state.mutate).not.toHaveBeenCalled();
 });
 
@@ -333,7 +339,7 @@ const retryCases = [
   ["O-market settings", OMarket, "oMarket.settings"],
   ["Bakai products", Bakai, "bakaiStore.products"],
   ["Bakai jobs", Bakai, "bakaiStore.jobs"],
-  ["M-market products", MMarket, "mMarket.drafts.preview"],
+  ["M-market products", MMarket, "mMarket.drafts.catalogPage"],
   ["M-market jobs", MMarket, "mMarket.jobs"],
   ["O-market products", OMarket, "oMarket.products"],
   ["O-market jobs", OMarket, "oMarket.jobs"],

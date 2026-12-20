@@ -9,6 +9,7 @@ import { AI_PRIVACY_CONSENT_VERSION } from "@/lib/aiPrivacy";
 import { prisma } from "@/server/db/prisma";
 import { getLogger } from "@/server/logging";
 import { mMarketRouter } from "@/server/trpc/routers/mMarket";
+import { readCatalogSelectionIds, readCatalogSnapshot } from "@/server/services/mMarketCatalogPage";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
 const describeDb = shouldRunDbTests ? describe : describe.skip;
@@ -107,7 +108,8 @@ describeDb("MMarket private drafts", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
   it("prepares existing and new listings locally, without losing edits or silently attesting a maker", async () => {
-    const { api, product, org, store, ids } = await setup();
+    const { api, product, org, store, ids, adminUser } = await setup();
+    const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };
     const productId = product.id;
     await prisma.product.update({
       where: { id: productId },
@@ -130,7 +132,87 @@ describeDb("MMarket private drafts", () => {
     await api.create(ids);
     const productIds = [productId, other.id];
     expect((await api.summaries({ productIds: [productId] }))[0].canPrepare).toBe(true);
-    const initialPreview = await api.preview({ includeUnavailable: true });
+    const initialPage = await api.catalogPage({
+      page: 1,
+      pageSize: 1,
+      status: "all",
+      refresh: true,
+    });
+    expect(initialPage.rows).toHaveLength(1);
+    expect(initialPage.total).toBe(2);
+    expect(initialPage.rows.every((row) => row.draftSummary === undefined)).toBe(true);
+    const selection = await api.catalogSelection({
+      snapshotId: initialPage.snapshotId,
+      filters: { status: "all" },
+      action: "prepare",
+    });
+    expect(selection.scope).toEqual({
+      snapshotId: initialPage.snapshotId,
+      selectionId: expect.any(String),
+      filters: { status: "all" },
+      count: 2,
+    });
+    expect(await readCatalogSelectionIds(scope, selection.scope!.selectionId)).toEqual(
+      expect.arrayContaining(productIds),
+    );
+    const workspaceSelection = {
+      snapshotId: selection.scope!.snapshotId,
+      selectionId: selection.scope!.selectionId,
+      filter: selection.scope!.filters,
+      count: selection.scope!.count,
+    };
+    const workspaceInput = {
+      selection: workspaceSelection,
+      snapshotId: initialPage.snapshotId,
+      search: "",
+      filter: "all" as const,
+      checkpoint: [],
+      failures: [],
+    };
+    const firstWorkspacePage = await api.workspacePage({ ...workspaceInput, page: 1, pageSize: 1 });
+    const secondWorkspacePage = await api.workspacePage({
+      ...workspaceInput,
+      page: 2,
+      pageSize: 1,
+    });
+    expect(firstWorkspacePage).toMatchObject({ total: 2, draftCount: 1, prepareCount: 2 });
+    expect(firstWorkspacePage.rows).toHaveLength(1);
+    expect(secondWorkspacePage.rows).toHaveLength(1);
+    expect(
+      new Set([
+        firstWorkspacePage.rows[0].product.productId,
+        secondWorkspacePage.rows[0].product.productId,
+      ]),
+    ).toEqual(new Set(productIds));
+    const searchedPage = await api.workspacePage({
+      ...workspaceInput,
+      search: "REFERENCE-2",
+      page: 1,
+      pageSize: 1,
+    });
+    expect(searchedPage.total).toBe(1);
+    expect(searchedPage.rows[0].product.productId).toBe(other.id);
+    expect(
+      (await api.workspaceAction({ ...workspaceInput, action: "prepare", offset: 0 })).targets,
+    ).toEqual(
+      expect.arrayContaining([
+        { productId, revision: 1 },
+        { productId: other.id, revision: 0 },
+      ]),
+    );
+    expect(
+      (await api.workspacePage({ ...workspaceInput, filter: "absent", page: 1, pageSize: 1 }))
+        .rows[0].product.productId,
+    ).toBe(other.id);
+    await expect(
+      api.workspacePage({
+        ...workspaceInput,
+        selection: { ...workspaceSelection, count: 100 },
+        page: 1,
+        pageSize: 1,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const { report: initialPreview } = await readCatalogSnapshot(scope, initialPage.snapshotId);
     expect(
       initialPreview.rows.find((row) => row.productId === productId)?.draftSummary,
     ).toMatchObject({
@@ -148,7 +230,21 @@ describeDb("MMarket private drafts", () => {
     expect((await api.get({ productId })).revision).toBe(1);
     expect(await api.prepare({ targets })).toEqual({ created: 1, updated: 1, filled: 2 });
     expect((await api.summaries({ productIds })).every((row) => !row.canPrepare)).toBe(true);
-    const preparedPreview = await api.preview({ includeUnavailable: true });
+    const preparedPage = await api.catalogPage({
+      page: 1,
+      pageSize: 1,
+      status: "all",
+      refresh: true,
+    });
+    expect(
+      await api.workspacePage({
+        ...workspaceInput,
+        snapshotId: preparedPage.snapshotId,
+        page: 1,
+        pageSize: 1,
+      }),
+    ).toMatchObject({ total: 2, draftCount: 2, prepareCount: 0 });
+    const { report: preparedPreview } = await readCatalogSnapshot(scope, preparedPage.snapshotId);
     for (const summary of await api.summaries({ productIds }))
       expect(
         preparedPreview.rows.find((row) => row.productId === summary.productId)?.draftSummary,

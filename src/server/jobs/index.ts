@@ -300,6 +300,32 @@ const jobs: Record<string, JobDefinition> = {
     maxAttempts: 1,
     baseDelayMs: 1,
   },
+  "mmarket-catalog-projection": {
+    handler: async (payload) => {
+      const { runMMarketCatalogProjectionJob } =
+        await import("@/server/services/mMarketCatalogProjectionJobs");
+      return runMMarketCatalogProjectionJob(payload);
+    },
+    maxAttempts: 1,
+    baseDelayMs: 1,
+  },
+  "mmarket-catalog-local": {
+    handler: async (payload) => {
+      const { runCatalogLocalJob } = await import("@/server/services/mMarketCatalogLocalJobs");
+      return runCatalogLocalJob(payload);
+    },
+    maxAttempts: 1,
+    baseDelayMs: 1,
+  },
+  "mmarket-catalog-projection-cleanup": {
+    handler: async () => {
+      const { cleanupMMarketCatalogProjectionJob } =
+        await import("@/server/services/mMarketCatalogProjectionJobs");
+      return cleanupMMarketCatalogProjectionJob();
+    },
+    maxAttempts: 1,
+    baseDelayMs: 1,
+  },
   "mmarket-export": {
     handler: async (payload) => {
       const { runMMarketExportJob } = await import("@/server/services/mMarket");

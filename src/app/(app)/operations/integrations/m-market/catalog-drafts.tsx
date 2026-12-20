@@ -27,15 +27,12 @@ import {
 import {
   canFillDraft,
   draftAiOptions,
-  draftActions,
   draftCheckpointKey,
   readDraftCheckpoint,
-  resumeDrafts,
   runDraftBatch,
   saveDraftCheckpoint,
   type DraftAction,
   type DraftProgress,
-  type DraftSlot,
 } from "@/lib/mMarketDraftBatch";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -51,21 +48,32 @@ import {
   type ListingFields,
   type DraftContent,
   type DraftSummary,
-  draftReadLimit,
   type DraftReview,
 } from "@/lib/mMarketDraft";
-import { fromSupplier, reviewKeys, referenceColumns, type MatchRecord } from "@/lib/mMarketMatches";
+import { fromSupplier, referenceColumns, type MatchRecord } from "@/lib/mMarketMatches";
 import { downloadTableFile, parseCsvTextRows } from "@/lib/fileExport";
 import { trpc } from "@/lib/trpc";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import {
+  workspaceFilterKeys,
+  type WorkspaceSelection,
+  type WorkspacePageInput,
+  type WorkspaceActionInput,
+} from "@/lib/mMarketWorkspacePage";
+import type {
+  readWorkspacePage,
+  readWorkspaceAction,
+} from "@/server/services/mMarketWorkspacePage";
 import type { MMarketPreparation } from "@/server/services/mMarketPreparation";
 
 import { DraftPreview } from "./draft-preview";
 import { DraftPhotoJobNotice, useDraftPhotoJob } from "./draft-photo-job";
+import { CatalogProgress, projectionInterval, projectionState } from "./catalog-progress";
+import { CatalogLocalJobNotice, useCatalogLocalJob } from "./catalog-local-job";
 import { translateError } from "@/lib/translateError";
 
 type Product = Pick<MMarketPreparation["rows"][number], "productId" | "name" | "sku"> & {
   reasons?: readonly string[];
-  draftSummary?: DraftSummary | null;
 };
 type RecordView = DraftSummary & {
   listing: ListingFields;
@@ -156,7 +164,7 @@ function CategoryPicker({
               items={choices}
               getKey={(c) => String(c.id)}
               compactPagination
-              scrollToTopOnPageChange
+              scrollToTopOnPageChange="instant"
               defaultPageSize={10}
               renderDesktop={(items) => (
                 <div className="divide-y divide-border">{items.map(render)}</div>
@@ -1184,7 +1192,7 @@ export function Editor({
 }
 
 type WorkspaceProps = {
-  products: Product[];
+  selection: WorkspaceSelection;
   back: () => void;
   autoPrepare?: boolean;
   initialFilter?: string;
@@ -1214,7 +1222,7 @@ export function CatalogDrafts(props: WorkspaceProps) {
 }
 
 function DraftWorkspace({
-  products,
+  selection,
   back,
   autoPrepare,
   initialFilter,
@@ -1222,9 +1230,11 @@ function DraftWorkspace({
 }: WorkspaceProps & { scope: string }) {
   const t = useTranslations("mMarketDrafts");
   const utils = trpc.useUtils();
-  const [filter, setFilter] = useState(initialFilter ?? "all");
-  const [brandsOpen, setBrandsOpen] = useState(false);
-  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [filter, setFilterValue] = useState<WorkspacePageInput["filter"]>(
+    (initialFilter as WorkspacePageInput["filter"]) ?? "all",
+  );
+  const [brands, setBrands] = useState<Member[]>();
+  const [categories, setCategories] = useState<Member[]>();
   const prepare = trpc.mMarket.drafts.prepare.useMutation({ retry: false });
   const [filled, setFilled] = useState<number>();
   const match = trpc.mMarket.drafts.matchCategories.useMutation({ retry: false });
@@ -1232,35 +1242,51 @@ function DraftWorkspace({
   const startPhotoJob = trpc.mMarket.drafts.startPhotoJob.useMutation({ retry: false });
   const errors = useTranslations("errors");
   const requestId = useRef<string | undefined>(undefined);
-  const initialSummaries = useMemo(() => {
-    if (products.some((product) => product.draftSummary === undefined)) return undefined;
-    const initial = new Map<string, DraftSummary>();
-    for (const product of products) {
-      if (product.draftSummary) initial.set(product.productId, product.draftSummary);
-    }
-    return initial;
-  }, [products]);
-  const [summaries, setSummaries] = useState<Map<string, DraftSummary> | undefined>(
-    initialSummaries,
-  );
+  const [data, setData] = useState<Awaited<ReturnType<typeof readWorkspacePage>>>();
+  const localEdits = useRef(new Map<string, DraftSummary>());
+  const [loadedFilter, setLoadedFilter] = useState<{
+    search: string;
+    filter: string;
+    page: number;
+    pageSize: number;
+  }>();
+  const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [editor, setEditor] = useState<EditorProduct>();
   const [preview, setPreview] = useState(false);
-  const [search, setSearch] = useState("");
+  const [search, setSearchValue] = useState("");
+  const settledSearch = useDebouncedValue(search);
+  const projection = projectionState(data);
+  const selectionReady =
+    data &&
+    !loading &&
+    search === settledSearch &&
+    loadedFilter?.search === settledSearch &&
+    loadedFilter.filter === filter &&
+    loadedFilter.page === page &&
+    loadedFilter.pageSize === pageSize &&
+    (!projection || projection === "READY");
   const [problem, setProblem] = useState("");
   const [progress, setProgress] = useState<DraftProgress>();
   const [stopping, setStopping] = useState(false);
   const [checkpoint, setCheckpoint] = useState(() => readDraftCheckpoint(scope));
   const started = useRef(false);
   const running = useRef<AbortController | undefined>(undefined);
-  const [confirmation, setConfirmation] = useState<DraftSummary[]>();
+  const [confirmation, setConfirmation] = useState<Member[]>();
   const [slice, setSlice] = useState<"sample" | "priority" | "all">("all");
   const options = useMemo(
     () =>
       draftAiOptions(
-        confirmation ?? [],
-        new Set(products.filter(blockedOffer).map((p) => p.productId)),
+        (confirmation ?? []).map(({ row }) => row),
+        new Set(
+          (confirmation ?? [])
+            .filter(({ product }) => blockedOffer(product))
+            .map(({ row }) => row.productId),
+        ),
       ),
-    [confirmation, products],
+    [confirmation],
   );
   const approved = options[slice];
   useEffect(() => {
@@ -1268,149 +1294,162 @@ function DraftWorkspace({
   }, [confirmation, slice]);
   const [retry, refresh] = useState(0);
   const mounted = useRef(false);
-  const summaryEpoch = useRef(0);
-  const summarySequence = useRef(0);
-  const latestSummary = useRef(new Map<string, number>());
+  const snapshotId = useRef(selection.snapshotId);
+  const forceRefresh = useRef(false);
   const [refreshingRows, setRefreshingRows] = useState(new Set<string>());
   const reload = useCallback(() => {
+    forceRefresh.current = true;
     refresh((n) => n + 1);
-    void utils.mMarket.drafts.matches.invalidate();
-  }, [utils]);
+  }, []);
   const refreshRows = useCallback(
     async (productIds: string[]) => {
-      const ids = [...new Set(productIds)];
-      if (!ids.length || !mounted.current) return;
-      const epoch = summaryEpoch.current;
-      const sequence = ++summarySequence.current;
-      for (const id of ids) latestSummary.current.set(id, sequence);
-      setRefreshingRows((previous) => new Set([...previous, ...ids]));
-      // A changed card can also invalidate a matching reference on another card.
-      void utils.mMarket.drafts.matches.invalidate();
+      if (!productIds.length || !mounted.current) return;
+      // Keep the page and edit controls responsive. Only the visible changed rows
+      // need detail requests; counts are reconciled against a new server snapshot.
+      const ids = productIds.filter((id) =>
+        data?.rows.some(({ product }) => product.productId === id),
+      );
+      setRefreshingRows(new Set(ids));
       try {
-        const updated = new Map<string, DraftSummary>();
-        for (let start = 0; start < ids.length; start += draftReadLimit) {
+        if (ids.length) {
           const rows = await utils.client.mMarket.drafts.summaries.mutate({
-            productIds: ids.slice(start, start + draftReadLimit),
+            productIds: [...new Set(ids)],
           });
-          for (const row of rows) updated.set(row.productId, row);
-        }
-        if (!mounted.current || epoch !== summaryEpoch.current) return;
-        setSummaries((previous) => {
-          const next = new Map(previous);
-          for (const id of ids) {
-            if (latestSummary.current.get(id) !== sequence) continue;
-            const row = updated.get(id);
-            if (row) next.set(id, row);
-            else next.delete(id);
+          if (!mounted.current) return;
+          const updated = new Map(rows.map((row) => [row.productId, row]));
+          for (const row of rows) {
+            if ((localEdits.current.get(row.productId)?.revision ?? 0) <= row.revision)
+              localEdits.current.set(row.productId, row);
           }
-          return next;
-        });
+          setData(
+            (previous) =>
+              previous && {
+                ...previous,
+                rows: previous.rows.map((item) => {
+                  if (!updated.has(item.product.productId)) return item;
+                  return {
+                    ...item,
+                    row: updated.get(item.product.productId)!,
+                    hint: null,
+                    issue: null,
+                  };
+                }),
+              },
+          );
+        }
       } catch {
-        if (mounted.current && epoch === summaryEpoch.current) setProblem(t("loadError"));
+        if (mounted.current) setProblem(t("loadError"));
       } finally {
-        if (mounted.current && epoch === summaryEpoch.current)
-          setRefreshingRows((previous) => {
-            const next = new Set(previous);
-            for (const id of ids) if (latestSummary.current.get(id) === sequence) next.delete(id);
-            return next;
-          });
+        if (mounted.current) {
+          setRefreshingRows(new Set());
+          reload();
+        }
       }
     },
-    [t, utils],
+    [data?.rows, t, utils, reload],
   );
   const photoJob = useDraftPhotoJob(reload);
-  const startPhotos = async () => {
-    if (!approved.length || approved.length > 2000 || !photoJob.canStart || startPhotoJob.isLoading)
-      return;
-    requestId.current ??= crypto.randomUUID();
-    try {
-      await startPhotoJob.mutateAsync({
-        requestId: requestId.current,
-        targets: approved.map(asTarget),
-        allowProvider: true,
-      });
-      // Legacy client-side checkpoints are recovered only with a fresh consent action.
-      const ids = new Set(approved.map((row) => row.productId));
-      const remaining = checkpoint.filter(
-        (slot) => slot.action !== "fill" || !ids.has(slot.productId),
-      );
-      saveDraftCheckpoint(scope, remaining);
-      setCheckpoint(remaining);
-      setConfirmation(undefined);
-      void photoJob.query.refetch();
-    } catch {
-      // Preserve the selection and the idempotency key. A lost response may have started a job.
-      void photoJob.query.refetch();
-    }
-  };
-  useEffect(() => {
-    let active = true;
-    mounted.current = true;
-    const epoch = ++summaryEpoch.current;
-    const sequence = ++summarySequence.current;
-    const allIds = products.map((row) => row.productId);
-    latestSummary.current = new Map(allIds.map((id) => [id, sequence]));
-    setRefreshingRows(new Set());
-    const load = async () => {
-      const next = new Map<string, DraftSummary>();
-      try {
-        for (let start = 0; start < products.length; start += draftReadLimit) {
-          if (!active) return;
-          const productIds = products
-            .slice(start, start + draftReadLimit)
-            .map((row) => row.productId);
-          const rows = await utils.client.mMarket.drafts.summaries.mutate({ productIds });
-          for (const row of rows) next.set(row.productId, row);
-        }
-        if (active && epoch === summaryEpoch.current)
-          setSummaries((previous) => {
-            const merged = new Map(previous);
-            for (const id of allIds) {
-              if (latestSummary.current.get(id) !== sequence) continue;
-              const row = next.get(id);
-              if (row) merged.set(id, row);
-              else merged.delete(id);
-            }
-            return merged;
-          });
-      } catch {
-        if (active) setProblem(t("loadError"));
-      }
-    };
-    if (retry === 0 && initialSummaries) setSummaries(initialSummaries);
-    else void Promise.resolve().then(load);
-    return () => {
-      active = false;
-      mounted.current = false;
-      running.current?.abort();
-    };
-  }, [products, retry, t, utils, initialSummaries]);
+  const refreshView = useCallback(() => refresh((n) => n + 1), []);
+  const localJob = useCatalogLocalJob(!!selection.projection, refreshView, selection.selectionId);
+  const startLocalJob = trpc.mMarket.drafts.local.start.useMutation({ retry: false });
+  const localRequestId = useRef<string | undefined>(undefined);
+  const localActionRequests = useRef(new Map<string, string>());
   const [supplier, setSupplier] = useState<string[][]>();
   const [badFile, setBadFile] = useState(false);
   const [reading, setReading] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
-  const lookup = trpc.mMarket.drafts.matches.useQuery(undefined, {
-    enabled: !!summaries,
-    refetchOnWindowFocus: false,
-    retry: false,
-    staleTime: 0,
-  });
-  const local = useMemo(
+  const failuresInput = useMemo(
     () =>
-      lookup.isFetching || lookup.isError
-        ? []
-        : (lookup.data ?? []).filter((r) => summaries?.get(r.productId)?.revision === r.revision),
-    [lookup.data, lookup.isFetching, lookup.isError, summaries],
+      (photoJob.job?.failures ?? []).map(({ productId, revision, errorMessage }) => ({
+        productId,
+        revision,
+        errorMessage,
+      })),
+    [photoJob.job?.failures],
   );
-  const imported = useMemo(
-    () => (supplier ? fromSupplier(local, supplier) : undefined),
-    [supplier, local],
+  const filters = useMemo(
+    () => ({
+      selection,
+      search: settledSearch,
+      filter,
+      checkpoint,
+      supplier,
+      failures: failuresInput,
+    }),
+    [selection, settledSearch, filter, checkpoint, supplier, failuresInput],
   );
-  const found = useMemo(
-    () => new Map((imported?.records ?? local).map((r) => [r.productId, r])),
-    [imported, local],
-  );
+  const setFilter = (value: string) => {
+    setFilterValue(value as WorkspacePageInput["filter"]);
+    setPage(1);
+  };
+  const setSearch = (value: string) => {
+    setSearchValue(value);
+    setPage(1);
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      running.current?.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (progress) return;
+    let active = true;
+    const controller = new AbortController();
+    const refreshSnapshot = forceRefresh.current;
+    forceRefresh.current = false;
+    setLoading(true);
+    void utils.client.mMarket.drafts.workspacePage
+      .mutate(
+        {
+          ...filters,
+          snapshotId: snapshotId.current,
+          page,
+          pageSize,
+          refresh: refreshSnapshot,
+        },
+        { signal: controller.signal },
+      )
+      .then((result) => {
+        if (!active) return;
+        snapshotId.current = result.snapshotId;
+        setLoadedFilter({ search: settledSearch, filter, page: result.page, pageSize });
+        setData({
+          ...result,
+          rows: result.rows.map((item) => {
+            const local = localEdits.current.get(item.product.productId);
+            if (!local) return item;
+            if (item.row && item.row.revision >= local.revision) {
+              localEdits.current.delete(item.product.productId);
+              return item;
+            }
+            return { ...item, row: local, hint: null, issue: null };
+          }),
+        });
+        if (result.page !== page) setPage(result.page);
+        setProblem("");
+      })
+      .catch(() => {
+        if (active) setProblem(t("loadError"));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [filters, page, pageSize, retry, progress, t, utils, settledSearch, filter]);
+  const projectionPollInterval = projectionInterval(data);
+  useEffect(() => {
+    if (progress || !projectionPollInterval) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refresh((n) => n + 1);
+    }, projectionPollInterval);
+    return () => window.clearInterval(timer);
+  }, [projectionPollInterval, progress]);
   const readFile = async (file: File) => {
     setBadFile(false);
     setReading(true);
@@ -1421,83 +1460,118 @@ function DraftWorkspace({
       fromSupplier([], rows);
       setSupplier(rows);
       setFileName(file.name);
+      setPage(1);
     } catch {
       setBadFile(true);
     } finally {
       setReading(false);
     }
   };
-  const matches = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return products.filter((p) => !term || (p.name + " " + p.sku).toLowerCase().includes(term));
-  }, [products, search]);
-  const aiEnabled = isAiFeaturesEnabled() && isAiDescriptionGenerationEnabled();
-  const recoverable = useMemo(
+  const visible = useMemo(() => data?.rows.map(({ product }) => product) ?? [], [data]);
+  const summaries = useMemo(
     () =>
-      summaries
-        ? resumeDrafts(checkpoint, new Set(matches.map((m) => m.productId)), summaries)
-        : [],
-    [checkpoint, matches, summaries],
+      data && new Map(data.rows.flatMap(({ row }) => (row ? [[row.productId, row] as const] : []))),
+    [data],
   );
-  const failures = useMemo(() => {
-    const failed = new Map<string, string>();
-    for (const row of photoJob.job?.failures ?? [])
-      if (row.errorMessage && summaries?.get(row.productId)?.revision === row.revision)
-        failed.set(row.productId, row.errorMessage);
-    for (const row of recoverable) if (row.issue) failed.set(row.productId, row.issue);
-    return failed;
-  }, [recoverable, photoJob.job?.failures, summaries]);
-  const counts = useMemo(() => {
-    const result = new Map<string, number>();
-    for (const p of matches) {
-      const row = summaries?.get(p.productId);
-      for (const key of reviewKeys(row, found.get(p.productId))) {
-        result.set(key, (result.get(key) ?? 0) + 1);
+  const found = useMemo(
+    () =>
+      new Map(
+        (data?.rows ?? []).flatMap(({ hint }) => (hint ? [[hint.productId, hint] as const] : [])),
+      ),
+    [data],
+  );
+  const failures = useMemo(
+    () =>
+      new Map(
+        (data?.rows ?? []).flatMap(({ issue, product }) =>
+          issue ? [[product.productId, issue] as const] : [],
+        ),
+      ),
+    [data],
+  );
+  const counts = data?.counts ?? {};
+  const aiEnabled = isAiFeaturesEnabled() && isAiDescriptionGenerationEnabled();
+  const loadAction = useCallback(
+    async (
+      action: WorkspaceActionInput["action"],
+      extra: Partial<Pick<WorkspaceActionInput, "resumeAction" | "failed">> = {},
+    ) => {
+      if (
+        actionLoading ||
+        localJob.running ||
+        startLocalJob.isLoading ||
+        !data ||
+        !selectionReady ||
+        problem
+      )
+        return undefined;
+      setActionLoading(true);
+      try {
+        let offset: number | null = 0;
+        const result: Awaited<ReturnType<typeof readWorkspaceAction>> = {
+          targets: [],
+          members: [],
+          slots: [],
+          suppliers: [],
+          nextOffset: null,
+        };
+        do {
+          const batch: Awaited<ReturnType<typeof readWorkspaceAction>> =
+            await utils.client.mMarket.drafts.workspaceAction.mutate({
+              ...filters,
+              ...extra,
+              action,
+              snapshotId: data.snapshotId,
+              offset,
+            });
+          result.targets.push(...batch.targets);
+          result.members.push(...batch.members);
+          result.slots.push(...batch.slots);
+          result.suppliers.push(...batch.suppliers);
+          offset = batch.nextOffset;
+        } while (offset !== null && mounted.current);
+        return mounted.current ? result : undefined;
+      } catch {
+        if (mounted.current) setProblem(t("loadError"));
+        return undefined;
+      } finally {
+        if (mounted.current) setActionLoading(false);
       }
+    },
+    [
+      actionLoading,
+      localJob.running,
+      startLocalJob.isLoading,
+      data,
+      selectionReady,
+      problem,
+      utils,
+      filters,
+      t,
+    ],
+  );
+  const startPhotos = async () => {
+    if (!approved.length || approved.length > 2000 || !photoJob.canStart || startPhotoJob.isLoading)
+      return;
+    requestId.current ??= crypto.randomUUID();
+    try {
+      await startPhotoJob.mutateAsync({
+        requestId: requestId.current,
+        targets: approved.map(asTarget),
+        allowProvider: true,
+      });
+      const ids = new Set(approved.map((row) => row.productId));
+      const remaining = checkpoint.filter(
+        (slot) => slot.action !== "fill" || !ids.has(slot.productId),
+      );
+      saveDraftCheckpoint(scope, remaining);
+      setCheckpoint(remaining);
+      setConfirmation(undefined);
+      void photoJob.query.refetch();
+    } catch {
+      void photoJob.query.refetch();
     }
-    return result;
-  }, [matches, summaries, found]);
-  const visible = matches.filter((p) => {
-    if (filter === "batchFailed") return failures.has(p.productId);
-    const row = summaries?.get(p.productId);
-    return filter === "all" || reviewKeys(row, found.get(p.productId)).includes(filter);
-  });
-  const visibleIds = new Set(visible.map((p) => p.productId));
-  const queued = recoverable.filter((slot) => visibleIds.has(slot.productId));
-  const waiting = (action: DraftAction) =>
-    new Set(queued.filter((slot) => slot.action === action).map((slot) => slot.productId));
-  const toCreate = new Set([...waiting("create"), ...waiting("prepare")]);
-  const toCategorize = waiting("match");
-  const toFill = waiting("fill");
-  const members = visible.flatMap((product) => {
-    const row = summaries?.get(product.productId);
-    return row?.canConfirmMaker && !refreshingRows.has(product.productId) ? [{ row, product }] : [];
-  });
-  const categoryMembers = visible.flatMap((product) => {
-    const row = summaries?.get(product.productId);
-    return row?.categoryGroup && !refreshingRows.has(product.productId) ? [{ row, product }] : [];
-  });
-  const toMatch = visible.flatMap((product) => {
-    const row = summaries?.get(product.productId);
-    return row?.canMatchCategory &&
-      !refreshingRows.has(product.productId) &&
-      !toCategorize.has(product.productId)
-      ? [asTarget(row)]
-      : [];
-  });
-  const pending = visible
-    .filter((p) => !summaries?.has(p.productId) && !toCreate.has(p.productId))
-    .map(({ productId }) => ({ productId, revision: 0 }));
-  const eligible = visible.flatMap((p) => {
-    const row = summaries?.get(p.productId);
-    return row &&
-      !refreshingRows.has(p.productId) &&
-      canFillDraft(row) &&
-      !toFill.has(p.productId) &&
-      !resolvedByReference(row)
-      ? [row]
-      : [];
-  });
+  };
   const run = useCallback(
     async (action: DraftAction, targets: ReturnType<typeof asTarget>[]) => {
       if (action === "fill" || running.current || !targets.length || !scope) return;
@@ -1551,37 +1625,123 @@ function DraftWorkspace({
     },
     [scope, checkpoint, prepare, create, match, refreshRows],
   );
-  // Only a click on "Prepare" may create missing drafts. Never resume a paid action on mount.
+  // Opening this workspace through Prepare can start local-only preparation for
+  // the confirmed selection. Ordinary navigation and paid AI never start work.
   useEffect(() => {
-    if (!autoPrepare || !summaries || !scope || started.current || photoJob.running) return;
+    if (
+      !autoPrepare ||
+      !data ||
+      !selectionReady ||
+      actionLoading ||
+      !scope ||
+      started.current ||
+      photoJob.running ||
+      localJob.running ||
+      (selection.projection && !localJob.query.isSuccess) ||
+      problem
+    )
+      return;
     started.current = true;
-    const queuedIds = new Set(
-      resumeDrafts(checkpoint, new Set(products.map((p) => p.productId)), summaries).map(
-        (item) => item.productId,
-      ),
-    );
-    const targets = products.flatMap(({ productId }) => {
-      const row = summaries.get(productId);
-      if (queuedIds.has(productId) || (row && !row.canPrepare)) return [];
-      return [{ productId, revision: row?.revision ?? 0 }];
-    });
-    if (targets.length) void run("prepare", targets);
-  }, [autoPrepare, summaries, scope, checkpoint, products, run, photoJob.running]);
-  const resume = (action: DraftAction, slots: DraftSlot[]) => {
+    if (!data.prepareCount) return;
+    if (selection.projection) {
+      localRequestId.current ??= crypto.randomUUID();
+      void startLocalJob
+        .mutateAsync({
+          selection,
+          snapshotId: data.snapshotId,
+          action: "prepare",
+          requestId: localRequestId.current,
+          checkpoint,
+        })
+        .then(() => localJob.query.refetch())
+        .catch(() => {
+          if (mounted.current) {
+            started.current = false;
+            setProblem(t("loadError"));
+          }
+        });
+    } else
+      void loadAction("prepare").then((result) => {
+        if (result?.targets.length) void run("prepare", result.targets);
+      });
+  }, [
+    autoPrepare,
+    data,
+    selectionReady,
+    actionLoading,
+    scope,
+    photoJob.running,
+    localJob.running,
+    localJob.query.isSuccess,
+    selection,
+    checkpoint,
+    startLocalJob,
+    localJob.query,
+    t,
+    problem,
+    loadAction,
+    run,
+  ]);
+  const resume = async (action: DraftAction, failed: boolean) => {
+    const result = await loadAction("resume", { resumeAction: action, failed });
+    if (!result) return;
     if (action === "fill") {
       setSlice("all");
-      setConfirmation(
-        slots.flatMap(({ productId }) => {
-          const row = summaries?.get(productId);
-          return row && canFillDraft(row) ? [row] : [];
-        }),
-      );
-    } else {
+      setConfirmation(result.members);
+    } else
       void run(
         action,
-        slots.map(({ productId, revision }) => ({ productId, revision })),
+        result.slots.map(({ productId, revision }) => ({ productId, revision })),
       );
+  };
+  const runSelection = async (action: "create" | "match") => {
+    if (selection.projection && data && selectionReady) {
+      const key = JSON.stringify([action, data.snapshotId, settledSearch, filter]);
+      const requestId = localActionRequests.current.get(key) ?? crypto.randomUUID();
+      localActionRequests.current.set(key, requestId);
+      try {
+        await startLocalJob.mutateAsync({
+          ...filters,
+          action,
+          snapshotId: data.snapshotId,
+          requestId,
+        });
+        localActionRequests.current.delete(key);
+        void localJob.query.refetch();
+      } catch {
+        if (mounted.current) setProblem(t("loadError"));
+      }
+      return;
     }
+    const result = await loadAction(action);
+    if (result?.targets.length) void run(action, result.targets);
+  };
+  const openMembers = async (action: "brands" | "categories" | "fill") => {
+    const result = await loadAction(action);
+    if (!result) return;
+    if (action === "brands") setBrands(result.members);
+    else if (action === "categories") setCategories(result.members);
+    else {
+      setSlice(result.members.length > 10 ? "sample" : "all");
+      setConfirmation(result.members);
+    }
+  };
+  const downloadSupplier = async () => {
+    const result = await loadAction("supplier");
+    if (result)
+      await downloadTableFile({
+        format: "csv",
+        fileNameBase: "mmarket-sources",
+        header: referenceColumns,
+        rows: result.suppliers.map((item) => [
+          item.brand,
+          item.model,
+          item.title,
+          item.barcodes.length === 1 ? item.barcodes[0] : "",
+          "",
+          "",
+        ]),
+      });
   };
   const empty = <p className="py-6 text-sm">{t("empty")}</p>;
   const render = (p: Product) => {
@@ -1673,12 +1833,14 @@ function DraftWorkspace({
                 type="button"
                 size="icon"
                 variant="ghost"
-                disabled={!!progress || refreshingRows.has(p.productId)}
+                disabled={
+                  !!progress || actionLoading || !selectionReady || refreshingRows.has(p.productId)
+                }
                 title={t("one")}
                 aria-label={t("one") + " · " + p.sku}
                 onClick={() => {
                   setSlice("all");
-                  setConfirmation([row]);
+                  setConfirmation([{ row, product: p }]);
                 }}
               >
                 <SparklesIcon className="h-4 w-4" aria-hidden />
@@ -1688,7 +1850,7 @@ function DraftWorkspace({
               type="button"
               size="icon"
               variant="ghost"
-              disabled={!!progress || refreshingRows.has(p.productId)}
+              disabled={!!progress || actionLoading || refreshingRows.has(p.productId)}
               title={label}
               aria-label={label}
               onClick={() => setEditor(p)}
@@ -1725,66 +1887,126 @@ function DraftWorkspace({
               {stopping ? t("batch.stopping") : t("stop")}
             </Button>
           </div>
-        ) : summaries ? (
+        ) : data ? (
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="secondary" onClick={() => setPreview(true)}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={actionLoading}
+              onClick={() => setPreview(true)}
+            >
               {t("preview.title")}
             </Button>
-            {toMatch.length ? (
-              <Button type="button" onClick={() => void run("match", toMatch)}>
-                {t("match", { count: toMatch.length })}
+            {data.actions.match ? (
+              <Button
+                type="button"
+                disabled={
+                  !selectionReady ||
+                  localJob.running ||
+                  startLocalJob.isLoading ||
+                  actionLoading ||
+                  !!problem
+                }
+                onClick={() => void runSelection("match")}
+              >
+                {t("match", { count: data.actions.match })}
               </Button>
             ) : null}
-            {categoryMembers.length ? (
-              <Button type="button" variant="secondary" onClick={() => setCategoriesOpen(true)}>
+            {data.actions.categories ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={
+                  !selectionReady ||
+                  localJob.running ||
+                  startLocalJob.isLoading ||
+                  actionLoading ||
+                  !!problem
+                }
+                onClick={() => void openMembers("categories")}
+              >
                 {t("categoryGroups")}
               </Button>
             ) : null}
-            {members.length ? (
-              <Button type="button" variant="secondary" onClick={() => setBrandsOpen(true)}>
-                {members.some((m) => m.row.reference)
-                  ? t("sourcesCount", { count: members.filter((m) => m.row.reference).length })
+            {data.actions.brands ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={
+                  !selectionReady ||
+                  localJob.running ||
+                  startLocalJob.isLoading ||
+                  actionLoading ||
+                  !!problem
+                }
+                onClick={() => void openMembers("brands")}
+              >
+                {data.actions.references
+                  ? t("sourcesCount", { count: data.actions.references })
                   : t("makers")}
               </Button>
             ) : null}
-            {pending.length ? (
-              <Button type="button" onClick={() => void run("create", pending)}>
-                {t("create", { count: pending.length })}
-              </Button>
-            ) : null}
-            {aiEnabled && photoJob.canStart && eligible.length ? (
+            {data.actions.create ? (
               <Button
                 type="button"
-                variant={pending.length ? "secondary" : "primary"}
-                onClick={() => {
-                  setSlice(eligible.length > 10 ? "sample" : "all");
-                  setConfirmation(eligible);
-                }}
+                disabled={
+                  !selectionReady ||
+                  localJob.running ||
+                  startLocalJob.isLoading ||
+                  actionLoading ||
+                  !!problem
+                }
+                onClick={() => void runSelection("create")}
               >
-                <SparklesIcon className="h-4 w-4" aria-hidden />
-                {t("fill", { count: eligible.length })}
+                {t("create", { count: data.actions.create })}
               </Button>
             ) : null}
+            {aiEnabled && photoJob.canStart && data.actions.fill ? (
+              <Button
+                type="button"
+                variant={data.actions.create ? "secondary" : "primary"}
+                disabled={
+                  !selectionReady ||
+                  localJob.running ||
+                  startLocalJob.isLoading ||
+                  actionLoading ||
+                  !!problem
+                }
+                onClick={() => void openMembers("fill")}
+              >
+                <SparklesIcon className="h-4 w-4" aria-hidden />
+                {t("fill", { count: data.actions.fill })}
+              </Button>
+            ) : null}
+            {actionLoading ? <Spinner /> : null}
           </div>
         ) : null}
       </div>
       <div>
         <h3 className="text-lg font-semibold tracking-tight">
           {t("title")}
-          {summaries
+          {data
             ? " · " +
-              summaries.size +
-              (summaries.size === products.length ? "" : " / " + products.length)
+              data.draftCount +
+              (data.draftCount === data.catalogCount ? "" : " / " + data.catalogCount)
             : ""}
         </h3>
         <p className="mt-1 text-sm text-muted-foreground" role="status">
-          {filled !== undefined && !progress && summaries
+          {filled !== undefined && !progress && data
             ? filled
               ? t("localResult", { count: filled })
               : t("unchanged")
             : t("private")}
         </p>
       </div>
+      <CatalogLocalJobNotice state={localJob} />
+      {data?.projectionStatus ? (
+        <CatalogProgress
+          report={data}
+          retry={reload}
+          busy={loading || actionLoading || !!progress}
+        />
+      ) : null}
       <DraftPhotoJobNotice
         state={photoJob}
         onFailures={() => {
@@ -1808,15 +2030,11 @@ function DraftWorkspace({
           </Button>
         </div>
       ) : null}
-      {summaries ? (
+      {data ? (
         <>
           {!progress
-            ? draftActions.map((action) => {
-                const remaining = queued.filter((item) => item.action === action);
-                if (!remaining.length) return null;
-                const tasks = remaining.filter((item) => !item.issue);
-                const failed = remaining.filter((item) => !!item.issue);
-                return (
+            ? data.queue.map(({ action, pending, failed, issue }) =>
+                pending || failed ? (
                   <div
                     key={action}
                     role="status"
@@ -1827,34 +2045,46 @@ function DraftWorkspace({
                       t("batch.unavailable")
                     ) : (
                       <>
-                        {failed[0]?.issue ? (
-                          <span className="text-danger">{t(`batch.${failed[0].issue}`)}</span>
-                        ) : null}
-                        {tasks.length ? (
+                        {issue ? <span className="text-danger">{t(`batch.${issue}`)}</span> : null}
+                        {pending ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="secondary"
-                            onClick={() => resume(action, tasks)}
+                            disabled={
+                              !selectionReady ||
+                              localJob.running ||
+                              startLocalJob.isLoading ||
+                              actionLoading ||
+                              !!problem
+                            }
+                            onClick={() => void resume(action, false)}
                           >
-                            {t("batch.continue", { count: tasks.length })}
+                            {t("batch.continue", { count: pending })}
                           </Button>
                         ) : null}
-                        {failed.length ? (
+                        {failed ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="secondary"
-                            onClick={() => resume(action, failed)}
+                            disabled={
+                              !selectionReady ||
+                              localJob.running ||
+                              startLocalJob.isLoading ||
+                              actionLoading ||
+                              !!problem
+                            }
+                            onClick={() => void resume(action, true)}
                           >
-                            {t("batch.retry", { count: failed.length })}
+                            {t("batch.retry", { count: failed })}
                           </Button>
                         ) : null}
                       </>
                     )}
                   </div>
-                );
-              })
+                ) : null,
+              )
             : null}
           <div className="grid gap-2 sm:max-w-2xl sm:grid-cols-2">
             <Input
@@ -1863,40 +2093,26 @@ function DraftWorkspace({
               aria-label={t("search")}
               placeholder={t("search")}
               value={search}
-              disabled={!!progress}
+              disabled={!!progress || actionLoading}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <Select value={filter} onValueChange={setFilter} disabled={!!progress}>
+            <Select value={filter} onValueChange={setFilter} disabled={!!progress || actionLoading}>
               <SelectTrigger aria-label={t("filter")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">
-                  {t("all")} · {matches.length}
+                  {t("all")} · {data.searchedCount}
                 </SelectItem>
-                {failures.size || filter === "batchFailed" ? (
-                  <SelectItem value="batchFailed" disabled={!failures.size}>
-                    {t("photoJobReview", { count: failures.size })}
+                {data.failureCount || filter === "batchFailed" ? (
+                  <SelectItem value="batchFailed" disabled={!data.failureCount}>
+                    {t("photoJobReview", { count: data.failureCount })}
                   </SelectItem>
                 ) : null}
-                {(
-                  [
-                    "makerOnly",
-                    "exceptions",
-                    "suggestions",
-                    "photoMissing",
-                    "absent",
-                    "stale",
-                    "photoCheck",
-                    "categoryCheck",
-                    "templateCheck",
-                    "full",
-                    ...draftFields,
-                  ] as const
-                )
-                  .filter((key) => filter === key || counts.has(key))
+                {workspaceFilterKeys
+                  .filter((key) => filter === key || !!counts[key])
                   .map((key) => (
-                    <SelectItem key={key} value={key} disabled={!counts.get(key)}>
+                    <SelectItem key={key} value={key} disabled={!counts[key]}>
                       {key === "makerOnly" ||
                       key === "suggestions" ||
                       key === "exceptions" ||
@@ -1909,22 +2125,14 @@ function DraftWorkspace({
                       key === "full"
                         ? t(key)
                         : t("missing", { fields: t(key) })}{" "}
-                      · {counts.get(key) ?? 0}
+                      · {counts[key] ?? 0}
                     </SelectItem>
                   ))}
               </SelectContent>
             </Select>
           </div>
-          {lookup.isError ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
-              {t("lookupError")}
-              <Button type="button" size="sm" variant="ghost" onClick={() => void lookup.refetch()}>
-                {t("retry")}
-              </Button>
-            </div>
-          ) : null}
-          {lookup.isFetching ? <Spinner /> : null}
-          {local.some((x) => x.eligible) || supplier || badFile ? (
+          {loading ? <Spinner /> : null}
+          {data.supplierAvailable || supplier || badFile ? (
             <details className="text-sm">
               <summary className="w-fit cursor-pointer py-1 text-primary">{t("supplier")}</summary>
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1932,29 +2140,8 @@ function DraftWorkspace({
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={!visible.some((p) => found.get(p.productId)?.eligible)}
-                  onClick={() =>
-                    void downloadTableFile({
-                      format: "csv",
-                      fileNameBase: "mmarket-sources",
-                      header: referenceColumns,
-                      rows: visible.flatMap((p) => {
-                        const item = found.get(p.productId);
-                        return item?.eligible
-                          ? [
-                              [
-                                item.brand,
-                                item.model,
-                                item.title,
-                                item.barcodes.length === 1 ? item.barcodes[0] : "",
-                                "",
-                                "",
-                              ],
-                            ]
-                          : [];
-                      }),
-                    })
-                  }
+                  disabled={!data.actions.supplier || actionLoading || !selectionReady || !!problem}
+                  onClick={() => void downloadSupplier()}
                 >
                   {t("templateFile")}
                 </Button>
@@ -2000,17 +2187,27 @@ function DraftWorkspace({
                   {t("fileError")}
                 </p>
               ) : supplier ? (
-                <p role="status">{t("fileCount", { count: imported?.matched ?? 0 })}</p>
+                <p role="status">{t("fileCount", { count: data.supplierMatched })}</p>
               ) : null}
             </details>
           ) : null}
           <ResponsiveDataList
-            key={JSON.stringify([search, filter])}
             items={visible}
+            page={data.page}
+            totalItems={data.total}
+            onPageChange={(next) => {
+              if (!actionLoading && !progress) setPage(next);
+            }}
+            onPageSizeChange={(next) => {
+              if (!actionLoading && !progress) {
+                setPageSize(next);
+                setPage(1);
+              }
+            }}
             getKey={(p) => p.productId}
             compactPagination
-            scrollToTopOnPageChange
-            defaultPageSize={10}
+            scrollToTopOnPageChange="instant"
+            defaultPageSize={pageSize}
             empty={empty}
             renderDesktop={(rows) =>
               rows.length ? <div className="divide-y divide-border">{rows.map(render)}</div> : empty
@@ -2023,13 +2220,18 @@ function DraftWorkspace({
         <Spinner />
       ) : null}
       {preview ? (
-        <DraftPreview open={!editor} close={() => setPreview(false)} edit={setEditor} />
+        <DraftPreview
+          open={!editor}
+          close={() => setPreview(false)}
+          edit={setEditor}
+          snapshotId={data?.snapshotId}
+        />
       ) : null}
-      {brandsOpen ? (
+      {brands ? (
         <BrandConfirmation
-          members={members}
+          members={brands}
           close={(refresh, productIds) => {
-            setBrandsOpen(false);
+            setBrands(undefined);
             if (refresh) {
               if (productIds) void refreshRows(productIds);
               else reload();
@@ -2037,11 +2239,11 @@ function DraftWorkspace({
           }}
         />
       ) : null}
-      {categoriesOpen ? (
+      {categories ? (
         <CategoryConfirmation
-          members={categoryMembers}
+          members={categories}
           close={(refresh, productIds) => {
-            setCategoriesOpen(false);
+            setCategories(undefined);
             if (refresh) {
               if (productIds) void refreshRows(productIds);
               else reload();

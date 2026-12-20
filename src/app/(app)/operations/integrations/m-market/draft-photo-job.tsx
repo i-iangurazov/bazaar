@@ -59,6 +59,13 @@ export function DraftPhotoJobNotice({
       </div>
     );
   if (!job) return null;
+  if (!running && job.status === "COMPLETED" && job.successCount === job.totalCount) {
+    return (
+      <p className="text-xs tabular-nums text-muted-foreground" role="status">
+        {t("photoJobTitle")} · {t("photoJobSuccess", { count: job.successCount })}
+      </p>
+    );
+  }
   const ratio = job.totalCount ? Math.min(100, (job.processedCount / job.totalCount) * 100) : 0;
   return (
     <div className="space-y-2 rounded-lg border border-border bg-card p-3 sm:p-4">

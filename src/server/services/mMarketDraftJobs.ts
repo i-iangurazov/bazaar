@@ -8,9 +8,9 @@ import { keepBackgroundTaskAlive } from "@/server/jobs/background";
 import { runJob, type JobPayload, type JobResult } from "@/server/jobs";
 import { getLogger } from "@/server/logging";
 import { assertAiConsent, withAiPrivacyIdentity } from "./aiPrivacy";
-import { assertCommercePermission, resolveCommerceAccessibleStoreIds } from "./commerceAccess";
+import { resolveCommerceAccessibleStoreIds } from "./commerceAccess";
+import { assertEffectivePermission } from "./permissions";
 import { AppError } from "./errors";
-import { loadEffectivePermissionSnapshot } from "./permissions";
 import { fillDraft, listDrafts } from "./mMarketDrafts";
 
 export const MMARKET_DRAFT_JOB_NAME = "mmarket-draft-ai";
@@ -48,17 +48,18 @@ const scopeWhere = (scope: Scope) => ({
   createdById: scope.userId,
 });
 
-async function currentScope(scope: Scope): Promise<Scope> {
-  const snapshot = await loadEffectivePermissionSnapshot(prisma, {
-    id:scope.userId,organizationId:scope.organizationId,
+export async function resolveCurrentMMarketDraftScope(scope: Scope): Promise<Scope> {
+  const user = await prisma.user.findFirst({
+    where: {
+      id: scope.userId,
+      organizationId: scope.organizationId,
+      isActive: true,
+      deletedAt: null,
+    },
   });
-  if (!["ADMIN","MANAGER"].includes(snapshot.role)) throw denied();
-  const actor = {
-    id:scope.userId,organizationId:snapshot.organizationId,role:snapshot.role,
-    isOrgOwner:snapshot.isOrgOwner,isPlatformOwner:snapshot.isPlatformOwner,
-    canTransferStock:snapshot.canTransferStock,permissions:snapshot.permissions,
-  };
-  assertCommercePermission(actor, "manageProducts");
+  if (!user?.organizationId || !["ADMIN", "MANAGER"].includes(user.role)) throw denied();
+  const actor = { ...user, organizationId: user.organizationId };
+  await assertEffectivePermission(prisma, actor, "manageProducts");
   const current = await resolveCommerceAccessibleStoreIds(prisma, actor);
   if (current === null) return scope;
   const intersection =
@@ -164,7 +165,7 @@ export async function startDraftJob(scope: Scope, input: Start) {
   }
   await assertAiConsent({ userId: scope.userId, organizationId: scope.organizationId });
   if (!isAiFeaturesEnabled() || !isAiDescriptionGenerationEnabled()) throw denied();
-  const authorized = await currentScope(scope);
+  const authorized = await resolveCurrentMMarketDraftScope(scope);
   const digest = createHash("sha256").update(JSON.stringify(input.targets)).digest("hex");
   const existing = await prisma.mMarketDraftJob.findFirst({
     where: { ...scopeWhere(scope), requestId: input.requestId },
@@ -339,24 +340,28 @@ async function recoverInterrupted(id: string, token: string) {
             organizationId: job.organizationId,
           },
         },
-        select: { revision: true, aiAt: true },
+        select: { revision: true, aiAt: true, updatedById: true },
       });
       const applied =
         !!draft?.aiAt &&
         !!job.startedAt &&
         draft.aiAt >= job.startedAt &&
-        draft.revision === item.revision + 1;
+        draft.revision === item.revision + 1 &&
+        draft.updatedById === job.createdById;
+      // A different actor may finish or manually replace the selected revision
+      // while this worker is interrupted. Do not attribute that save to this job.
+      const advanced = !!draft && draft.revision > item.revision;
       // A request may have been billed just before the process stopped. Never
       // automatically call the provider again for that revision.
       await tx.mMarketDraftJobItem.update({
         where: { jobId_productId: { jobId: id, productId: item.productId } },
         data: {
-          status: applied ? "SUCCEEDED" : "FAILED",
-          errorMessage: applied ? null : "uncertain",
+          status: applied ? "SUCCEEDED" : advanced ? "SKIPPED" : "FAILED",
+          errorMessage: applied ? null : advanced ? "changed" : "uncertain",
           completedAt: new Date(),
         },
       });
-      if (!applied && !job.stopReason) {
+      if (!applied && !advanced && !job.stopReason) {
         await tx.mMarketDraftJob.update({ where: { id }, data: { stopReason: "uncertain" } });
       }
     }
@@ -423,7 +428,7 @@ async function processItem(job: MMarketDraftJob, token: string, item: MMarketDra
   try {
     await withAiPrivacyIdentity(identity, async () => {
       await assertAiConsent();
-      const authorized = await currentScope({ ...identity, storeIds: null });
+      const authorized = await resolveCurrentMMarketDraftScope({ ...identity, storeIds: null });
       const rows = await listDrafts(authorized, [item.productId]).catch((error: unknown) => {
         if (error instanceof AppError && error.message === "forbidden") throw conflict();
         throw error;
@@ -506,10 +511,22 @@ export async function runMMarketDraftJob(payload?: JobPayload): Promise<JobResul
       // Wait for every in-flight item before releasing the batch lease.
       const settled = await Promise.allSettled(items.map((item) => processItem(job, token, item)));
       if (settled.some((result) => result.status === "rejected")) break;
-      const recognitionErrors = await prisma.mMarketDraftJobItem.count({
-        where: { jobId: job.id, status: "FAILED", errorMessage: "recognition" },
+      // Isolated unreadable photos must not halt unrelated items later in a
+      // large catalogue. Stop only after consecutive recognition failures,
+      // using persisted order so the same rule holds through worker recovery.
+      const recentRecognitions = await prisma.mMarketDraftJobItem.findMany({
+        where: {
+          jobId: job.id,
+          OR: [{ status: "SUCCEEDED" }, { status: "FAILED", errorMessage: "recognition" }],
+        },
+        orderBy: { position: "desc" },
+        select: { status: true },
+        take: 3,
       });
-      if (recognitionErrors >= 3) {
+      if (
+        recentRecognitions.length === 3 &&
+        recentRecognitions.every((result) => result.status === "FAILED")
+      ) {
         await prisma.mMarketDraftJob.updateMany({
           where: { id: job.id, leaseToken: token, stopReason: null },
           data: { stopReason: "recognition" },
