@@ -152,6 +152,24 @@ const nominalAmps = (label: string, model: string) => {
     split.length === 2 ? split[1].match(/^\s+(\d+(?:[.,]\d+)?)\s*[aа](?![\p{L}\d])/u) : null;
   if (adjacent) return Number(adjacent[1].replace(",", "."));
 };
+// The verb alone says nothing about the maker. Require a legal entity
+// immediately after the manufacturing claim and its literal citation on the label.
+function manufacturingClaim(label: string, citation: string) {
+  const compact = (s: string) => s.trim().replace(/\s+/gu, " ");
+  const quote = compact(citation);
+  const entity = quote.match(
+    /^изготовлено(?: и упаковано)?(?: в (?:РФ|России))?(?: предприятием)? ((?:АО|ОАО|ПАО|ЗАО|ООО|ОсОО) (?:«[^«»]{1,120}»|"[^"]{1,120}"|[\p{L}][\p{L}\d-]{1,119}))[.]?$/iu,
+  )?.[1];
+  if (!entity || !/\p{L}/u.test(entity.split(" ").slice(1).join(" "))) return "";
+  const text = compact(label);
+  const start = text.indexOf(quote);
+  if (start < 0 || /(?:[\p{L}\d]|(?:^| )не )$/iu.test(text.slice(0, start))) return "";
+  // Never accept a shortened citation that drops a name suffix or qualifier.
+  const rest = text.slice(start + quote.length);
+  if (rest && !/^[,.;|]/u.test(rest) && !(rest.startsWith(" ") && /[»"]$/u.test(entity))) return "";
+  return entity;
+}
+
 const makerFrom = (text: string) => {
   const candidate =
     text
@@ -190,12 +208,15 @@ export function reconcileDraft(
     if (checks.length < 12)
       checks.push({ kind, title: title.slice(0, 250), photo: photo.slice(0, 250) });
   };
-  const makerLine = makerFrom(o.makerSource);
+  // A verb-led claim already requires a verbatim substring including quotation
+  // marks. Token matching alone loses the closing quote before the next line.
+  const claim = hasPhoto ? manufacturingClaim(label, o.makerSource) : "";
+  const makerLine = claim || makerFrom(o.makerSource);
   const maker =
     makerLine &&
-    supported(label, o.makerSource) &&
+    (claim || supported(label, o.makerSource)) &&
     normalizeSpecLabel(makerLine) === normalizeSpecLabel(o.manufacturer)
-      ? o.manufacturer
+      ? claim || o.manufacturer
       : "";
   const titleMaker = redact(makerFrom(name));
   const markedBrand = supported(label, o.brand) ? o.brand : "";

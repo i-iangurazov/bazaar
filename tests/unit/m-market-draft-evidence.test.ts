@@ -52,6 +52,78 @@ describe("MMarket evidence before draft fill", () => {
         .review.checks[0].kind,
     ).toBe("maker");
   });
+  it.each([
+    ["Изготовлено и упаковано в РФ АО «Уклад»", "АО «Уклад»"],
+    ["Изготовлено в России предприятием ООО «Пример»", "ООО «Пример»"],
+    ["Изготовлено ООО Завод", "ООО Завод"],
+  ])(
+    "accepts a direct manufacturer statement with a literal legal entity: %s",
+    (makerSource, manufacturer) => {
+      const item = check("Клапан VX-42", {
+        makerSource,
+        manufacturer,
+        label: "ACME VX-42\n" + makerSource,
+      });
+      expect(item.content.manufacturer).toBe(manufacturer);
+      expect(item.review.makerSource).toBe(makerSource);
+    },
+  );
+  it("keeps the literal manufacturer quote independent of the model, following address and brand", () => {
+    const makerSource = "Изготовлено и упаковано в РФ АО «Уклад»";
+    const observation = {
+      ...sample,
+      type: "Арматура",
+      category: "Арматура",
+      brand: "Уклад",
+      model: "А.105.57.14.3",
+      manufacturer: "АО «Уклад»",
+      makerSource,
+      label: "Арматура А.105.57.14.3\n" + makerSource + "\nАдрес изготовителя",
+    };
+    const title = "Арматура А.105.57.14.3";
+    expect(reconcileDraft(title, [], observation, true).content.manufacturer).toBe("АО «Уклад»");
+    expect(reconcileDraft(title, [], observation, false).content.manufacturer).toBe("");
+    expect(
+      reconcileDraft(title, [], { ...observation, manufacturer: "Уклад" }, true).content
+        .manufacturer,
+    ).toBe("");
+  });
+  it.each([
+    "Изготовлено и упаковано в РФ",
+    "Изготовлено в РФ ACME",
+    "Упаковано в РФ ООО «Пример»",
+    "Изготовлено в РФ импортёром ООО «Пример»",
+    "Изготовлено в России по заказу ООО «Пример»",
+    "Импортёр ООО «Пример»",
+  ])("does not turn another role or brand into a manufacturer: %s", (makerSource) => {
+    const manufacturer = makerSource.includes("ООО")
+      ? "ООО «Пример»"
+      : makerSource.endsWith("ACME")
+        ? "ACME"
+        : "РФ";
+    expect(
+      check("Клапан VX-42", { makerSource, manufacturer, label: makerSource }).content.manufacturer,
+    ).toBe("");
+  });
+  it("requires the whole manufacturing statement in the photo transcript, not inferred punctuation or an invented citation", () => {
+    const makerSource = "Изготовлено и упаковано в РФ ООО «Пример»";
+    const manufacturer = "ООО «Пример»";
+    for (const label of [
+      "Изготовлено и упаковано в РФ. ООО «Пример»",
+      "Изготовлено и упаковано в РФ ООО Пример",
+      "Изготовлено в РФ, импортёр ООО «Пример»",
+      "Не " + makerSource,
+      "ООО «Пример»",
+    ]) {
+      expect(check("Клапан VX-42", { makerSource, manufacturer, label }).content.manufacturer).toBe(
+        "",
+      );
+    }
+    expect(
+      check("Клапан VX-42", { makerSource, manufacturer: "АО «Другое»", label: makerSource })
+        .content.manufacturer,
+    ).toBe("");
+  });
   it("checks current independently of differential and breaking currents", () => {
     const values = { label: "ACME VX-42 32A IΔn 0.03A 6000A 100A", rating: "32А 0,03A 100A" };
     const result = check("Клапан VX-42 16 А", values);
