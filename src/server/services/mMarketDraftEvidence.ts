@@ -182,6 +182,31 @@ const ratings = (text: string) => {
   }
   return result;
 };
+
+// DN identifies nominal bore, not a model, length or angle. Only the title may
+// use a bare size and only in the conventional sewer-fitting name position.
+function nominalDiameters(text: string, title = false) {
+  const value = normalize(text).trim();
+  const explicit = value.matchAll(
+    /(?<![\p{L}\d-])dn\s*[:=-]?\s*([1-9]\d{0,3}(?:\s*[xх×/]\s*[1-9]\d{0,3}){0,2})(?![\p{L}\d]|[.,]\d|\s*[xх×/]\s*\d)/gu,
+  );
+  const sizes = Array.from(explicit, (match) => match[1]);
+  if (title && !sizes.length) {
+    const fitting = value.match(
+      /^канал\.\s*(?:ревизия|муфта|заглушка|тройник|крестовина|переходник(?: короткий)?|полуотвод|(?:(?:радиальный|универсальный) )?отвод)\s+/u,
+    );
+    const diameter =
+      fitting &&
+      value
+        .slice(fitting[0].length)
+        .match(
+          /^([1-9]\d{1,2}(?:\s*[xх×]\s*[1-9]\d{1,2}){0,2})(?=$|\s*\(|\s+\d{2,3}\s*(?:°|град)|\s+(?!град)\p{L}{3,})/u,
+        );
+    if (diameter) sizes.push(diameter[1]);
+  }
+  return new Set(sizes.flatMap((size) => size.split(/[xх×/]/u).map(Number)));
+}
+
 // On protection devices, leakage, breaking and conditional currents aren't nominal amperage.
 const nominalAmps = (label: string, model: string) => {
   const nominal = normalize(label).match(
@@ -300,6 +325,16 @@ export function reconcileDraft(
       add("color", name, o.color);
     if (titleModel && photoModel && modelKey(titleModel) !== modelKey(photoModel))
       add("model", titleModel, photoModel);
+    const marked = nominalDiameters(label);
+    const expectedDN = nominalDiameters(name, true);
+    if (marked.size && expectedDN.size) {
+      const common = [...marked].filter((n) => expectedDN.has(n)).length;
+      const titleSize = "DN " + [...expectedDN].join("/");
+      const photoSize = "DN " + [...marked].join("/");
+      if (!common) add("rating", titleSize, photoSize);
+      else if (common !== marked.size || common !== expectedDN.size)
+        add("unreadable", titleSize, photoSize);
+    }
     const observed = ratings(o.rating),
       printed = ratings(label);
     const amperage = nominalAmps(label, photoModel);

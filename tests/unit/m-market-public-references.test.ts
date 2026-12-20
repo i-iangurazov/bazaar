@@ -117,6 +117,41 @@ describe("offline public MMarket facts", () => {
     expect(match("Пена монтажная 805P AKFIX", { model: "805" })).toBeNull();
     expect(match("Силикон прозрачный 100Е Akfix")?.color).toBe("Прозрачный");
   });
+  it.each([16, 25, 32, 40, 63])("matches documented CHINT C%d variants", (amps) => {
+    for (const [model, poles, poleLabel, type, document] of [
+      ["NXB-63", "ТРОЙНОЙ", "3 полюса", "Автоматический выключатель", "CE"],
+      ["NXBLE-63Y", "ДВОЙНОЙ", "1P+N", "Дифференциальный автомат", "Manual"],
+    ]) {
+      const title = "Автомат С" + amps + " " + poles + " " + model + " CHINT";
+      const ref = match(title, { type: "автоматический выключатель", model });
+      expect(ref).toMatchObject({
+        brand: "CHINT",
+        manufacturer: "Zhejiang Chint Electrics Co., Ltd.",
+        model,
+        type,
+        color: "",
+        variant: model + " C" + amps + " · " + poleLabel,
+      });
+      expect(new URL(ref!.sourceUrl).hostname).toBe("www.chintglobal.com");
+      expect(ref?.sourceUrl).toContain(document);
+      expect(ref?.description).toContain(amps + " А");
+      expect(match(title + " 10кА")).toBeNull();
+      expect(match(title, { model: model + "E" })).toBeNull();
+      expect(match(title, { manufacturer: "Другой" })).toBeNull();
+      expect(match(title, { type: "Реле" })).toBeNull();
+    }
+  });
+  it.each([
+    "Автомат С25 NXB-63 CHINT",
+    "Автомат С25 ТРОЙНОЙ NXBLE-63Y CHINT",
+    "Автомат С80 ТРОЙНОЙ NXB-63 CHINT",
+    "Автомат С32 ТРОЙНОЙ NXB-63E CHINT",
+    "Автомат УЗО двухполюсный NL1E-63 40A CHINT",
+    "Автомат D32 ТРОЙНОЙ NXB-63 CHINT",
+    "Автомат С32 ТРОЙНОЙ NXB-63 CHINT аналог",
+  ])("keeps missing or unmatched breaker variant unresolved: %s", (title) => {
+    expect(match(title)).toBeNull();
+  });
   it("requires a single matching pack GTIN, exact weight and kit", () => {
     const kit = "Сантехпаста с льном 65 г СантехКреп";
     const barcode = "04649752681042";

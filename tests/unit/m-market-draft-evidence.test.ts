@@ -140,6 +140,49 @@ describe("MMarket evidence before draft fill", () => {
     expect(check("Клапан VX-27").content.model).toBe("");
     expect(check("Клапан VX‑42").content.model).toBe("VX-42");
   });
+  it("compares a sewer fitting's diameter with DN printed on the photo, not the AI rating", () => {
+    const name = "Канал. Ревизия 110 (Оранж) МАРКА";
+    const info = {
+      type: "Ревизия",
+      model: "DN160",
+      brand: "",
+      label: ">PP< DN 160",
+      rating: "DN 110",
+    };
+    const mismatch = check(name, info);
+    expect(mismatch.review.checks).toEqual([{ kind: "rating", title: "DN 110", photo: "DN 160" }]);
+    expect(mismatch.content).toMatchObject({ description: "", model: "", manufacturer: "" });
+    expect(check(name, { ...info, label: "PP DN110" }).review.checks).toEqual([]);
+    expect(check(name, { ...info, label: "PP 160", rating: "DN 160" }).review.checks).toEqual([]);
+    expect(reconcileDraft(name, [], { ...sample, ...info }, false).review.checks).toEqual([]);
+  });
+  it("preserves independent model and electrical checks beside explicit nominal diameters", () => {
+    const result = check("Клапан VX-27 DN25 32A", { label: "VX-42 DN-40 16A" });
+    expect(result.review.checks).toEqual([
+      { kind: "model", title: "VX-27", photo: "VX-42" },
+      { kind: "rating", title: "DN 25", photo: "DN 40" },
+      { kind: "rating", title: "32 A", photo: "16 A" },
+    ]);
+  });
+  it("does not infer a nominal bore from unrelated digits, angle, model or partial code", () => {
+    for (const name of ["Клапан 110", "Клапан VX-110", "Клапан 110/160", "Клапан ADN110"]) {
+      expect(check(name, { label: "DN160", model: "" }).review.checks).toEqual([]);
+    }
+    for (const name of ["Канал. Отвод 90 градусов", "Канал. Отвод 110/500", "Канал. Отвод 110-2"]) {
+      expect(check(name, { type: "Отвод", label: "DN160", model: "" }).review.checks).toEqual([]);
+    }
+  });
+  it("retains partial evidence for multiple fitting diameters without treating the angle as a diameter", () => {
+    const name = "Канал. Тройник 110х50 90 градусов";
+    const info = { type: "Тройник", model: "", label: "DN 110×50" };
+    expect(check(name, info).review.checks).toEqual([]);
+    expect(check(name, { ...info, label: "DN 50" }).review.checks).toEqual([
+      { kind: "unreadable", title: "DN 110/50", photo: "DN 50" },
+    ]);
+    expect(check(name, { ...info, label: "DN 90" }).review.checks).toEqual([
+      { kind: "rating", title: "DN 110/50", photo: "DN 90" },
+    ]);
+  });
   it("recognizes exact single-token transliteration without accepting OCR lookalikes", () => {
     const title = "Сифон для раковины А32019 ОРИО РОССИЯ";
     const observation = {

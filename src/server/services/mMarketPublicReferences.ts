@@ -318,12 +318,64 @@ const article = (value: string) =>
 const compatible = (value: string, expected: string) =>
   !value.trim() || normalize(value) === normalize(expected);
 
+function chintReference(name: string, current: DraftContent): PublicDraftReference | null {
+  const match = /^автомат [cс](\d+) (двойной|тройной) (nxb-63|nxble-63y) chint$/u.exec(name);
+  if (!match) return null;
+  const [, amps, poles, modelName] = match;
+  const differential = modelName === "nxble-63y";
+  // The model-specific manufacturer's manual for NXBLE-63Y covers 1P+N,
+  // and the NXB-63 Intertek verification explicitly covers 2P and 3P.
+  // Without a pole count or with an extra rating, the title is not an exact variant.
+  if (
+    !(
+      differential ? /^(6|10|16|20|25|32|40|50|63)$/ : /^(1|2|3|4|6|10|16|20|25|32|40|50|63)$/
+    ).test(amps) ||
+    (differential && poles !== "двойной")
+  )
+    return null;
+  const model = modelName.toUpperCase();
+  const manufacturer = "Zhejiang Chint Electrics Co., Ltd.";
+  const type = differential ? "Дифференциальный автомат" : "Автоматический выключатель";
+  if (
+    !compatible(current.model, model) ||
+    !compatible(current.manufacturer, manufacturer) ||
+    (current.type.trim() &&
+      !compatible(current.type, type) &&
+      !(differential && compatible(current.type, "Автоматический выключатель")))
+  )
+    return null;
+  const poleLabel = differential ? "1P+N" : poles === "двойной" ? "2 полюса" : "3 полюса";
+  return {
+    brand: "CHINT",
+    manufacturer,
+    model,
+    type,
+    color: "",
+    variant: model + " C" + amps + " · " + poleLabel,
+    description:
+      type +
+      " CHINT " +
+      model +
+      ", характеристика C, номинальный ток " +
+      amps +
+      " А, " +
+      poleLabel +
+      ". Защищает цепь от перегрузки и короткого замыкания" +
+      (differential ? ", а также от утечки тока." : "."),
+    sourceUrl: differential
+      ? "https://www.chintglobal.com/content/dam/chint/global/product-center/low-voltage/iec/final-power-distribution/rcbo/nxble-63y/manual/NXBLE-63Y-RCBO-Manual.pdf"
+      : "https://www.chintglobal.com/content/dam/chint/global/product-center/low-voltage/iec/final-power-distribution/mcb/nxb-63/certificate/2407-NXB-63-MCB-CE%20Certificate.pdf",
+  };
+}
+
 // This function only suggests draft fields. Nothing returned here confirms a maker.
 export function publicDraftReference(
   name: string,
   current: DraftContent,
   barcodes: string[],
 ): PublicDraftReference | null {
+  const breakerReference = chintReference(normalize(name), current);
+  if (breakerReference) return breakerReference;
   // Some drain labels print the two-letter series and four digits separately.
   const tokens = normalize(name)
     .replace(/(^| )([тt][оo]) (\d{4})(?= |$)/gu, "$1$2-$3")
