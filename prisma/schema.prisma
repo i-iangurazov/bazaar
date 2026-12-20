@@ -1839,6 +1839,8 @@ model MMarketCatalogReadGeneration {
   updatedAt      DateTime                 @updatedAt
   completedAt    DateTime?
   refreshRequestedAt DateTime?
+  dirtyProductIds String[] @default([])
+  viewId          String? @unique
   expiresAt      DateTime
   metadata       Json?
   organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1908,10 +1910,7 @@ model MMarketCatalogReadRow {
   @@index([generationId, hasMatchTarget, productId], map: "MMCatalogReadRow_match_target_idx")
   @@index([reasons], type: Gin, map: "MMCatalogReadRow_reasons_gin_idx")
   @@index([reviewKeys], type: Gin, map: "MMCatalogReadRow_reviewKeys_gin_idx")
-  @@index([searchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_search_gin_idx")
-  @@index([workspaceSearchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_workspace_search_gin_idx")
-  @@index([generationId(ops: raw("text_ops")), searchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_scope_search_gin_idx")
-  @@index([generationId(ops: raw("text_ops")), workspaceSearchText(ops: raw("gin_trgm_ops"))], type: Gin, map: "MMCatalogReadRow_scope_workspace_search_gin_idx")
+  // Locale-independent GIN expression indexes are maintained by SQL migration.
 }
 
 model MMarketCatalogReadPair {

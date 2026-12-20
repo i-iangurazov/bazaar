@@ -12,6 +12,10 @@ import {
   type UnavailableSelection,
 } from "./mMarketDraftPreview";
 import { mMarketSellingPrices } from "./mMarketSellingPrice";
+import {
+  fingerprintMMarketPlan,
+  mMarketPayloadBytes as getPayloadBytes,
+} from "./mMarketExportFootprint";
 import { mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
 import { prepareMMarketPhotos } from "./mMarketPhotos";
 import {
@@ -729,9 +733,6 @@ export const buildMMarketPayload = (products: MMarketPayloadProduct[]): MMarketP
     }),
 });
 
-const getPayloadBytes = (payload: MMarketPayload) =>
-  Buffer.byteLength(JSON.stringify(payload), "utf8");
-
 const asRecord = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
@@ -1024,26 +1025,22 @@ const buildMMarketExportPlan = async (input: {
   const canExportReady =
     !remoteMismatch && !!candidate && !!proof && !!input.token && payload.products.length > 0;
   const canExport = canExportReady && (exportMode === "READY_ONLY" || !failedProducts.length);
-  const fingerprint = createHash("sha256")
-    .update(
-      JSON.stringify([
-        input.organizationId,
-        input.environment,
-        input.token,
-        storeContext.storeId,
-        report,
-        proof && [proof.capturedAt, proof.digest, proof.count],
-        latest?.id ?? null,
-        history
-          .map((h) =>
-            JSON.stringify([h.productId, h.storeId, h.sentBranchId, h.sentSku, h.lastExportedAt]),
-          )
-          .sort(),
-        identities,
-        payload,
-      ]),
-    )
-    .digest("hex");
+  const fingerprint = fingerprintMMarketPlan({
+    organizationId: input.organizationId,
+    environment: input.environment,
+    token: input.token,
+    storeId: storeContext.storeId,
+    report,
+    proof: proof && [proof.capturedAt, proof.digest, proof.count],
+    receiptId: latest?.id ?? null,
+    history: history
+      .map((h) =>
+        JSON.stringify([h.productId, h.storeId, h.sentBranchId, h.sentSku, h.lastExportedAt]),
+      )
+      .sort(),
+    identities,
+    payload,
+  });
   const preflight: MMarketPreflightResult = {
     coverage,
     fingerprint,

@@ -575,7 +575,11 @@ const PreparationResults = ({
           product={editing}
           close={(saved) => {
             setEditing(undefined);
-            if (saved || !editing.revision) refresh();
+            if (!editing.revision) refresh();
+            else if (saved) {
+              if (projection) refreshView();
+              else refresh();
+            }
           }}
         />
       ) : null}
@@ -904,7 +908,8 @@ export const MMarketCatalogPreparation = (props: Props) => {
         selection={workspace.selection}
         back={() => {
           setWorkspace(undefined);
-          refresh();
+          if (workspace.selection.projection) controls.refreshView();
+          else refresh();
         }}
       />
     );

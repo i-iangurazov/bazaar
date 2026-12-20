@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => ({
   query: vi.fn(),
   resolve: vi.fn(),
   refresh: vi.fn(),
+  refetch: vi.fn(),
   update: vi.fn(),
   workspace: vi.fn(),
   state: "" as string,
@@ -37,7 +38,12 @@ vi.mock("@/lib/trpc", () => ({
         catalogRefresh: { useMutation: () => ({ mutate: mock.refresh }) },
         photoJob: { useQuery: () => ({ data: null, isSuccess: true }) },
         cancelPhotoJob: { useMutation: () => ({}) },
-        local: { status: { useQuery: () => ({ data: null, isSuccess: true }) }, cancel: { useMutation: () => ({}) }, retry: { useMutation: () => ({}) }, failures: { useQuery: () => ({}) } },
+        local: {
+          status: { useQuery: () => ({ data: null, isSuccess: true }) },
+          cancel: { useMutation: () => ({}) },
+          retry: { useMutation: () => ({}) },
+          failures: { useQuery: () => ({}) },
+        },
         create: { useMutation: () => ({}) },
       },
     },
@@ -54,6 +60,7 @@ beforeEach(() => {
     HTMLElement.prototype.scrollIntoView = scroll;
   });
   mock.query.mockImplementation(({ page, storeId }: CatalogPageInput) => ({
+    refetch: mock.refetch,
     data: {
       rows: [
         {
@@ -133,6 +140,35 @@ it("debounces search and prepares all matches, then restores the same page witho
   expect(screen.getByDisplayValue("SKU")).toBeTruthy();
   expect(mock.refresh).toHaveBeenCalledOnce();
   expect(mock.update).not.toHaveBeenCalled();
+});
+it("returns from a projected workspace without requesting a full catalog rebuild", async () => {
+  mock.state = "READY";
+  mock.resolve.mockImplementation(async ({ filters }) => ({
+    scope: { snapshotId: "generation", selectionId: "exact", projection: true, count: 21, filters },
+  }));
+  render(
+    <NextIntlClientProvider locale="ru" messages={ru} timeZone="Asia/Bishkek">
+      <TooltipProvider>
+        <MMarketCatalogPreparation
+          busy={false}
+          connected
+          allowReview
+          configure={vi.fn()}
+          exported={vi.fn()}
+        />
+      </TooltipProvider>
+    </NextIntlClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: ru.common.pagination.next }));
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: ru.mMarketDrafts.channel.prepare.replace("{count}", "21"),
+    }),
+  );
+  fireEvent.click(await screen.findByText("Back"));
+  expect(mock.refetch).toHaveBeenCalledOnce();
+  expect(mock.refresh).not.toHaveBeenCalled();
+  expect(screen.getAllByText(/^SKU-2\s/).length).toBeGreaterThan(0);
 });
 it("uses the full branch count and reads only available listings for the pinned preview page", () => {
   render(

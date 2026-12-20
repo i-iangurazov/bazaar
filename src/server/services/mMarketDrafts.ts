@@ -45,6 +45,7 @@ import { normalizeProductImageUrl } from "./productImageStorage";
 import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
 import { resolveProductMediaUrls } from "@/lib/productMedia";
 import { assertMarketplaceFeature } from "./marketplaceSubscription";
+import { recordCatalogDraftEdit } from "./mMarketCatalogInvalidation";
 
 type Scope = { organizationId: string; userId: string; storeIds: string[] | null };
 const denied = () => new AppError("forbidden", "FORBIDDEN", 403);
@@ -692,33 +693,36 @@ async function write(
   listing?: ListingFields,
   proof?: Prisma.InputJsonObject,
 ) {
-  const { count } = await prisma.mMarketDraft.updateMany({
-    where: {
-      organizationId: scope.organizationId,
-      productId: target.productId,
-      revision: target.revision,
-      ...(lease ? { aiLeaseUntil: lease } : {}),
-    },
-    data: {
-      ...draftContent.parse(content),
-      ...(listing
-        ? { listingTitle: listing.listingTitle || null, photoUrls: listing.photoUrls }
-        : {}),
-      categoryId: draftCategory(content.category, categoryId)?.id ?? null,
-      ...(proof
-        ? { makerConfirmation: proof }
-        : clearConfirmation
-          ? { makerConfirmation: Prisma.DbNull }
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.mMarketDraft.updateMany({
+      where: {
+        organizationId: scope.organizationId,
+        productId: target.productId,
+        revision: target.revision,
+        ...(lease ? { aiLeaseUntil: lease } : {}),
+      },
+      data: {
+        ...draftContent.parse(content),
+        ...(listing
+          ? { listingTitle: listing.listingTitle || null, photoUrls: listing.photoUrls }
           : {}),
-      sourceHash: hash,
-      updatedById: scope.userId,
-      revision: { increment: 1 },
-      aiLeaseUntil: null,
-      ...(lease ? { aiAt: new Date() } : {}),
-      ...(review === null ? { review: Prisma.DbNull, aiAt: null } : review ? { review } : {}),
-    },
+        categoryId: draftCategory(content.category, categoryId)?.id ?? null,
+        ...(proof
+          ? { makerConfirmation: proof }
+          : clearConfirmation
+            ? { makerConfirmation: Prisma.DbNull }
+            : {}),
+        sourceHash: hash,
+        updatedById: scope.userId,
+        revision: { increment: 1 },
+        aiLeaseUntil: null,
+        ...(lease ? { aiAt: new Date() } : {}),
+        ...(review === null ? { review: Prisma.DbNull, aiAt: null } : review ? { review } : {}),
+      },
+    });
+    if (count !== 1) throw conflict();
+    await recordCatalogDraftEdit(tx, scope.organizationId, target.productId);
   });
-  if (count !== 1) throw conflict();
   return { revision: target.revision + 1 };
 }
 

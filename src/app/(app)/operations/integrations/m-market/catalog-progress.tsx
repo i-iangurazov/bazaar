@@ -53,7 +53,7 @@ export function CatalogProgress({
     state !== "BUILDING" && from && to && from <= to
       ? new Intl.DateTimeFormat(toIntlLocale(locale), {
           day: "numeric",
-          month: "short",
+          month: locale === "kg" ? "2-digit" : "short",
           hour: "2-digit",
           minute: "2-digit",
           timeZone: defaultTimeZone,

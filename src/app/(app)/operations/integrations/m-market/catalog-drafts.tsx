@@ -1301,8 +1301,9 @@ function DraftWorkspace({
     forceRefresh.current = true;
     refresh((n) => n + 1);
   }, []);
+  const refreshView = useCallback(() => refresh((n) => n + 1), []);
   const refreshRows = useCallback(
-    async (productIds: string[]) => {
+    async (productIds: string[], singleSave = false) => {
       if (!productIds.length || !mounted.current) return;
       // Keep the page and edit controls responsive. Only the visible changed rows
       // need detail requests; counts are reconciled against a new server snapshot.
@@ -1342,14 +1343,14 @@ function DraftWorkspace({
       } finally {
         if (mounted.current) {
           setRefreshingRows(new Set());
-          reload();
+          if (singleSave && selection.projection) refreshView();
+          else reload();
         }
       }
     },
-    [data?.rows, t, utils, reload],
+    [data?.rows, t, utils, reload, refreshView, selection.projection],
   );
   const photoJob = useDraftPhotoJob(reload);
-  const refreshView = useCallback(() => refresh((n) => n + 1), []);
   const localJob = useCatalogLocalJob(!!selection.projection, refreshView, selection.selectionId);
   const startLocalJob = trpc.mMarket.drafts.local.start.useMutation({ retry: false });
   const localRequestId = useRef<string | undefined>(undefined);
@@ -2257,7 +2258,7 @@ function DraftWorkspace({
           suggestion={found.get(editor.productId)}
           close={(saved) => {
             setEditor(undefined);
-            if (saved) void refreshRows([editor.productId]);
+            if (saved) void refreshRows([editor.productId], true);
           }}
         />
       ) : null}

@@ -5,6 +5,7 @@ import { draftBrandKey, type DraftSummary } from "@/lib/mMarketDraft";
 import { canFillDraft, draftActions, type DraftSlot } from "@/lib/mMarketDraftBatch";
 import {
   fromSupplier,
+  localMatches,
   referenceColumns,
   reviewKeys,
   type MakerLead,
@@ -49,6 +50,8 @@ type Metadata = {
   total?: number;
   globalFacets?: {
     categories: string[];
+    categoryCounts?: Record<string, number>;
+    toAddStoreCounts?: Record<string, number>;
     issues: MarketRow["reasons"][number][];
     reasonCounts: Record<string, number>;
     includedCount: number;
@@ -84,6 +87,8 @@ export type CatalogProjectionGeneration = {
   updatedAt: Date;
   completedAt: Date | null;
   refreshRequestedAt: Date | null;
+  dirtyProductIds: string[];
+  viewId: string | null;
   expiresAt: Date;
   metadata: Metadata | null;
 };
@@ -319,14 +324,9 @@ export async function prepareProjectionMatching(scope: Scope, id: string, tx: Tx
   `;
 }
 
-export async function finalizeCatalogProjection(
-  scope: Scope,
-  id: string,
-  _metadata?: unknown,
-  tx: Tx = prisma,
-) {
-  const generation = await getGeneration(scope, id, tx);
-  if (generation.status !== "MATCHING" || !generation.metadata) throw conflict();
+async function computeCatalogProjectionMetadata(generation: CatalogProjectionGeneration, tx: Tx) {
+  const id = generation.id;
+  if (!generation.metadata) throw conflict();
   const [counts] = await tx.$queryRaw<
     Array<{
       total: bigint;
@@ -343,11 +343,13 @@ export async function finalizeCatalogProjection(
     FROM "MMarketCatalogReadRow" WHERE "generationId"=${id}
   `;
   const storeCounts = await tx.$queryRaw<Array<{ storeId: string; count: bigint; passed: bigint }>>`
-    SELECT p."storeId",count(*) AS count,count(*) FILTER (WHERE r.ready) AS passed
-    FROM "MMarketCatalogReadPair" p
-    INNER JOIN "MMarketCatalogReadRow" r USING ("generationId","productId")
-    WHERE p."generationId"=${id} AND p.available
-    GROUP BY p."storeId"
+    WITH available AS MATERIALIZED (
+      SELECT "storeId","productId" FROM "MMarketCatalogReadPair" WHERE "generationId"=${id} AND available
+    ), ready_rows AS MATERIALIZED (
+      SELECT "productId" FROM "MMarketCatalogReadRow" WHERE "generationId"=${id} AND ready
+    )
+    SELECT a."storeId",count(*) AS count,count(r."productId") AS passed
+    FROM available a LEFT JOIN ready_rows r USING ("productId") GROUP BY a."storeId"
   `;
   const byStore = new Map(storeCounts.map((row) => [row.storeId, row]));
   const [omitted] = await tx.$queryRaw<Array<{ count: bigint }>>`
@@ -363,14 +365,23 @@ export async function finalizeCatalogProjection(
   const [unavailable] = await tx.$queryRaw<Array<{ count: bigint }>>`
     SELECT count(*) AS count FROM "MMarketCatalogReadUnavailable" WHERE "generationId"=${id}
   `;
-  const categories = (
-    await tx.$queryRaw<{ category: string }[]>`
-    SELECT DISTINCT category FROM "MMarketCatalogReadRow" WHERE "generationId"=${id}
-    ORDER BY category
+  const categoryCounts = Object.fromEntries(
+    (
+      await tx.$queryRaw<{ category: string; count: bigint }[]>`
+    SELECT category,count(*) AS count FROM "MMarketCatalogReadRow" WHERE "generationId"=${id}
+    GROUP BY category
   `
-  )
-    .map((row) => row.category)
-    .sort();
+    ).map((row) => [row.category, Number(row.count)]),
+  );
+  const categories = Object.keys(categoryCounts).sort();
+  const toAddStoreCounts = Object.fromEntries(
+    (
+      await tx.$queryRaw<{ store: string; count: bigint }[]>`
+    SELECT store,count(*) AS count FROM "MMarketCatalogReadRow"
+      CROSS JOIN LATERAL unnest("toAddStores") AS store WHERE "generationId"=${id} AND ready GROUP BY store
+  `
+    ).map((row) => [row.store, Number(row.count)]),
+  );
   const reasonStats = await tx.$queryRaw<
     Array<{ reason: MarketRow["reasons"][number]; count: bigint }>
   >`
@@ -379,14 +390,12 @@ export async function finalizeCatalogProjection(
     WHERE "generationId"=${id} GROUP BY reason ORDER BY reason
   `;
   const [globalPairs] = await tx.$queryRaw<
-    { products: bigint; pairs: bigint; available: bigint; toAdd: bigint; storeCount: bigint }[]
+    { products: bigint; pairs: bigint; available: bigint; toAdd: bigint }[]
   >`
-    SELECT count(DISTINCT r."productId") AS products,count(*) AS pairs,
-      count(*) FILTER (WHERE p.available) AS available,
-      count(*) FILTER (WHERE p.available AND NOT p.selected AND r.ready) AS "toAdd",
-      count(DISTINCT p."storeId") FILTER (WHERE p.available AND NOT p.selected AND r.ready) AS "storeCount"
-    FROM "MMarketCatalogReadRow" r JOIN "MMarketCatalogReadPair" p USING ("generationId","productId")
-    WHERE r."generationId"=${id}
+    SELECT count(*) FILTER (WHERE "pairCount">0) AS products,
+      coalesce(sum("pairCount"),0) AS pairs,coalesce(sum("availableCount"),0) AS available,
+      coalesce(sum(cardinality("toAddStores")) FILTER (WHERE ready),0) AS "toAdd"
+    FROM "MMarketCatalogReadRow" WHERE "generationId"=${id}
   `;
   const metadata: Metadata = {
     ...generation.metadata,
@@ -403,6 +412,8 @@ export async function finalizeCatalogProjection(
       generation.metadata.limited || generation.metadata.duplicate ? null : Number(omitted.count),
     globalFacets: {
       categories,
+      categoryCounts,
+      toAddStoreCounts,
       issues: reasonStats.map((row) => row.reason),
       reasonCounts: Object.fromEntries(
         reasonStats.map(({ reason, count }) => [reason, Number(count)]),
@@ -414,10 +425,22 @@ export async function finalizeCatalogProjection(
         pairs: Number(globalPairs.pairs),
         available: Number(globalPairs.available),
         toAdd: Number(globalPairs.toAdd),
-        storeCount: Number(globalPairs.storeCount),
+        storeCount: Object.keys(toAddStoreCounts).length,
       },
     },
   };
+  return metadata;
+}
+
+export async function finalizeCatalogProjection(
+  scope: Scope,
+  id: string,
+  _metadata?: unknown,
+  tx: Tx = prisma,
+) {
+  const generation = await getGeneration(scope, id, tx);
+  if (generation.status !== "MATCHING" || !generation.metadata) throw conflict();
+  const metadata = await computeCatalogProjectionMetadata(generation, tx);
   const finishedAt = new Date();
   const saved = await tx.$executeRaw`
     UPDATE "MMarketCatalogReadGeneration"
@@ -453,6 +476,75 @@ const compatibleDonor = Prisma.sql`
        t."matchSource"->>'categoryId'=d."matchSource"->>'categoryId')
 `;
 
+type ProjectionMatchUpdate = {
+  productId: string;
+  matchRecord: MatchRecord | null;
+  supplierEligible: boolean;
+  matchRecordMakerKey: string | null;
+  reviewKeys: string[];
+};
+async function persistProjectionMatches(id: string, updates: ProjectionMatchUpdate[], tx: Tx) {
+  if (updates.length)
+    await tx.$executeRaw`
+    UPDATE "MMarketCatalogReadRow" r SET "matchRecord"=u."matchRecord","reviewKeys"=u."reviewKeys",
+      "matchRecordMakerKey"=u."matchRecordMakerKey","supplierEligible"=u."supplierEligible"
+    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS u("productId" text,"matchRecord" jsonb,"matchRecordMakerKey" text,"supplierEligible" boolean,"reviewKeys" text[])
+    WHERE r."generationId"=${id} AND r."productId"=u."productId"
+  `;
+}
+
+// For a bounded small generation use the existing exact in-memory matcher once.
+// This avoids thousands of SQL donor probes while preserving all cross-product
+// matches and never loading the large-catalog path into application memory.
+export async function matchSmallProjection(scope: Scope, id: string, tx: Tx) {
+  const generation = await getGeneration(scope, id, tx);
+  if (
+    generation.status !== "MATCHING" ||
+    generation.totalCount == null ||
+    generation.totalCount > 6_000
+  )
+    throw conflict();
+  const rows = await tx.$queryRaw<
+    {
+      productId: string;
+      matchSource: MatchSource;
+      matchTarget: MatchTarget | null;
+      summary: DraftSummary | null;
+    }[]
+  >`
+    SELECT "productId","matchSource","matchTarget",payload->'draftSummary' AS summary
+    FROM "MMarketCatalogReadRow" WHERE "generationId"=${id} AND "matchSource" IS NOT NULL
+    ORDER BY "productId" LIMIT 6001
+  `;
+  if (rows.length > 6000) throw conflict();
+  const targets = new Map(
+    rows.flatMap((row) => (row.matchTarget ? [[row.productId, row.matchTarget] as const] : [])),
+  );
+  const matches = new Map(
+    localMatches(
+      rows.map((row) => row.matchSource),
+      targets,
+    ).map((match) => [match.productId, match]),
+  );
+  const updates: ProjectionMatchUpdate[] = rows.flatMap((row) => {
+    if (!row.matchTarget) return [];
+    const matchRecord = matches.get(row.productId) ?? null;
+    return [
+      {
+        productId: row.productId,
+        matchRecord,
+        supplierEligible: !!matchRecord?.eligible,
+        matchRecordMakerKey: matchRecord?.maker
+          ? draftBrandKey(matchRecord.maker.manufacturer)
+          : null,
+        reviewKeys: reviewKeys(row.summary ?? undefined, matchRecord ?? undefined),
+      },
+    ];
+  });
+  await persistProjectionMatches(id, updates, tx);
+  return { processed: targets.size, done: true, nextCursor: rows.at(-1)?.productId ?? null };
+}
+
 type MatchBatchRow = {
   productId: string;
   payload: MarketRow;
@@ -468,10 +560,12 @@ export async function matchProjectionBatch(
   afterProductId: string | null,
   limit: number,
   tx: Tx = prisma,
+  onlyTargets?: string[],
 ) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2_000) throw conflict();
   const generation = await getGeneration(scope, id, tx);
-  if (generation.status !== "MATCHING") throw conflict();
+  if (generation.status !== "MATCHING" && !(onlyTargets && generation.status === "READY"))
+    throw conflict();
   // Indexed probes return at most one exact photo, two distinct maker names
   // and five related models for each target. No donor family is loaded into
   // JavaScript, even if thousands of products share a title or model.
@@ -479,6 +573,7 @@ export async function matchProjectionBatch(
     WITH targets AS (
       SELECT * FROM "MMarketCatalogReadRow"
       WHERE "generationId"=${id} AND "hasMatchTarget"
+      ${onlyTargets ? Prisma.sql`AND "productId" IN (${Prisma.join(onlyTargets)})` : Prisma.empty}
       ${afterProductId ? Prisma.sql`AND "productId">${afterProductId}` : Prisma.empty}
       ORDER BY "productId" LIMIT ${limit + 1}
     )
@@ -489,6 +584,7 @@ export async function matchProjectionBatch(
         CROSS JOIN LATERAL jsonb_array_elements_text(d."matchSource"->'photos') WITH ORDINALITY photo(value,ord)
         WHERE d."generationId"=t."generationId" AND d."matchTitleKey"=t."matchTitleKey"
           AND t."matchTarget"->>'needsPhoto'='true'
+          AND (t."matchModelKey"<>'' OR cardinality(t.barcodes)>0)
           AND ${compatibleDonor}
           AND ((t."matchSource"->>'model'<>'' AND t."matchModelKey"=d."matchModelKey") OR
                (cardinality(t.barcodes)>0 AND cardinality(d.barcodes)>0))
@@ -519,6 +615,7 @@ export async function matchProjectionBatch(
           FROM "MMarketCatalogReadRow" d
           WHERE d."generationId"=t."generationId" AND d."matchModelKey"=t."matchModelKey"
             AND d."matchSource" IS NOT NULL AND d."productId"<>t."productId"
+            AND t."matchModelKey"<>''
             AND length(d."matchSource"->>'model')>=3 AND d."matchSource"->>'model'~'[0-9]'
             AND d."matchTitleKey"<>t."matchTitleKey"
             AND (d."matchBrandKey"='' OR t."matchBrandKey"='' OR d."matchBrandKey"=t."matchBrandKey")
@@ -556,18 +653,263 @@ export async function matchProjectionBatch(
       reviewKeys: reviewKeys(row.payload.draftSummary ?? undefined, matchRecord ?? undefined),
     };
   });
-  if (updates.length)
-    await tx.$executeRaw`
-    UPDATE "MMarketCatalogReadRow" r SET "matchRecord"=u."matchRecord","reviewKeys"=u."reviewKeys",
-      "matchRecordMakerKey"=u."matchRecordMakerKey","supplierEligible"=u."supplierEligible"
-    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS u("productId" text,"matchRecord" jsonb,"matchRecordMakerKey" text,"supplierEligible" boolean,"reviewKeys" text[])
-    WHERE r."generationId"=${id} AND r."productId"=u."productId"
-  `;
+  await persistProjectionMatches(id, updates, tx);
   return {
     processed: rows.length,
     nextCursor: rows.at(-1)?.productId ?? afterProductId,
     done: candidates.length <= limit,
   };
+}
+
+// A delta may only update listing facts. A changed assortment, stock, price,
+// SKU, branch mapping or history needs the existing global source rebuild.
+function sameOfferFacts(before: MarketRow, after: MarketRow) {
+  const ordered = (row: MarketRow) => ({
+    sku: row.sku,
+    barcodes: [...row.barcodes].sort(),
+    price: row.price,
+    storeIds: [...row.storeIds].sort(),
+    selectedStores: [...row.selectedStores].sort(),
+    exportedStores: [...row.exportedStores].sort(),
+    lastExportedAt: row.lastExportedAt,
+    unavailable: [...row.unavailable]
+      .sort((a, b) => a.storeId.localeCompare(b.storeId))
+      .map((r) => [r.storeId, r.quantity]),
+    branchOffers: [...row.branchOffers]
+      .sort((a, b) => a.storeId.localeCompare(b.storeId))
+      .map((r) => [r.storeId, r.quantity, r.price, r.hasVariantStock]),
+    stock: [...row.stock]
+      .sort((a, b) => a.branch_id.localeCompare(b.branch_id))
+      .map((r) => [r.branch_id, r.quantity]),
+  });
+  return JSON.stringify(ordered(before)) === JSON.stringify(ordered(after));
+}
+
+/** The worker updates a bounded subset in-place under the generation lock. The
+ * logical snapshot token rotates at commit, so readers cannot mix metadata with
+ * a new listing version, and previously reviewed action tokens are invalidated. */
+export async function applyCatalogProjectionDelta(
+  scope: Scope,
+  generation: CatalogProjectionGeneration,
+  chunk: Chunk,
+  tx: Tx,
+) {
+  const id = generation.id;
+  if (
+    !generation.metadata ||
+    generation.status !== "READY" ||
+    !generation.dirtyProductIds.length ||
+    mappingIdentity(generation.metadata) !== mappingIdentity(rowMetadata(chunk.report))
+  )
+    return false;
+  const changed = collectRows(chunk);
+  if (changed.length !== generation.dirtyProductIds.length) return false;
+  const previous = await tx.mMarketCatalogReadRow.findMany({
+    where: { generationId: id, productId: { in: generation.dirtyProductIds } },
+    select: {
+      productId: true,
+      ready: true,
+      category: true,
+      reasons: true,
+      missingPhotos: true,
+      toAddStores: true,
+      matchTitleKey: true,
+      matchModelKey: true,
+      payload: true,
+      matchSource: true,
+      matchTarget: true,
+    },
+  });
+  const oldRows = new Map(previous.map((row) => [row.productId, row]));
+  if (previous.length !== changed.length) return false;
+  const identities = changed.map((row) => row.productId);
+  const history = await tx.mMarketCatalogReadHistory.findMany({
+    where: { generationId: id, productId: { in: identities } },
+    select: { productId: true, storeId: true, sentSku: true, sentBranchId: true },
+  });
+  const sortedHistory = (rows: History[]) =>
+    rows
+      .map((row) => JSON.stringify([row.productId, row.storeId, row.sentSku, row.sentBranchId]))
+      .sort();
+  if (JSON.stringify(sortedHistory(history)) !== JSON.stringify(sortedHistory(chunk.history)))
+    return false;
+  const unavailable = await tx.mMarketCatalogReadUnavailable.findMany({
+    where: { generationId: id, productId: { in: identities } },
+    select: { payload: true },
+  });
+  const unavailableKey = (rows: unknown[]) =>
+    rows
+      .map((row) => {
+        const r = row as MarketReport["unavailableSelections"][number];
+        return JSON.stringify([
+          r.productId,
+          r.storeId,
+          r.sku,
+          r.quantity,
+          r.wasExported,
+          r.outsideAssortment,
+        ]);
+      })
+      .sort();
+  if (
+    JSON.stringify(unavailableKey(unavailable.map((row) => row.payload))) !==
+    JSON.stringify(unavailableKey(chunk.report.unavailableSelections))
+  )
+    return false;
+  for (const row of changed) {
+    const old = oldRows.get(row.productId);
+    if (!old || !sameOfferFacts(old.payload as unknown as MarketRow, row.payload)) return false;
+    if (old.reasons.includes("duplicateSku") && !row.reasons.includes("duplicateSku")) {
+      row.reasons.push("duplicateSku");
+      row.ready = false;
+    }
+  }
+  // Only peers sharing a donor title/model can have their photo, manufacturer
+  // or related-product hint invalidated by the edited listing.
+  const titles = new Set<string>();
+  const models = new Set<string>();
+  const differing: string[] = [];
+  const matchIdentity = (source: unknown) => {
+    const r = source as MatchSource | null;
+    return r
+      ? JSON.stringify([
+          r.title,
+          r.sku,
+          r.brand,
+          r.model,
+          r.type,
+          r.color,
+          r.listingTitle,
+          r.categoryId,
+          r.barcodes,
+          r.blocked,
+          r.photos,
+          r.proof?.manufacturer,
+          r.proof?.sourceUrl,
+          r.proof?.variant,
+        ])
+      : null;
+  };
+  for (const row of changed) {
+    const old = oldRows.get(row.productId)!;
+    differing.push(row.productId);
+    // A description-only save changes the target revision but not donor identity.
+    if (matchIdentity(old.matchSource) !== matchIdentity(row.matchSource)) {
+      for (const key of [old.matchTitleKey, row.matchTitleKey]) if (key) titles.add(key);
+      for (const key of [old.matchModelKey, row.matchModelKey]) if (key) models.add(key);
+    }
+  }
+  const affected = await tx.mMarketCatalogReadRow.findMany({
+    where: {
+      generationId: id,
+      hasMatchTarget: true,
+      OR: [
+        { productId: { in: differing } },
+        { matchTitleKey: { in: [...titles] } },
+        { matchModelKey: { in: [...models] } },
+      ],
+    },
+    select: { productId: true },
+    take: 501,
+  });
+  if (affected.length > 500) return false;
+  const targetIds = [...new Set([...affected.map((r) => r.productId), ...differing])];
+  // Older generations created before the aggregate counters were added receive
+  // the exact counters once; subsequent single edits only change their deltas.
+  const metadata =
+    generation.metadata.globalFacets?.categoryCounts &&
+    generation.metadata.globalFacets.toAddStoreCounts
+      ? (JSON.parse(JSON.stringify(generation.metadata)) as Metadata)
+      : await computeCatalogProjectionMetadata(generation, tx);
+  const facets = metadata.globalFacets!;
+  const categories = new Map(Object.entries(facets.categoryCounts!));
+  const addStores = new Map(Object.entries(facets.toAddStoreCounts!));
+  const reasons = new Map(Object.entries(facets.reasonCounts));
+  const change = (map: Map<string, number>, key: string, delta: number) => {
+    const count = (map.get(key) ?? 0) + delta;
+    if (count < 0) throw conflict();
+    if (count === 0) map.delete(key);
+    else map.set(key, count);
+  };
+  const branches = new Map(metadata.stores.map((store) => [store.id, store.branchId]));
+  for (const row of changed) {
+    const old = oldRows.get(row.productId)!;
+    const readyDelta = Number(row.ready) - Number(old.ready);
+    metadata.passed = (metadata.passed ?? 0) + readyDelta;
+    for (const store of metadata.stores)
+      if (row.payload.storeIds.includes(store.id)) store.passed += readyDelta;
+    if (metadata.omitted !== null && metadata.omitted !== undefined && readyDelta) {
+      const coveredHistory = history.filter(
+        (h) =>
+          h.productId === row.productId &&
+          h.storeId &&
+          row.payload.storeIds.includes(h.storeId) &&
+          (h.sentSku === null || h.sentSku === row.sku) &&
+          (h.sentBranchId === null || h.sentBranchId === branches.get(h.storeId)),
+      ).length;
+      metadata.omitted -= readyDelta * coveredHistory;
+    }
+    change(categories, old.category, -1);
+    change(categories, row.category, 1);
+    for (const reason of old.reasons) change(reasons, reason, -1);
+    for (const reason of row.reasons) change(reasons, reason, 1);
+    facets.supplierCount += Number(row.missingPhotos > 0) - Number(old.missingPhotos > 0);
+    if (old.ready) for (const store of old.toAddStores) change(addStores, store, -1);
+    if (row.ready) for (const store of row.toAddStores) change(addStores, store, 1);
+    facets.scope.toAdd +=
+      Number(row.ready) * row.toAddStores.length - Number(old.ready) * old.toAddStores.length;
+    const { productId, payload, matchSource, matchTarget, ...data } = row;
+    await tx.mMarketCatalogReadRow.update({
+      where: { generationId_productId: { generationId: id, productId } },
+      data: {
+        ...data,
+        payload: JSON.parse(JSON.stringify(payload)) as Prisma.InputJsonValue,
+        matchSource: matchSource
+          ? (JSON.parse(JSON.stringify(matchSource)) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
+        matchTarget: matchTarget
+          ? (JSON.parse(JSON.stringify(matchTarget)) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
+        matchRecord: Prisma.DbNull,
+        matchRecordMakerKey: null,
+      },
+    });
+  }
+  facets.categoryCounts = Object.fromEntries(categories);
+  facets.categories = [...categories.keys()].sort();
+  facets.reasonCounts = Object.fromEntries(reasons);
+  facets.issues = [...reasons.keys()].sort() as MarketRow["reasons"][number][];
+  facets.toAddStoreCounts = Object.fromEntries(addStores);
+  facets.scope.storeCount = addStores.size;
+  const refreshed = await matchProjectionBatch(scope, id, null, targetIds.length, tx, targetIds);
+  if (!refreshed.done) throw conflict();
+  await tx.mMarketCatalogReadGeneration.update({
+    where: { id },
+    data: {
+      metadata: JSON.parse(JSON.stringify(metadata)) as Prisma.InputJsonValue,
+      dirtyProductIds: [],
+      refreshRequestedAt: null,
+      viewId: randomUUID(),
+    },
+  });
+  return true;
+}
+
+const snapshotIdOf = (generation: CatalogProjectionGeneration) =>
+  generation.viewId ?? generation.id;
+
+async function assertCurrentView(
+  scope: Scope,
+  generation: CatalogProjectionGeneration,
+  strict = false,
+) {
+  const [current] = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "MMarketCatalogReadGeneration" WHERE id=${generation.id} AND "organizationId"=${scope.organizationId}
+      AND "scopeHash"=${catalogProjectionScopeHash(scope)} AND status='READY'
+      AND coalesce("viewId",id)=${snapshotIdOf(generation)}
+      ${strict ? Prisma.sql`AND ("refreshRequestedAt" IS NULL OR "refreshRequestedAt"<="capturedAt")` : Prisma.empty}
+  `;
+  if (!current) throw conflict();
 }
 
 async function getReadyGeneration(
@@ -577,8 +919,18 @@ async function getReadyGeneration(
   allowExpiredRefreshing = true,
 ) {
   await assertMarketplaceFeature(scope.organizationId, "LIVE", tx);
-  const generation = await getGeneration(scope, id, tx);
-  if (generation.status !== "READY" || !generation.metadata) throw conflict();
+  const [generation] = await tx.$queryRaw<CatalogProjectionGeneration[]>`
+    SELECT * FROM "MMarketCatalogReadGeneration" WHERE "organizationId"=${scope.organizationId}
+      AND "scopeHash"=${catalogProjectionScopeHash(scope)} AND
+      ("viewId"=${id} OR (id=${id} AND "viewId" IS NULL))
+  `;
+  if (!generation || generation.status !== "READY" || !generation.metadata) throw conflict();
+  if (
+    !allowExpiredRefreshing &&
+    generation.refreshRequestedAt &&
+    generation.refreshRequestedAt > generation.capturedAt
+  )
+    throw conflict();
   if (generation.expiresAt <= new Date()) {
     if (!allowExpiredRefreshing) throw conflict();
     const [refreshing] = await tx.$queryRaw<{ exists: boolean }[]>`
@@ -596,6 +948,17 @@ const ordering = (sort?: CatalogFilter["sort"]) =>
     ? Prisma.sql`r."sortSku",r."sortName",r."productId"`
     : Prisma.sql`r."sortName",r."sortSku",r."productId"`;
 
+// pg_trgm follows the database's character classification. In a C-locale
+// database Cyrillic is not tokenized, causing a full generation scan.
+// A reversible UTF-8 hex expression gives the GIN index ASCII trigrams for
+// every language. Keep the literal text predicate to reject cross-byte matches.
+function literalSearch(column: Prisma.Sql, term: string) {
+  const pattern = "%" + term.replace(/[\\%_]/g, (character) => "\\" + character) + "%";
+  const hex = Buffer.from(term, "utf8").toString("hex");
+  return Prisma.sql`${column} LIKE ${pattern} ESCAPE ${"\\"}
+    ${hex.length >= 3 ? Prisma.sql`AND "mmarket_search_hex"(${column}) LIKE ${"%" + hex + "%"}` : Prisma.empty}`;
+}
+
 type CatalogCounts = {
   searchedCount: number;
   readyCount: number;
@@ -604,12 +967,14 @@ type CatalogCounts = {
   total: number;
   supplierCount: number;
   scope: { products: number; pairs: number; available: number; toAdd: number; storeCount: number };
+  pageCandidates?: { productId: string; unavailable: boolean }[];
 };
 async function projectionFilter(
   tx: Tx,
   generationId: string,
   metadata: Metadata,
   input: CatalogFilter,
+  pageRequest?: Pick<CatalogPageInput, "page" | "pageSize">,
 ) {
   const activeStore = metadata.stores.some((store) => store.id === input.storeId)
     ? input.storeId
@@ -627,6 +992,7 @@ async function projectionFilter(
         : Prisma.empty
     }`;
   const term = (input.search ?? "").trim().toLocaleLowerCase();
+  const searchedPage = term && pageRequest ? pageRequest : undefined;
   if (
     metadata.globalFacets &&
     !activeStore &&
@@ -656,28 +1022,33 @@ async function projectionFilter(
       total: metadata.total ?? 0,
       supplierCount: facets.supplierCount,
       scope: facets.scope,
+      pageCandidates: undefined,
     };
   }
-  const categories =
-    metadata.globalFacets && !activeStore && !input.availableOnly
-      ? metadata.globalFacets.categories
-      : (
-          await tx.$queryRaw<{ category: string }[]>`
-    SELECT DISTINCT r.category ${from} WHERE ${base} ORDER BY r.category
+  let categories = metadata.globalFacets?.categories;
+  if (!categories || activeStore || input.availableOnly) {
+    // Global categories are already exact for this generation. Probe one
+    // matching product per category instead of joining the whole branch.
+    const rows = categories
+      ? await tx.$queryRaw<{ category: string }[]>`
+    SELECT c.category FROM unnest(${categories}::text[]) c(category)
+    JOIN LATERAL (SELECT 1 ${from} WHERE ${base} AND r.category=c.category LIMIT 1) present ON true
+    ORDER BY c.category
   `
-        )
-          .map(({ category }) => category)
-          .sort();
+      : await tx.$queryRaw<{ category: string }[]>`
+    SELECT DISTINCT r.category ${from} WHERE ${base} ORDER BY r.category
+  `;
+    categories = rows.map(({ category }) => category).sort();
+  }
   const activeCategory =
     input.category !== undefined && categories.includes(input.category)
       ? input.category
       : undefined;
-  const pattern = "%" + term.replace(/[\\%_]/g, (character) => "\\" + character) + "%";
   const searched = Prisma.sql`${base}
     ${activeCategory !== undefined ? Prisma.sql`AND r.category=${activeCategory}` : Prisma.empty}
     ${
       term
-        ? Prisma.sql`AND r."searchText" LIKE ${pattern} ESCAPE ${"\\"}
+        ? Prisma.sql`AND ${literalSearch(Prisma.sql`r."searchText"`, term)}
           ${
             term.includes("\u001f")
               ? Prisma.sql`AND EXISTS (
@@ -697,6 +1068,12 @@ async function projectionFilter(
     WITH searched AS MATERIALIZED (
       SELECT ${reasons} AS reasons,${ready} AS ready,${selected} AS selected,
         r."missingPhotos",
+        ${
+          searchedPage
+            ? Prisma.sql`r."productId",r."sortName",r."sortSku",
+            ${activeStore ? Prisma.sql`NOT p.available` : Prisma.sql`false`} AS unavailable,`
+            : Prisma.empty
+        }
         ${
           activeStore
             ? Prisma.sql`1 AS pairs,p.available::int AS available,
@@ -727,7 +1104,22 @@ async function projectionFilter(
       'total',f.total,'supplierCount',f."supplierCount",
       'scope',jsonb_build_object('products',f.products,'pairs',f.pairs,'available',f.available,'toAdd',f."toAdd",
         'storeCount',(SELECT count(DISTINCT store) FROM filtered CROSS JOIN LATERAL unnest("toAddStores") AS store WHERE ready))
-    ) AS counts FROM search_stats s CROSS JOIN filtered_stats f
+    )
+    ${
+      searchedPage
+        ? Prisma.sql`|| jsonb_build_object('pageCandidates',coalesce((
+        SELECT jsonb_agg(jsonb_build_object('productId',r."productId",'unavailable',r.unavailable)
+          ORDER BY ${ordering(input.sort)})
+        FROM (
+          SELECT r."productId",r."sortName",r."sortSku",r.unavailable FROM filtered r
+          ORDER BY ${ordering(input.sort)}
+          LIMIT ${searchedPage.pageSize}
+          OFFSET (least(${searchedPage.page},greatest(1,(f.total+${searchedPage.pageSize}-1)/${searchedPage.pageSize}))-1)*${searchedPage.pageSize}
+        ) r
+      ),'[]'::jsonb))`
+        : Prisma.empty
+    }
+    AS counts FROM search_stats s CROSS JOIN filtered_stats f
   `;
   const counts = result.counts;
   const issues = Object.keys(counts.reasonCounts).sort() as MarketRow["reasons"];
@@ -756,6 +1148,7 @@ async function projectionFilter(
     total: counts.total,
     supplierCount: counts.supplierCount,
     scope: counts.scope,
+    pageCandidates: counts.pageCandidates,
   };
 }
 type ProjectionFilters = Awaited<ReturnType<typeof projectionFilter>>;
@@ -795,20 +1188,30 @@ export async function readCatalogProjectionPage(
   input: CatalogPageInput,
 ) {
   const { generation, metadata } = await getReadyGeneration(scope, generationId);
-  const f = await projectionFilter(prisma, generation.id, metadata, input);
+  const f = await projectionFilter(prisma, generation.id, metadata, input, input);
   const total = f.total;
   const page = Math.min(input.page, Math.max(1, Math.ceil(total / input.pageSize)));
-  const pageRows = await prisma.$queryRaw<{ payload: MarketRow; unavailable: boolean }[]>`
+  const pageRowsQuery = f.pageCandidates
+    ? Prisma.sql`
+    SELECT d.payload,(c.value->>'unavailable')::boolean AS unavailable
+    FROM jsonb_array_elements(${JSON.stringify(f.pageCandidates)}::jsonb) WITH ORDINALITY c(value,position)
+    JOIN "MMarketCatalogReadRow" d
+      ON d."generationId"=${generation.id} AND d."productId"=c.value->>'productId'
+    ORDER BY c.position`
+    : Prisma.sql`
     SELECT r.payload, ${f.activeStore ? Prisma.sql`NOT p.available` : Prisma.sql`false`} AS unavailable
     ${f.from} WHERE ${f.filtered} ORDER BY ${f.order}
     LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}
   `;
+  const pageRows =
+    await prisma.$queryRaw<{ payload: MarketRow; unavailable: boolean }[]>(pageRowsQuery);
   const unavailable = await prisma.$queryRaw<
     { payload: MarketReport["unavailableSelections"][number] }[]
   >`
     SELECT payload FROM "MMarketCatalogReadUnavailable" WHERE "generationId"=${generation.id}
     ORDER BY "productId","storeId" LIMIT 50
   `;
+  await assertCurrentView(scope, generation);
   return {
     rows: pageRows.map(({ payload, unavailable }) => ({
       ...rowOf(payload, unavailable),
@@ -834,7 +1237,7 @@ export async function readCatalogProjectionPage(
     activeReason: f.activeReason,
     scope: f.scope,
     supplierCount: f.supplierCount,
-    snapshotId: generation.id,
+    snapshotId: snapshotIdOf(generation),
     snapshotAt: generation.capturedAt.toISOString(),
     snapshotCompletedAt: generation.completedAt?.toISOString(),
     page,
@@ -868,17 +1271,20 @@ export async function getProjectionSelection(scope: Scope, id: string, tx: Tx = 
 }
 async function createProjectionSelection(
   scope: Scope,
-  generationId: string,
+  generation: CatalogProjectionGeneration,
   input: CatalogFilter,
   f: ProjectionFilters,
 ) {
+  const generationId = generation.id;
   const id = randomUUID();
   const count = await prisma.$transaction(
     async (tx) => {
       const [locked] = await tx.$queryRaw<{ id: string }[]>`
         SELECT id FROM "MMarketCatalogReadGeneration" WHERE id=${generationId}
           AND "organizationId"=${scope.organizationId} AND "scopeHash"=${catalogProjectionScopeHash(scope)}
-          AND status='READY' AND "expiresAt">(now() AT TIME ZONE 'UTC') FOR SHARE
+          AND status='READY' AND "expiresAt">(now() AT TIME ZONE 'UTC')
+          AND coalesce("viewId",id)=${snapshotIdOf(generation)}
+          AND ("refreshRequestedAt" IS NULL OR "refreshRequestedAt"<="capturedAt") FOR SHARE
       `;
       if (!locked) throw conflict();
       await tx.$executeRaw`
@@ -898,7 +1304,7 @@ async function createProjectionSelection(
   );
   return {
     selectionId: id,
-    snapshotId: generationId,
+    snapshotId: snapshotIdOf(generation),
     filters: input,
     count,
     projection: true as const,
@@ -933,7 +1339,7 @@ export async function readCatalogProjectionSelection(
     const f = await projectionFilter(prisma, generation.id, metadata, filters);
     exactFilter(filters, f);
     if (action === "prepare") {
-      result.scope = await createProjectionSelection(scope, generation.id, filters, f);
+      result.scope = await createProjectionSelection(scope, generation, filters, f);
       result.count = result.scope.count;
       return result;
     }
@@ -962,6 +1368,7 @@ export async function readCatalogProjectionSelection(
     }
   }
   result.nextOffset = offset + limit < result.count ? offset + limit : null;
+  await assertCurrentView(scope, generation, true);
   return result;
 }
 
@@ -1105,7 +1512,6 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
     : Prisma.empty;
   const entries = supplierEntries(input.supplier);
   const term = input.search.trim().toLowerCase();
-  const pattern = "%" + term.replace(/[\\%_]/g, (character) => "\\" + character) + "%";
   const chosenRows = (indexedMembership = false) => Prisma.sql`
     SELECT r."productId",r."sortName",r."sortSku",r."workspaceSearchText",r."draftRevision",r."draftStale",
       r."canPrepare",r."canMatch",r."canConfirmMaker",r."hasReference",r."hasCategoryGroup",r."canFill",
@@ -1124,7 +1530,7 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
       }
     ${branchJoin} WHERE r."generationId"=${generation.id} ${missingStore ? Prisma.sql`AND false` : Prisma.empty}
   `;
-  const chosen = chosenRows();
+  const chosen = chosenRows(selection.count <= 10_000 || !!term);
   const overlay = entries.length
     ? Prisma.sql`
     supplier_rows AS (
@@ -1167,7 +1573,7 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
   const cte = Prisma.sql`
     WITH chosen AS NOT MATERIALIZED (${chosen}),${overlay},
       searched AS (SELECT * FROM effective e
-        ${term ? Prisma.sql`WHERE e."workspaceSearchText" LIKE ${pattern} ESCAPE ${"\\"}` : Prisma.empty}),
+        ${term ? Prisma.sql`WHERE ${literalSearch(Prisma.sql`e."workspaceSearchText"`, term)}` : Prisma.empty}),
       valid_queue AS (
         ${
           checkpoint.length
@@ -1211,7 +1617,7 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
       : Prisma.sql`SELECT c."productId",c."sortName",c."sortSku",null::jsonb AS "effectiveMatch",c.unavailable,null::text AS issue
       FROM (${chosenRows(true)}) c WHERE
       ${input.filter === "batchFailed" ? Prisma.sql`false` : input.filter === "all" ? Prisma.sql`true` : Prisma.sql`c."reviewKeys" @> ARRAY[${input.filter}]::text[]`}
-      ${term ? Prisma.sql`AND c."workspaceSearchText" LIKE ${pattern} ESCAPE ${"\\"}` : Prisma.empty}`;
+      ${term ? Prisma.sql`AND ${literalSearch(Prisma.sql`c."workspaceSearchText"`, term)}` : Prisma.empty}`;
   const directStats = !directPage
     ? null
     : async (unfiltered = false) => {
@@ -1225,8 +1631,8 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
       WITH searched AS MATERIALIZED (
         SELECT c."draftRevision",c."canPrepare",c."canMatch",c."canConfirmMaker",c."hasReference",c."hasCategoryGroup",
           c."aiEligible",c."supplierEligible",c."reviewKeys",${visible} AS visible
-        FROM (${chosenRows(!!term && !unfiltered)}) c
-        ${term && !unfiltered ? Prisma.sql`WHERE c."workspaceSearchText" LIKE ${pattern} ESCAPE ${"\\"}` : Prisma.empty}
+        FROM (${chosenRows(selection.count <= 10_000 || (!!term && !unfiltered))}) c
+        ${term && !unfiltered ? Prisma.sql`WHERE ${literalSearch(Prisma.sql`c."workspaceSearchText"`, term)}` : Prisma.empty}
       ), metrics AS (
         SELECT count(*) AS "catalogCount",count(*) AS "searchedCount",
           count(*) FILTER(WHERE "draftRevision" IS NOT NULL) AS "draftCount",
@@ -1309,12 +1715,13 @@ export async function readProjectionWorkspacePage(
   );
   let stats: WorkspaceStats;
   if (directStats) {
-    let allStats = selection.statsGenerationId === generation.id ? selection.stats : null;
+    let allStats =
+      selection.statsGenerationId === snapshotIdOf(generation) ? selection.stats : null;
     if (!allStats) {
       allStats = await directStats(true);
       await prisma.$executeRaw`
         UPDATE "MMarketCatalogReadSelection"
-        SET "statsGenerationId"=${generation.id},stats=${JSON.stringify(allStats)}::jsonb
+        SET "statsGenerationId"=${snapshotIdOf(generation)},stats=${JSON.stringify(allStats)}::jsonb
         WHERE id=${selection.id} AND "organizationId"=${scope.organizationId} AND "userId"=${scope.userId}
           AND "scopeHash"=${catalogProjectionScopeHash(scope)}
       `;
@@ -1362,18 +1769,26 @@ export async function readProjectionWorkspacePage(
   }
   const total = Number(stats.total);
   const page = Math.min(input.page, Math.max(1, Math.ceil(total / input.pageSize)));
+  const boundedSearch = directPage && input.search.trim();
   const rows = await prisma.$queryRaw<WorkspaceRender[]>`
-    ${directPage ? Prisma.sql`WITH` : Prisma.sql`${cte},`} page_rows AS MATERIALIZED (
-      ${directPage ?? Prisma.sql`SELECT "productId","sortName","sortSku","effectiveMatch",unavailable,issue FROM visible`}
+    ${
+      boundedSearch
+        ? Prisma.sql`WITH candidates AS MATERIALIZED (${directPage}),`
+        : directPage
+          ? Prisma.sql`WITH`
+          : Prisma.sql`${cte},`
+    } page_rows AS MATERIALIZED (
+      ${boundedSearch ? Prisma.sql`SELECT * FROM candidates` : (directPage ?? Prisma.sql`SELECT "productId","sortName","sortSku","effectiveMatch",unavailable,issue FROM visible`)}
       ORDER BY ${workspaceOrder} LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}
     )
     SELECT d.payload,coalesce(v."effectiveMatch",d."matchRecord") AS "effectiveMatch",v.unavailable,v.issue
     FROM page_rows v JOIN "MMarketCatalogReadRow" d
-      ON d."generationId"=${generationId} AND d."productId"=v."productId"
+      ON d."generationId"=${generation.id} AND d."productId"=v."productId"
     ORDER BY v."sortName",v."sortSku",v."productId"
   `;
+  await assertCurrentView(scope, generation);
   return {
-    snapshotId: generation.id,
+    snapshotId: snapshotIdOf(generation),
     page,
     total,
     rows: rows.map(viewRow),
@@ -1402,7 +1817,7 @@ export async function readProjectionWorkspaceAction(
   generationId: string,
   input: WorkspaceActionInput,
 ) {
-  const { cte } = await workspaceCte(scope, generationId, input);
+  const { cte, generation } = await workspaceCte(scope, generationId, input);
   const limit = 500;
   type Target = { productId: string; revision: number };
   type Member = { product: ReturnType<typeof viewProduct>; row: DraftSummary };
@@ -1426,7 +1841,7 @@ export async function readProjectionWorkspaceAction(
       )
       SELECT d.payload,coalesce(v."effectiveMatch",d."matchRecord") AS "effectiveMatch",v.unavailable,v.issue,v.slot,v.total
       FROM page_rows v JOIN "MMarketCatalogReadRow" d
-        ON d."generationId"=${generationId} AND d."productId"=v."productId"
+        ON d."generationId"=${generation.id} AND d."productId"=v."productId"
       ORDER BY v.position
     `;
     result.slots = rows.map(({ slot }) => slot);
@@ -1443,6 +1858,7 @@ export async function readProjectionWorkspaceAction(
       );
     result.nextOffset =
       input.offset + limit < Number(rows[0]?.total ?? 0) ? input.offset + limit : null;
+    await assertCurrentView(scope, generation, true);
     return result;
   }
   const conditions = {
@@ -1471,7 +1887,7 @@ export async function readProjectionWorkspaceAction(
       )
       SELECT d.payload,coalesce(v."effectiveMatch",d."matchRecord") AS "effectiveMatch",v.unavailable,null::text AS issue,v.total
       FROM page_rows v JOIN "MMarketCatalogReadRow" d
-        ON d."generationId"=${generationId} AND d."productId"=v."productId"
+        ON d."generationId"=${generation.id} AND d."productId"=v."productId"
       ORDER BY v."sortName",v."sortSku",v."productId"
     `;
     if (input.action === "supplier")
@@ -1485,5 +1901,6 @@ export async function readProjectionWorkspaceAction(
     result.nextOffset =
       input.offset + limit < Number(rows[0]?.total ?? 0) ? input.offset + limit : null;
   }
+  await assertCurrentView(scope, generation, true);
   return result;
 }

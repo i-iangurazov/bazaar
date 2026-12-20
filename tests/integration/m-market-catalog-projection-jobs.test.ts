@@ -11,7 +11,11 @@ import {
   appendCatalogProjectionChunk,
   createCatalogProjection,
   getProjectionSelection,
+  readCatalogProjectionPage,
+  readCatalogProjectionSelection,
+  readProjectionWorkspacePage,
 } from "@/server/services/mMarketCatalogProjection";
+import { createDrafts, editDraft, readDraft } from "@/server/services/mMarketDrafts";
 import { buildCatalogProjectionChunk } from "@/server/services/mMarketCatalogProjectionSource";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
@@ -208,6 +212,142 @@ describeDb("MMarket durable catalog projection", () => {
     });
     expect(staleFollowup.active).toBeNull();
     expect(staleFollowup.ready).toMatchObject({ id: replacement.id, refreshRequestedAt: null });
+  });
+
+  it("patches concurrent single edits in one generation, rotates stale action tokens and preserves the exact selection", async () => {
+    const { scope, ids } = await setup();
+    await createDrafts(scope, ids);
+    const before = await source(scope.organizationId);
+    const started = await startCatalogProjection(scope, { runImmediately: false });
+    const physicalId = started.active!.id;
+    await runMMarketCatalogProjectionJob({ jobId: physicalId });
+    const chosen = (
+      await readCatalogProjectionSelection(scope, physicalId, { status: "all" }, "prepare")
+    ).scope!;
+    const drafts = await Promise.all(ids.map((id) => readDraft(scope, id)));
+    await Promise.all(
+      drafts.map((draft, index) =>
+        editDraft(scope, {
+          productId: draft.productId,
+          revision: draft.revision,
+          hash: draft.hash,
+          content: {
+            ...draft.content,
+            description: "Описание проверенной позиции " + index + " для каталога М-маркета.",
+          },
+          listing: { ...draft.listing, listingTitle: "Проверенная карточка " + index },
+          categoryId: draft.categoryOption?.id ?? null,
+        }),
+      ),
+    );
+    const dirty = (await readCatalogProjectionStatus(scope)).ready!;
+    expect([...dirty.dirtyProductIds].sort()).toEqual([...ids].sort());
+    await expect(
+      readCatalogProjectionSelection(scope, physicalId, { status: "all" }, "prepare"),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const [first, second] = await Promise.all(
+      [0, 1].map(() =>
+        startCatalogProjection(scope, {
+          refresh: true,
+          followupOf: physicalId,
+          runImmediately: false,
+        }),
+      ),
+    );
+    expect(first.active).toBeNull();
+    expect(second.active).toBeNull();
+    expect(first.ready?.id).toBe(second.ready?.id);
+    expect(first.ready?.generationId).toBe(physicalId);
+    expect(first.ready?.id).not.toBe(physicalId);
+    const token = first.ready!.id;
+    expect(first.ready?.dirtyProductIds).toEqual([]);
+    const pageInput = { status: "all" as const, page: 1, pageSize: 25 };
+    const actual = await readCatalogProjectionPage(scope, token, pageInput);
+    expect(actual.rows.map((row) => row.name).sort()).toEqual([
+      "Проверенная карточка 0",
+      "Проверенная карточка 1",
+    ]);
+    const workspace = await readProjectionWorkspacePage(scope, token, {
+      selection: {
+        snapshotId: physicalId,
+        selectionId: chosen.selectionId,
+        count: chosen.count,
+        projection: true,
+        filter: chosen.filters,
+      },
+      page: 1,
+      pageSize: 25,
+      search: "",
+      filter: "all",
+      checkpoint: [],
+      failures: [],
+    });
+    expect(workspace.rows.map((row) => row.product.productId).sort()).toEqual([...ids].sort());
+    await expect(readCatalogProjectionPage(scope, physicalId, pageInput)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    // Compare every aggregate with a fresh full, all-branch projection.
+    const complete = await startCatalogProjection(scope, { refresh: true, runImmediately: false });
+    await runMMarketCatalogProjectionJob({ jobId: complete.active!.id });
+    const expected = await readCatalogProjectionPage(scope, complete.active!.id, pageInput);
+    for (const field of [
+      "total",
+      "passed",
+      "stores",
+      "omitted",
+      "scope",
+      "readyCount",
+      "includedCount",
+      "supplierCount",
+      "reasonCounts",
+      "categories",
+      "issues",
+    ] as const)
+      expect(actual[field]).toEqual(expected[field]);
+    expect(await source(scope.organizationId)).toEqual(before);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("invalidates a generation inserted concurrently with an edit", async () => {
+    const { scope, ids } = await setup();
+    await createDrafts(scope, [ids[0]]);
+    const draft = await readDraft(scope, ids[0]);
+    let signal!: () => void;
+    let release!: () => void;
+    const inserted = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    const commit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const creation = prisma.$transaction(async (tx) => {
+      const lock = "mmarket-catalog-org:" + scope.organizationId;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock},0))`;
+      const generation = await createCatalogProjection(scope, {}, tx);
+      signal();
+      await commit;
+      return generation;
+    });
+    await inserted;
+    const editing = editDraft(scope, {
+      productId: draft.productId,
+      revision: draft.revision,
+      hash: draft.hash,
+      content: { ...draft.content, description: "Описание после параллельного создания проекции" },
+      categoryId: draft.categoryOption?.id ?? null,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      release();
+    }
+    const [generation] = await Promise.all([creation, editing]);
+    const stored = await prisma.mMarketCatalogReadGeneration.findUniqueOrThrow({
+      where: { id: generation.id },
+    });
+    expect(stored.refreshRequestedAt!.getTime()).toBeGreaterThan(stored.capturedAt.getTime());
+    expect(stored.dirtyProductIds).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("bounds repeated expired-worker recovery and retries a failed generation only explicitly", async () => {

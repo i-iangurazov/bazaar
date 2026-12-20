@@ -40,7 +40,7 @@ describeDb("MMarket projected catalog reads", () => {
       data: {
         organizationId: org.id,
         sku: "WOR%K-2",
-        name: "Second catalog item",
+        name: "Second catalog item — Насос Өрүк \\_ 💧 c3J",
         unit: product.unit,
         baseUnitId: product.baseUnitId,
         storeProducts: { create: { organizationId: org.id, storeId: store.id, isActive: true } },
@@ -54,6 +54,15 @@ describeDb("MMarket projected catalog reads", () => {
       { status: "all" },
       { status: "all", search: "catalog" },
       { status: "all", search: "%" },
+      { status: "all", search: "\\_" },
+      { status: "all", search: "НАСОС" },
+      { status: "all", search: "ӨРҮК" },
+      { status: "all", search: "Ө" },
+      { status: "all", search: "💧" },
+      { status: "all", search: "34" }, // hex substring of c3J across nibble boundaries
+      { status: "all", search: "c3j", sort: "sku" },
+      { status: "all", search: "НАСОС", storeId: store.id },
+      { status: "all", search: "НАСОС", storeId: store.id, availableOnly: true },
       { status: "needsData", storeId: store.id },
       { status: "all", reason: "absent" },
       { status: "ready" },
@@ -77,7 +86,16 @@ describeDb("MMarket projected catalog reads", () => {
         "reasonCounts",
       ] as const)
         expect(projection[field]).toEqual(snapshot[field]);
+      if (!filter.availableOnly && ["НАСОС", "ӨРҮК", "Ө", "💧", "\\_", "c3j"].includes(filter.search ?? ""))
+        expect(projection.rows.map((row) => row.productId)).toEqual([second.id]);
+      if (filter.search === "34")
+        expect(projection.rows.map((row) => row.productId)).not.toContain(second.id);
     }
+    const clamped = await readCatalogProjectionPage(scope, projectionId, {
+      status: "all", search: "насос", sort: "sku", page: 99, pageSize: 1,
+    });
+    expect(clamped.page).toBe(1);
+    expect(clamped.rows.map((row) => row.productId)).toEqual([second.id]);
     const snapshot = await readCatalogPage(scope, { status: "all", page: 1, pageSize: 25 });
     const snapshotSelection = (
       await readCatalogSelection(scope, {
@@ -116,6 +134,10 @@ describeDb("MMarket projected catalog reads", () => {
     for (const query of [
       {},
       { search: "Second" },
+      { search: "НАСОС", checkpoint: [] },
+      { search: "ӨРҮК" },
+      { search: "\\_", checkpoint: [] },
+      { search: "34", checkpoint: [] },
       { filter: "batchFailed" as const },
       { checkpoint: [] },
     ]) {

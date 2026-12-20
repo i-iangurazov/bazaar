@@ -95,7 +95,7 @@ export async function readMMarketCatalogPage(
       status.active?.status === "MATCHING" ? undefined : (status.active?.totalCount ?? undefined),
   };
   if (status.ready) {
-    const generationId = input.snapshotId && !input.refresh ? input.snapshotId : status.ready.id;
+    const generationId = status.ready.id;
     const result = await readCatalogProjectionPage(scope, generationId, input);
     return {
       ...result,
@@ -142,7 +142,7 @@ export async function readMMarketCatalogPage(
 export async function readMMarketCatalogSelection(scope: Scope, input: CatalogSelectionInput) {
   if (!(await largeCatalog(scope))) return readCatalogSelection(scope, input);
   const status = await readCatalogProjectionStatus(scope);
-  if (!status.ready || status.active || status.failed)
+  if (!status.ready || status.active || status.failed || status.ready.id !== input.snapshotId)
     throw new AppError("conflict", "CONFLICT", 409);
   return readCatalogProjectionSelection(
     scope,

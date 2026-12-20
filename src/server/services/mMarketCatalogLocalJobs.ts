@@ -147,10 +147,14 @@ export async function readCatalogLocalFailures(
 }
 
 async function dirty(tx: Tx, organizationId: string) {
-  await tx.mMarketCatalogReadGeneration.updateMany({
-    where: { organizationId, status: { in: ["BUILDING", "MATCHING", "READY"] } },
-    data: { refreshRequestedAt: new Date() },
-  });
+  await tx.$executeRaw`
+    UPDATE "MMarketCatalogReadGeneration"
+    SET "dirtyProductIds"=ARRAY[]::text[],
+      "refreshRequestedAt"=GREATEST(clock_timestamp() AT TIME ZONE 'UTC',
+        "capturedAt"+interval '1 millisecond',"refreshRequestedAt"+interval '1 millisecond'),
+      "updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
+    WHERE "organizationId"=${organizationId} AND status IN ('BUILDING','MATCHING','READY')
+  `;
 }
 
 export async function cancelCatalogLocalJob(scope: Scope, id: string) {
@@ -234,17 +238,17 @@ async function enqueue(scope: Scope, input: Start | Retry, runImmediately: boole
   } else {
     if (!input.selection.projection) throw conflict();
     selectionId = input.selection.selectionId;
-    generationId = input.snapshotId;
     action = input.action;
     const status = await readCatalogProjectionStatus(scope);
     if (
       status.active ||
       status.failed ||
-      status.ready?.id !== generationId ||
+      status.ready?.id !== input.snapshotId ||
       (status.ready.refreshRequestedAt && status.ready.refreshRequestedAt > status.ready.capturedAt)
     )
       throw conflict();
-    targets = await projectionLocalTargets(scope, generationId, { ...input, offset: 0 });
+    generationId = status.ready.generationId;
+    targets = await projectionLocalTargets(scope, input.snapshotId, { ...input, offset: 0 });
   }
   const row = await prisma.$transaction(
     async (tx) => {
@@ -271,7 +275,7 @@ async function enqueue(scope: Scope, input: Start | Retry, runImmediately: boole
         const [current] = await tx.$queryRaw<{ id: string }[]>`
           SELECT id FROM "MMarketCatalogReadGeneration"
           WHERE "organizationId"=${organizationId} AND "scopeHash"=${scopeHash}
-            AND id=${generationId} AND status='READY' AND "expiresAt">(now() AT TIME ZONE 'UTC')
+            AND id=${generationId} AND coalesce("viewId",id)=${input.snapshotId} AND status='READY' AND "expiresAt">(now() AT TIME ZONE 'UTC')
             AND ("refreshRequestedAt" IS NULL OR "refreshRequestedAt"<="capturedAt")
             AND id=(SELECT g.id FROM "MMarketCatalogReadGeneration" g
               WHERE g."organizationId"=${organizationId} AND g."scopeHash"=${scopeHash}

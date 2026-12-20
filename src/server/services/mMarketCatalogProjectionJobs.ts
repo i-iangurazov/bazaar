@@ -9,13 +9,17 @@ import { AppError } from "./errors";
 import { assertMarketplaceFeature } from "./marketplaceSubscription";
 import { resolveCurrentMMarketDraftScope } from "./mMarketDraftJobs";
 import { buildCatalogProjectionChunk } from "./mMarketCatalogProjectionSource";
+import { readCatalogProjectionChunk } from "./mMarketDraftPreview";
 import {
   appendCatalogProjectionChunk,
+  applyCatalogProjectionDelta,
+  type CatalogProjectionGeneration,
   catalogProjectionScopeHash,
   cleanupExpiredCatalogProjections,
   createCatalogProjection,
   finalizeCatalogProjection,
   matchProjectionBatch,
+  matchSmallProjection,
   prepareProjectionMatching,
 } from "./mMarketCatalogProjection";
 
@@ -56,6 +60,8 @@ const generationStatusSelect = {
   errorMessage: true,
   capturedAt: true,
   refreshRequestedAt: true,
+  dirtyProductIds: true,
+  viewId: true,
   completedAt: true,
   expiresAt: true,
 } satisfies Prisma.MMarketCatalogReadGenerationSelect;
@@ -67,7 +73,8 @@ type StatusGeneration = Prisma.MMarketCatalogReadGenerationGetPayload<{
 const publicGeneration = (generation: StatusGeneration | null) =>
   generation && generation.status !== "DELETING"
     ? {
-        id: generation.id,
+        id: generation.viewId ?? generation.id,
+        generationId: generation.id,
         status: generation.status,
         processedCount: generation.processedCount,
         totalCount: generation.totalCount,
@@ -75,6 +82,7 @@ const publicGeneration = (generation: StatusGeneration | null) =>
         errorMessage: generation.errorMessage,
         capturedAt: generation.capturedAt,
         refreshRequestedAt: generation.refreshRequestedAt,
+        dirtyProductIds: generation.dirtyProductIds,
         completedAt: generation.completedAt,
         expiresAt: generation.expiresAt,
       }
@@ -122,6 +130,64 @@ function kick(generationId: string) {
   );
 }
 
+async function tryDeltaRefresh(scope: Scope, followupOf: string) {
+  const status = await generationStatus(scope);
+  const ready = status.ready;
+  if (
+    status.active ||
+    status.failed ||
+    !ready ||
+    ready.id !== followupOf ||
+    !ready.dirtyProductIds.length ||
+    !ready.refreshRequestedAt ||
+    ready.refreshRequestedAt <= ready.capturedAt ||
+    !ready.completedAt ||
+    Date.now() - ready.completedAt.getTime() > 5 * 60_000
+  )
+    return false;
+  try {
+    const chunk = await readCatalogProjectionChunk(scope, ready.dirtyProductIds);
+    await authorizedScope(scope);
+    return await prisma.$transaction(
+      async (tx) => {
+        const lock = "mmarket-catalog-projection:" + catalogProjectionScopeHash(scope);
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock},0))`;
+        const current = await generationStatus(scope, tx);
+        if (current.active || current.failed || current.ready?.id !== ready.id) return false;
+        await tx.$queryRaw`SELECT id FROM "MMarketCatalogReadGeneration" WHERE id=${ready.generationId} FOR UPDATE`;
+        const locked = await tx.mMarketCatalogReadGeneration.findUnique({
+          where: { id: ready.generationId },
+        });
+        if (
+          !locked ||
+          locked.viewId !== (ready.id === ready.generationId ? null : ready.id) ||
+          locked.refreshRequestedAt?.getTime() !== ready.refreshRequestedAt?.getTime() ||
+          JSON.stringify(locked.dirtyProductIds) !== JSON.stringify(ready.dirtyProductIds)
+        )
+          return false;
+        return applyCatalogProjectionDelta(
+          scope,
+          locked as unknown as CatalogProjectionGeneration,
+          {
+            report: chunk.report,
+            history: chunk.history,
+            matchSources: chunk.matchInputs?.rows ?? [],
+            matchTargets: chunk.matchInputs?.targets ?? [],
+          },
+          tx,
+        );
+      },
+      { timeout: 10_000 },
+    );
+  } catch (error) {
+    getLogger().warn(
+      { generationId: ready.generationId, issue: failureCode(error) },
+      "MMarket delta deferred to full rebuild",
+    );
+    return false;
+  }
+}
+
 export async function startCatalogProjection(
   scope: Scope,
   {
@@ -131,6 +197,8 @@ export async function startCatalogProjection(
   }: { refresh?: boolean; followupOf?: string; runImmediately?: boolean } = {},
 ) {
   scope = await authorizedScope(scope);
+  if (refresh && followupOf && (await tryDeltaRefresh(scope, followupOf)))
+    return generationStatus(scope);
   const scopeHash = catalogProjectionScopeHash(scope);
   const generation = await prisma.$transaction(async (tx) => {
     const lock = "mmarket-catalog-projection:" + scopeHash;
@@ -154,7 +222,7 @@ export async function startCatalogProjection(
       );
       const changed = await tx.mMarketCatalogReadGeneration.updateMany({
         where: { id: status.active.id, status: { in: [...ACTIVE] } },
-        data: { refreshRequestedAt },
+        data: { refreshRequestedAt, dirtyProductIds: [] },
       });
       if (changed.count) return { ...status.active, refreshRequestedAt };
       // The worker may have completed between our read and update. In that
@@ -164,6 +232,7 @@ export async function startCatalogProjection(
     }
     if (!refresh && status.ready) return status.ready;
     if (!refresh && status.failed) return status.failed;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"mmarket-catalog-org:" + scope.organizationId},0))`;
     return publicGeneration(await createCatalogProjection(scope, {}, tx))!;
   });
   if (runImmediately && (generation?.status === "BUILDING" || generation?.status === "MATCHING"))
@@ -255,13 +324,16 @@ async function matchChunk(generation: MMarketCatalogReadGeneration, token: strin
         current.matchCursor !== generation.matchCursor
       )
         return false;
-      const result = await matchProjectionBatch(
-        scope,
-        current.id,
-        current.matchCursor,
-        MATCH_CHUNK_SIZE,
-        tx,
-      );
+      const result =
+        current.matchCursor === null && current.totalCount !== null && current.totalCount <= 6000
+          ? await matchSmallProjection(scope, current.id, tx)
+          : await matchProjectionBatch(
+              scope,
+              current.id,
+              current.matchCursor,
+              MATCH_CHUNK_SIZE,
+              tx,
+            );
       if (!result.done && (!result.nextCursor || result.nextCursor === current.matchCursor))
         throw new AppError("conflict", "CONFLICT", 409);
       await tx.mMarketCatalogReadGeneration.update({
