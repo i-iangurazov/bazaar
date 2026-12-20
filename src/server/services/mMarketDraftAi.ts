@@ -1,10 +1,32 @@
 import { isAiDescriptionGenerationEnabled, isAiFeaturesEnabled } from "@/lib/featureFlags";
 import { draftObservation, reconcileDraft } from "./mMarketDraftEvidence";
 import { withSubscriptionUsage } from "@/server/billing/subscriptionUsage";
-import { aiOutputText, fetchAiResponse, resolveTextAiConfig } from "./aiProvider";
+import {
+  aiOutputText,
+  fetchAiResponse,
+  resolveTextAiConfig,
+  MMARKET_OPENAI_VISION_MODEL,
+  type TextAiConfig,
+} from "./aiProvider";
 import { assertAiConsent } from "./aiPrivacy";
 import { AppError } from "./errors";
 import { prepareProductLabelViews } from "./productAiImages";
+
+// Photo preparation has a known, available OpenAI vision model and its own
+// provider accounting. A global explicit provider remains authoritative.
+export function resolveMMarketDraftAiConfig(): TextAiConfig | null {
+  const provider = process.env.AI_PROVIDER?.trim().toLowerCase() || "auto";
+  const key = process.env.OPENAI_API_KEY?.trim();
+  if ((provider === "auto" || provider === "openai") && key) {
+    return {
+      provider: "openai",
+      apiKey: key,
+      model: MMARKET_OPENAI_VISION_MODEL,
+      url: "https://api.openai.com/v1/responses",
+    };
+  }
+  return resolveTextAiConfig("vision", MMARKET_OPENAI_VISION_MODEL);
+}
 
 export const suggestDraftContent = async (input: {
   organizationId: string;
@@ -18,12 +40,7 @@ export const suggestDraftContent = async (input: {
     throw new AppError("forbidden", "FORBIDDEN", 403);
   }
   await assertAiConsent();
-  const config = resolveTextAiConfig(
-    "vision",
-    process.env.PRODUCT_DESCRIPTION_AI_MODEL?.trim() ||
-      process.env.OPENAI_MODEL?.trim() ||
-      "gpt-5.4-mini",
-  );
+  const config = resolveMMarketDraftAiConfig();
   if (!config) throw new AppError("aiDescriptionNotConfigured");
   return withSubscriptionUsage(
     {
@@ -95,7 +112,11 @@ export const suggestDraftContent = async (input: {
           ],
         },
         AbortSignal.timeout(30_000),
-        { feature: "catalog_description", reasoningEffort: "low" },
+        {
+          feature: "catalog_description",
+          reasoningEffort: "low",
+          ...(config.provider === "openai" ? { mMarketDraftVision: true as const } : {}),
+        },
       );
       if (!response.ok)
         throw new AppError("aiDescriptionGenerationFailed", "INTERNAL_SERVER_ERROR", 502);

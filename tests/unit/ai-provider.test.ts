@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as ProviderExpense from "@/server/billing/providerExpense";
 const mocks = vi.hoisted(() => ({ guard: vi.fn(), fetch: vi.fn(), expense: vi.fn(), settle: vi.fn() }));
 vi.mock("@/server/config/runtime", () => ({ assertExternalProviderCallAllowed: mocks.guard }));
 // Provider routing/budget tests assume the initiating person already opted in;
@@ -7,8 +8,10 @@ vi.mock("@/server/services/aiPrivacy", () => ({ assertAiConsent: vi.fn().mockRes
 vi.mock("@/server/billing/providerExpense", () => ({
   reserveProviderExpense: mocks.expense, settleProviderExpense: mocks.settle,
   aiExpenseMinor: (input: number, output: number) => input + output,
+  openAiDraftVisionUsdMicros: (input: number, output: number) => Math.ceil((input * 75 + output * 450) / 100),
+  openAiDraftVisionExpenseMinor: (input: number, output: number) => Math.ceil((input * 7500 + output * 45000) / 1000000),
 }));
-import { resolveTextAiConfig, fetchAiResponse, aiOutputText } from "@/server/services/aiProvider";
+import { resolveTextAiConfig, fetchAiResponse, aiOutputText, MMARKET_OPENAI_VISION_MODEL } from "@/server/services/aiProvider";
 import { withAiOperationBudget } from "@/server/billing/aiOperationBudget";
 import { OPENAI_TEXT_PILOT_MODEL } from "@/server/billing/openAiTextPilot";
 import { assertAiConsent } from "@/server/services/aiPrivacy";
@@ -90,6 +93,84 @@ describe("experimental OpenAI text routing", () => {
     expect(mocks.settle).toHaveBeenLastCalledWith(expect.any(Object));
   });
 });
+describe("MMarket's explicit OpenAI listing observation", () => {
+  const config = {
+    provider: "openai" as const, apiKey: "synthetic-vision",
+    model: MMARKET_OPENAI_VISION_MODEL, url: "https://api.openai.com/v1/responses",
+  };
+  const body = () => {
+    const keys = ["category", "description", "type", "color", "manufacturer", "model", "label", "brand", "makerSource", "rating"];
+    return {
+      max_output_tokens: 1300,
+      text: { format: { type: "json_schema", name: "mmarket_draft", strict: true,
+        schema: { type: "object", additionalProperties: false, required: keys,
+          properties: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) },
+      } },
+      input: [
+        { role: "system", content: [{ type: "input_text", text: "Synthetic instruction" }] },
+        { role: "user", content: [{ type: "input_text", text: "Synthetic" },
+          { type: "input_image", image_url: "data:image/jpeg;base64,abc", detail: "high" }] },
+      ],
+    };
+  };
+  const options = { mMarketDraftVision: true as const, feature: "catalog_description" as const, reasoningEffort: "low" as const };
+  const attempt = (request = body(), routing = config, scope = options) =>
+    withAiOperationBudget({ organizationId: "vision-org", enabled: true }, () =>
+      fetchAiResponse(routing, request, new AbortController().signal, scope));
+
+  beforeEach(() => {
+    vi.mocked(assertAiConsent).mockResolvedValue({ userId: "synthetic", organizationId: "vision-org" });
+    mocks.expense.mockResolvedValue({ lease: null, reserved: 100 });
+    mocks.fetch.mockImplementation(async () => Response.json({
+      service_tier: "default", model: MMARKET_OPENAI_VISION_MODEL,
+      usage: { input_tokens: 1000, output_tokens: 1000 },
+    }));
+  });
+
+  it("reserves the conservative vision estimate at the standard price and settles actual tokens", async () => {
+    await attempt();
+    expect(mocks.expense).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: "vision-org", kind: "text", estimatedMinor: expect.any(Number),
+    }));
+    expect(mocks.expense.mock.calls[0][0].estimatedMinor).toBeGreaterThan(120);
+    expect(mocks.expense.mock.calls[0][0]).not.toHaveProperty("pilot");
+    const [url, init] = mocks.fetch.mock.calls[0];
+    expect(url).toBe(config.url);
+    expect(JSON.parse(init.body)).toMatchObject({ model: config.model, store: false,
+      service_tier: "default", reasoning: { effort: "low" }, max_output_tokens: 1300 });
+    expect(mocks.settle).toHaveBeenCalledWith(expect.any(Object), 53);
+    const { openAiDraftVisionExpenseMinor } = await vi.importActual<typeof ProviderExpense>("@/server/billing/providerExpense");
+    expect(openAiDraftVisionExpenseMinor(1_000_000, 0)).toBe(7500);
+    expect(openAiDraftVisionExpenseMinor(0, 1_000_000)).toBe(45000);
+    expect(openAiDraftVisionExpenseMinor(1, 1)).toBe(1);
+  });
+
+  it("does not relax the metered OpenAI guard for other models, features, tools or callers", async () => {
+    await expect(attempt(body(), { ...config, model: "gpt-5-mini" })).rejects.toThrow("billingAiProviderUnavailable");
+    await expect(attempt(body(), { ...config, url: "https://example.invalid/v1/responses" })).rejects.toThrow("billingAiProviderUnavailable");
+    const invalid = { ...body(), tools: [{ type: "web_search" }] };
+    await expect(attempt(invalid)).rejects.toThrow("billingAiProviderUnavailable");
+    await expect(withAiOperationBudget({ organizationId: "vision-org", enabled: true }, () =>
+      fetchAiResponse(config, body(), new AbortController().signal, { feature: "catalog_description" })))
+      .rejects.toThrow("billingAiProviderUnavailable");
+    await expect(withAiOperationBudget({ organizationId: "vision-org", enabled: true }, () =>
+      fetchAiResponse(config, body(), new AbortController().signal, { ...options, feature: "baam_text" })))
+      .rejects.toThrow("billingAiProviderUnavailable");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.expense).not.toHaveBeenCalled();
+  });
+
+  it("blocks on budget refusal and holds the estimate on an uncertain dispatched request", async () => {
+    mocks.expense.mockRejectedValueOnce(new Error("billingAiProviderBudgetReached"));
+    await expect(attempt()).rejects.toThrow("billingAiProviderBudgetReached");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    mocks.fetch.mockRejectedValueOnce(new Error("synthetic uncertain response"));
+    await expect(attempt()).rejects.toThrow("synthetic uncertain response");
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    expect(mocks.settle).toHaveBeenLastCalledWith(expect.any(Object));
+  });
+});
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();

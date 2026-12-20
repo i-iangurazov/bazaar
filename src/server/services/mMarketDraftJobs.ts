@@ -260,6 +260,7 @@ function classify(error: unknown): Issue {
     case "aiConsentRequired":
       return "consent";
     case "billingUsageLimitReached":
+    case "billingAiProviderBudgetReached":
       return "quota";
     case "billingAiProviderUnavailable":
     case "aiDescriptionNotConfigured":

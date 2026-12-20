@@ -22,6 +22,19 @@ export function aiExpenseMinor(inputTokens: number, outputTokens: number, model 
     BigInt(output) * BigInt(pro ? 39600 : 12000) + 999999n) / 1000000n);
 }
 
+// GPT-5.4 mini standard-tier uncached prices: $0.75/M input, $4.50/M
+// output (including reasoning). Apply the same accounting convention as above.
+export function openAiDraftVisionUsdMicros(inputTokens: number, outputTokens: number) {
+  if (!Number.isSafeInteger(inputTokens) || inputTokens < 0 ||
+      !Number.isSafeInteger(outputTokens) || outputTokens < 0)
+    throw new AppError("validationError", "BAD_REQUEST", 400);
+  return Number((BigInt(inputTokens) * 75n + BigInt(outputTokens) * 450n + 99n) / 100n);
+}
+
+export function openAiDraftVisionExpenseMinor(inputTokens: number, outputTokens: number) {
+  return Math.ceil(openAiDraftVisionUsdMicros(inputTokens, outputTokens) / 100);
+}
+
 export function imageExpenseMinor(usage: unknown, highQuality: boolean, model: string) {
   const row = usage && typeof usage === "object" ? usage as Record<string, unknown> : {};
   const input = row.input_tokens;

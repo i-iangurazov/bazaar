@@ -90,6 +90,7 @@ const classify = (error: unknown): Failure => {
     case "aiConsentRequired":
       return "consent";
     case "billingUsageLimitReached":
+    case "billingAiProviderBudgetReached":
       return "quota";
     case "aiDescriptionNotConfigured":
     case "billingAiProviderUnavailable":

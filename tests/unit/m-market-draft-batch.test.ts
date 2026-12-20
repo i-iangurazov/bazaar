@@ -160,6 +160,7 @@ describe("MMarket draft batch recovery", () => {
 
   it.each([
     ["billingUsageLimitReached", "quota"],
+    ["billingAiProviderBudgetReached", "quota"],
     ["aiConsentRequired", "consent"],
     ["aiDescriptionNotConfigured", "unavailable"],
     ["serviceUnavailable", "unavailable"],

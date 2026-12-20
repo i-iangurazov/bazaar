@@ -5,6 +5,7 @@ import type * as AiProvider from "@/server/services/aiProvider";
 import type * as ProductAiImages from "@/server/services/productAiImages";
 import { AI_PRIVACY_CONSENT_VERSION } from "@/lib/aiPrivacy";
 import { prisma } from "@/server/db/prisma";
+import { AppError } from "@/server/services/errors";
 import { createDrafts, readDraft } from "@/server/services/mMarketDrafts";
 import {
   cancelDraftJob,
@@ -213,6 +214,20 @@ describeDb("MMarket durable draft AI batch", () => {
     await runMMarketDraftJob({jobId:job.id});
     expect(await readDraftJob(manager)).toMatchObject({status:"FAILED",errorMessage:"access",processedCount:2});
     expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("stops the batch when the provider budget has been exhausted", async () => {
+    const { scope, request } = await setup(8);
+    provider.mockRejectedValue(new AppError("billingAiProviderBudgetReached", "CONFLICT", 409));
+    const started = await startDraftJob(scope, request);
+    await runMMarketDraftJob({ jobId: started.id });
+    expect(await readDraftJob(scope)).toMatchObject({
+      status: "FAILED",
+      processedCount: 8,
+      errorMessage: "quota",
+    });
+    expect(provider.mock.calls.length).toBeGreaterThan(0);
+    expect(provider.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
   it("cancels pending items while preserving the outcome of in-flight requests", async () => {
