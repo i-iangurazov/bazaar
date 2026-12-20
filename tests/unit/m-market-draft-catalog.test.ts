@@ -169,4 +169,14 @@ describe("public MMarket tree", () => {
     for (const x of ["-", "unknown", "China", "https://example.invalid", "12", " "])
       expect(manufacturerInput.safeParse(x).success).toBe(false);
   });
+  it("matches an independently identified electrical insulating tape, not generic adhesive tape", () => {
+    expect(proposeCatalogCategory("Изолента ПВХ синяя 1570", "Изолента", "изолента")?.id).toBe(
+      3940,
+    );
+    expect(
+      proposeCatalogCategory("Изолированная черная лента ТИГРЫ", "Изолента", "изолента")?.id,
+    ).toBe(3940);
+    expect(proposeCatalogCategory("Клейкая лента белая", "Лента", "изолента")?.id).not.toBe(3940);
+    expect(proposeCatalogCategory("Изолента ПВХ", "Лента", "")).toBeNull();
+  });
 });

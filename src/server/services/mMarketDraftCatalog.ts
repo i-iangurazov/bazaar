@@ -251,6 +251,16 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const text = title.toLowerCase().replace(/ё/g, "е");
   const explicit = explicitCategory(text.trim().replace(/\s+/gu, " "), type);
   if (explicit !== undefined) return !hint || hint === explicit?.name ? explicit : null;
+  // The public storefront classifies electrical insulating tape in this leaf.
+  // The name and independent type/hint must agree; ordinary adhesive tape is excluded.
+  if (
+    /^(?:изолента|изоляционная лента|лента изоляционная|изолированная (?:черная|белая|синяя|красная|зеленая) лента)(?: |$)/u.test(
+      text.trim(),
+    ) &&
+    /^(?:изолента|изоляционная лента)$/iu.test(type.trim()) &&
+    /^(?:изолента|изоляционная лента)$/iu.test(hint.trim())
+  )
+    return catalogCategory("Изоляционные материалы", 3940);
   // A numbered generic leika may be for a shower or a garden. The photo
   // suggestion must identify the shower family before choosing its leaf.
   if (

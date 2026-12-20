@@ -45,6 +45,7 @@ export type DraftSummary = {
   brand: string;
   canConfirmMaker: boolean;
   canMatchCategory: boolean;
+  categoryGroup?: { key: string; label: string };
 };
 
 export const draftReview = z

@@ -412,6 +412,195 @@ function BrandConfirmation({
   );
 }
 
+export function CategoryConfirmation({
+  members,
+  close,
+}: {
+  members: Member[];
+  close: (refresh: boolean) => void;
+}) {
+  const t = useTranslations("mMarketDrafts");
+  const mutation = trpc.mMarket.drafts.confirmCategory.useMutation();
+  const groups = new Map<string, Member[]>();
+  for (const member of members) {
+    const group = member.row.categoryGroup;
+    if (!group) continue;
+    const items = groups.get(group.key) ?? [];
+    items.push(member);
+    groups.set(group.key, items);
+  }
+  const choices = [...groups].sort(([, a], [, b]) => b.length - a.length);
+  const [selectedGroup, setGroup] = useState(() => choices[0]?.[0] ?? "");
+  const [category, setCategory] = useState<CategoryOption>();
+  const [picking, setPicking] = useState(false);
+  const [checked, setChecked] = useState<string[]>([]);
+  const group = groups.get(selectedGroup) ?? [];
+  const available = group.slice(0, draftBatchLimit);
+  const selection = available.filter(({ row }) => checked.includes(row.productId));
+  const busy = mutation.isLoading;
+  const failed = mutation.isError;
+  const apply = async () => {
+    if (!category || !selection.length || busy || failed) return;
+    try {
+      await mutation.mutateAsync({
+        groupKey: selectedGroup,
+        categoryId: category.id,
+        confirmed: true,
+        targets: selection.map(({ row }) => asTarget(row)),
+      });
+      close(true);
+    } catch {
+      // Keep the failed selection visible until the operator refreshes.
+    }
+  };
+  if (picking)
+    return (
+      <CategoryPicker
+        close={() => setPicking(false)}
+        select={(choice) => {
+          setCategory(choice);
+          setPicking(false);
+        }}
+      />
+    );
+  const render = ({ row, product }: Member) => (
+    <label
+      key={row.productId}
+      className="flex min-w-0 cursor-pointer items-center gap-3 py-3 text-sm"
+    >
+      <Checkbox
+        disabled={busy || failed}
+        checked={checked.includes(row.productId)}
+        onCheckedChange={(value) =>
+          setChecked((previous) =>
+            value === true
+              ? [...previous, row.productId]
+              : previous.filter((id) => id !== row.productId),
+          )
+        }
+      />
+      <InventoryProductThumbnail
+        imageUrl={row.thumbnail ?? null}
+        className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white text-slate-600 [&>img]:object-contain"
+      />
+      <span className="min-w-0 break-words">
+        {product.name}
+        <span className="block text-xs text-muted-foreground">{product.sku}</span>
+      </span>
+    </label>
+  );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) close(failed);
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("categoryGroups")}</DialogTitle>
+          <DialogDescription>{t("categoryGroupHelp")}</DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-3 py-4">
+          <Select
+            value={selectedGroup}
+            disabled={busy || failed}
+            onValueChange={(value) => {
+              setGroup(value);
+              setCategory(undefined);
+              setChecked([]);
+            }}
+          >
+            <SelectTrigger aria-label={t("categoryGroup")}>
+              <SelectValue placeholder={t("categoryGroup")} />
+            </SelectTrigger>
+            <SelectContent>
+              {choices.map(([key, items]) => (
+                <SelectItem key={key} value={key}>
+                  {items[0].row.categoryGroup?.label} · {items.length}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            variant="secondary"
+            className="h-auto min-h-9 w-full flex-col items-start gap-1 whitespace-normal py-2 text-left"
+            disabled={!available.length || busy || failed}
+            onClick={() => setPicking(true)}
+          >
+            {category?.name ?? t("chooseCategory")}
+            {category ? (
+              <span className="text-xs font-normal text-muted-foreground">
+                {category.path.split(" › ").slice(0, -1).join(" › ")}
+              </span>
+            ) : null}
+          </Button>
+          {group.length > available.length ? (
+            <p className="text-xs text-muted-foreground">
+              {t("limitBatch", { count: available.length, total: group.length })}
+            </p>
+          ) : null}
+          {available.length ? (
+            <div className="divide-y divide-border">
+              <label className="flex items-center gap-3 py-2 text-sm font-medium">
+                <Checkbox
+                  disabled={busy || failed}
+                  checked={
+                    selection.length === available.length
+                      ? true
+                      : selection.length
+                        ? "indeterminate"
+                        : false
+                  }
+                  onCheckedChange={(value) =>
+                    setChecked(value === true ? available.map(({ row }) => row.productId) : [])
+                  }
+                />
+                {t("selectGroup", { count: available.length })}
+              </label>
+              {available.length > 10 ? (
+                <ResponsiveDataList
+                  key={selectedGroup}
+                  items={available}
+                  getKey={({ row }) => row.productId}
+                  compactPagination
+                  defaultPageSize={10}
+                  renderDesktop={(items) => (
+                    <div className="divide-y divide-border">{items.map(render)}</div>
+                  )}
+                  renderMobile={render}
+                  mobileItemsClassName="divide-y divide-border"
+                />
+              ) : (
+                available.map(render)
+              )}
+            </div>
+          ) : null}
+          {failed ? (
+            <p className="text-sm text-danger" role="alert">
+              {t("batchError")}
+            </p>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => close(failed)}>
+            {t(failed ? "retry" : "cancel")}
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || failed || !selection.length || !category}
+            onClick={() => void apply()}
+          >
+            {busy ? <Spinner /> : null}
+            {t("applyCategory", { count: selection.length })}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 type EditorProduct = Pick<Product, "productId" | "name" | "sku">;
 export function Editor({
   product,
@@ -1021,6 +1210,7 @@ function DraftWorkspace({
   const utils = trpc.useUtils();
   const [filter, setFilter] = useState(initialFilter ?? "all");
   const [brandsOpen, setBrandsOpen] = useState(false);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const prepare = trpc.mMarket.drafts.prepare.useMutation({ retry: false });
   const [filled, setFilled] = useState<number>();
   const match = trpc.mMarket.drafts.matchCategories.useMutation({ retry: false });
@@ -1196,6 +1386,10 @@ function DraftWorkspace({
   const members = visible.flatMap((product) => {
     const row = summaries?.get(product.productId);
     return row?.canConfirmMaker ? [{ row, product }] : [];
+  });
+  const categoryMembers = visible.flatMap((product) => {
+    const row = summaries?.get(product.productId);
+    return row?.categoryGroup ? [{ row, product }] : [];
   });
   const toMatch = visible.flatMap((product) => {
     const row = summaries?.get(product.productId);
@@ -1441,6 +1635,11 @@ function DraftWorkspace({
             {toMatch.length ? (
               <Button type="button" onClick={() => void run("match", toMatch)}>
                 {t("match", { count: toMatch.length })}
+              </Button>
+            ) : null}
+            {categoryMembers.length ? (
+              <Button type="button" variant="secondary" onClick={() => setCategoriesOpen(true)}>
+                {t("categoryGroups")}
               </Button>
             ) : null}
             {members.length ? (
@@ -1733,6 +1932,15 @@ function DraftWorkspace({
           members={members}
           close={(refresh) => {
             setBrandsOpen(false);
+            if (refresh) reload();
+          }}
+        />
+      ) : null}
+      {categoriesOpen ? (
+        <CategoryConfirmation
+          members={categoryMembers}
+          close={(refresh) => {
+            setCategoriesOpen(false);
             if (refresh) reload();
           }}
         />

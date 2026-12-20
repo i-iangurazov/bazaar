@@ -183,6 +183,35 @@ describe("MMarket evidence before draft fill", () => {
       { kind: "rating", title: "DN 110/50", photo: "DN 90" },
     ]);
   });
+  it("checks printed cable length for electrical extension leads and keeps different variants unresolved", () => {
+    const observed = {
+      type: "Удлинитель",
+      category: "Сетевой удлинитель",
+      brand: "YGN",
+      model: "",
+      label: "YGN 3m",
+    };
+    expect(check("Удлинитель 3м YGN", observed).review.checks).toEqual([]);
+    expect(check("Удлинитель 5м YGN", observed).review.checks).toEqual([
+      { kind: "rating", title: "5 m", photo: "3 m" },
+    ]);
+    expect(check("Удлинитель 7м YGN", { ...observed, label: "YGN" }).review.checks).toEqual([
+      { kind: "unreadable", title: "7 m", photo: "" },
+    ]);
+    expect(
+      check("Удлинитель нержавейка 15/20мм", {
+        type: "Удлинитель",
+        category: "Фитинг",
+        model: "",
+        label: "15/20 мм",
+      }).review.checks.every((issue) => !issue.title.endsWith(" m")),
+    ).toBe(true);
+    expect(
+      check("Клапан 3M", { model: "", label: "ACME" }).review.checks.every(
+        (issue) => !issue.title.endsWith(" m"),
+      ),
+    ).toBe(true);
+  });
   it("recognizes exact single-token transliteration without accepting OCR lookalikes", () => {
     const title = "Сифон для раковины А32019 ОРИО РОССИЯ";
     const observation = {

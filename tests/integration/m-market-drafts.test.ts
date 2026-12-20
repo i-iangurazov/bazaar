@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { type User } from "@prisma/client";
+import { Prisma, type User } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as AiProvider from "@/server/services/aiProvider";
@@ -900,6 +900,137 @@ describeDb("MMarket private drafts", () => {
       }),
     ).rejects.toThrow();
     expect(await snapshot()).toEqual(before);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("confirms an explicit category only for exact unchanged unresolved hint and type groups", async () => {
+    const { api, product, org, store } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name: "Ремкомплект насоса Q-1" },
+    });
+    const other = await prisma.product.create({
+      data: {
+        organizationId: org.id,
+        name: "Ремкомплект насоса Q-2",
+        sku: "CATEGORY-GROUP-2",
+        unit: product.unit,
+        baseUnitId: product.baseUnitId,
+        storeProducts: { create: { organizationId: org.id, storeId: store.id, isActive: true } },
+      },
+    });
+    const productIds = [productId, other.id];
+    const before = await snapshot();
+    await api.create({ productIds });
+    const review = {
+      brand: "ABC",
+      makerSource: "",
+      categoryHint: "Комплект уплотнений",
+      checks: [],
+    };
+    const fields = {
+      category: "",
+      categoryId: null,
+      type: "Комплект прокладок",
+      model: "Q",
+      color: "Синий",
+      description: "Комплект деталей для ремонта насоса с сохранением исходных размеров.",
+      aiAt: new Date(),
+      aiLeaseUntil: null,
+      review,
+    };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: { in: productIds } },
+      data: fields,
+    });
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: other.id },
+      data: {
+        type: "  комплект   прокладок ",
+        review: { ...review, categoryHint: "КОМПЛЕКТ УПЛОТНЕНИЙ" },
+      },
+    });
+    const rows = await api.summaries({ productIds });
+    expect(rows).toHaveLength(2);
+    const group = rows[0].categoryGroup!;
+    expect(group.label).toBe("комплект уплотнений · комплект прокладок");
+    expect(rows.every((row) => row.categoryCheck && row.categoryGroup?.key === group.key)).toBe(
+      true,
+    );
+    const targets = rows.map(({ productId, revision }) => ({ productId, revision }));
+    const category = (await api.categories()).find((choice) => choice.id === 3932)!;
+    const input = {
+      groupKey: group.key,
+      categoryId: category.id,
+      confirmed: true as const,
+      targets,
+    };
+    const originalDraft = await prisma.mMarketDraft.findFirstOrThrow({
+      where: { productId: other.id },
+    });
+    await expect(api.confirmCategory({ ...input, categoryId: 99999999 })).rejects.toThrow();
+    await expect(api.confirmCategory({ ...input, groupKey: "0".repeat(64) })).rejects.toThrow();
+    await expect(
+      api.confirmCategory({
+        ...input,
+        targets: [...targets, { productId: "outside", revision: 1 }],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      api.confirmCategory({ ...input, targets: [targets[0], { ...targets[1], revision: 2 }] }),
+    ).rejects.toThrow();
+
+    // Recomputing the group inside the transaction also rejects a newly acquired
+    // lease, different type, unresolved check, explicit review or generic hint.
+    for (const changed of [
+      { type: "Комплект креплений" },
+      { review: { ...review, categoryHint: "Товары" } },
+      { review: { ...review, categoryHint: "" } },
+      { review: { ...review, checks: [{ kind: "model", title: "Q", photo: "Q-2" }] } },
+      { review: { ...review, verified: { userId: "reviewer", at: new Date().toISOString() } } },
+      { aiLeaseUntil: new Date(Date.now() + 60000) },
+      { category: category.name, categoryId: category.id },
+      { sourceHash: "0".repeat(64) },
+      { makerConfirmation: { brand: "ABC", manufacturer: "ABC Factory" } },
+    ]) {
+      await prisma.mMarketDraft.updateMany({
+        where: { productId: other.id },
+        data: {
+          ...fields,
+          sourceHash: originalDraft.sourceHash,
+          makerConfirmation: Prisma.DbNull,
+          ...changed,
+        },
+      });
+      await expect(api.confirmCategory(input)).rejects.toThrow();
+      expect((await api.get({ productId })).revision).toBe(1);
+    }
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: other.id },
+      data: { ...fields, sourceHash: originalDraft.sourceHash, makerConfirmation: Prisma.DbNull },
+    });
+    const savedBefore = await prisma.mMarketDraft.findMany({
+      where: { productId: { in: productIds } },
+      orderBy: { productId: "asc" },
+    });
+    expect(await api.confirmCategory(input)).toEqual({ updated: 2 });
+    const savedAfter = await prisma.mMarketDraft.findMany({
+      where: { productId: { in: productIds } },
+      orderBy: { productId: "asc" },
+    });
+    for (let i = 0; i < savedAfter.length; i++) {
+      expect(savedAfter[i]).toEqual({
+        ...savedBefore[i],
+        revision: 2,
+        category: category.name,
+        categoryId: category.id,
+        updatedAt: expect.any(Date),
+      });
+    }
+    expect((await api.summaries({ productIds })).every((row) => !row.categoryGroup)).toBe(true);
+    await expect(api.confirmCategory(input)).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
   it("applies the verified draft templates by leaf without populating fields or changing organization settings", async () => {

@@ -20,6 +20,7 @@ import {
   createDrafts,
   prepareDrafts,
   draftMatches,
+  confirmDraftCategory,
   confirmDraftManufacturer,
   matchDraftCategories,
   editDraft,
@@ -97,6 +98,19 @@ export const mMarketDraftRouter = router({
     .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-match" }))
     .input(z.object({ targets }).strict())
     .mutation(({ ctx, input }) => handle(matchDraftCategories(ctx.draftScope, input))),
+  confirmCategory: scoped
+    .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-confirm-category" }))
+    .input(
+      z
+        .object({
+          targets,
+          groupKey: z.string().regex(/^[0-9a-f]{64}$/),
+          categoryId: z.number().int().positive(),
+          confirmed: z.literal(true),
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input }) => handle(confirmDraftCategory(ctx.draftScope, input))),
   confirmManufacturer: scoped
     .use(rateLimit({ windowMs: 60000, max: 45, prefix: "mmarket-draft-maker" }))
     .input(

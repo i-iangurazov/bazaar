@@ -207,6 +207,15 @@ function nominalDiameters(text: string, title = false) {
   return new Set(sizes.flatMap((size) => size.split(/[xх×/]/u).map(Number)));
 }
 
+// Compact “3м” or “3m” is a cable-length marking on a network extension lead.
+// Scope the check to this product family so a standalone brand such as 3M does not count.
+const extensionLengths = (text: string) =>
+  new Set(
+    [...normalize(text).matchAll(/(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*[мm](?![\p{L}\d])/gu)].map(
+      (match) => Number(match[1].replace(",", ".")),
+    ),
+  );
+
 // On protection devices, leakage, breaking and conditional currents aren't nominal amperage.
 const nominalAmps = (label: string, model: string) => {
   const nominal = normalize(label).match(
@@ -334,6 +343,22 @@ export function reconcileDraft(
       if (!common) add("rating", titleSize, photoSize);
       else if (common !== marked.size || common !== expectedDN.size)
         add("unreadable", titleSize, photoSize);
+    }
+    if (
+      /^удлинитель(?: |$)/u.test(normalize(name).trim()) &&
+      /(?:сетевой|электрический) удлинитель/iu.test(o.type + " " + o.category)
+    ) {
+      const expected = extensionLengths(name);
+      const observed = extensionLengths(label);
+      if (expected.size) {
+        const shared = [...expected].filter((length) => observed.has(length)).length;
+        const titleLength = [...expected].join("/") + " m";
+        const photoLength = observed.size ? [...observed].join("/") + " m" : "";
+        if (!observed.size) add("unreadable", titleLength, photoLength);
+        else if (!shared) add("rating", titleLength, photoLength);
+        else if (shared !== expected.size || shared !== observed.size)
+          add("unreadable", titleLength, photoLength);
+      }
     }
     const observed = ratings(o.rating),
       printed = ratings(label);

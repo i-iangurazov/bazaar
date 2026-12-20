@@ -30,6 +30,7 @@ import {
 } from "./mMarketCatalogFields";
 import {
   catalogCategory,
+  draftCategories,
   localCatalogCategory,
   proposeCatalogCategory,
   requiresCategoryContext,
@@ -229,6 +230,53 @@ function proposeFromDraft(draft: MMarketDraft, source: Source, options: DraftTem
   const proposed = proposeCatalogCategory(listingName(draft, source), draft.type, hint);
   return proposed && !requiresCategoryContext(proposed.name) ? proposed : null;
 }
+
+const categoryGroupText = (value: string) =>
+  value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLocaleLowerCase("ru");
+const genericCategoryGroupText =
+  /^(?:товар|товары|изделие|изделия|другое|прочее|разное|неизвестно|не определено|без категории|miscellaneous|other|unknown|n\/a|null|инструмент|инструменты|строительство|стройматериалы|сантехника|электрика|хозтовары|оборудование|аксессуары)$/iu;
+
+// A saved hint is evidence for review, not an authoritative leaf selection.
+// Exact normalized pairs prevent a broad family from mixing different types.
+function categoryGroupFor(
+  draft: MMarketDraft,
+  stale: boolean,
+  options: DraftTemplates,
+  source: Source,
+  canMatchCategory = !!proposeFromDraft(draft, source, options),
+): DraftSummary["categoryGroup"] {
+  if (
+    stale ||
+    !available(draft) ||
+    !draft.review ||
+    draft.makerConfirmation ||
+    draft.categoryId != null ||
+    draftCategory(draft.category) ||
+    canMatchCategory ||
+    (draft.category && !inheritedCategory(draft, source, options))
+  )
+    return undefined;
+  const review = draftReview.parse(draft.review);
+  if (review.verified || review.checks.length) return undefined;
+  const hint = categoryGroupText(review.categoryHint);
+  const type = categoryGroupText(draft.type);
+  if (
+    !hint ||
+    !type ||
+    !/\p{L}/u.test(hint) ||
+    !/\p{L}/u.test(type) ||
+    genericCategoryGroupText.test(hint) ||
+    genericCategoryGroupText.test(type)
+  )
+    return undefined;
+  return {
+    key: createHash("sha256")
+      .update(JSON.stringify([hint, type]))
+      .digest("hex"),
+    label: hint === type ? hint : hint + " · " + type,
+  };
+}
+
 const summary = (
   draft: MMarketDraft,
   stale: boolean,
@@ -238,6 +286,8 @@ const summary = (
   const brand = brandOf(draft, source);
   const category = draftCategory(draft.category, draft.categoryId);
   const check = pendingCheck(draft);
+  const canMatchCategory = !stale && !!proposeFromDraft(draft, source, options);
+  const categoryGroup = categoryGroupFor(draft, stale, options, source, canMatchCategory);
   return {
     productId: draft.productId,
     revision: draft.revision,
@@ -254,7 +304,8 @@ const summary = (
     templateCheck: !!category && !options.categories.includes(draft.category),
     brand,
     canConfirmMaker: canConfirm(draft, stale, brand),
-    canMatchCategory: !stale && !!proposeFromDraft(draft, source, options),
+    canMatchCategory,
+    ...(categoryGroup ? { categoryGroup } : {}),
   };
 };
 
@@ -1017,6 +1068,53 @@ export async function matchDraftCategories(scope: Scope, input: DraftBatch) {
         updated += result.count;
       }
       return { updated };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
+  );
+}
+
+// Apply only the explicitly selected leaf to exact, unchanged candidate drafts.
+export async function confirmDraftCategory(
+  scope: Scope,
+  input: DraftBatch & { groupKey: string; categoryId: number; confirmed: true },
+) {
+  const leaf = draftCategories.find((category) => category.id === input.categoryId);
+  if (input.confirmed !== true || !leaf || !/^[0-9a-f]{64}$/.test(input.groupKey)) throw conflict();
+  const revisions = new Map(input.targets.map((target) => [target.productId, target.revision]));
+  if (
+    !revisions.size ||
+    revisions.size !== input.targets.length ||
+    revisions.size > draftBatchLimit
+  )
+    throw conflict();
+  return prisma.$transaction(
+    async (tx) => {
+      const items = await sources(scope, [...revisions.keys()], tx);
+      const options = await templates(scope.organizationId, tx);
+      for (const { draft, source, stale } of items) {
+        if (
+          !draft ||
+          draft.revision !== revisions.get(source.id) ||
+          categoryGroupFor(draft, stale, options, source)?.key !== input.groupKey
+        )
+          throw conflict();
+      }
+      const result = await tx.mMarketDraft.updateMany({
+        where: {
+          organizationId: scope.organizationId,
+          categoryId: null,
+          OR: input.targets,
+          AND: [{ OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }] }],
+        },
+        data: {
+          categoryId: leaf.id,
+          category: leaf.name,
+          updatedById: scope.userId,
+          revision: { increment: 1 },
+        },
+      });
+      if (result.count !== input.targets.length) throw conflict();
+      return { updated: result.count };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
   );
