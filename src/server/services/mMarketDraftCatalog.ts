@@ -251,6 +251,14 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const text = title.toLowerCase().replace(/ё/g, "е");
   const explicit = explicitCategory(text.trim().replace(/\s+/gu, " "), type);
   if (explicit !== undefined) return !hint || hint === explicit?.name ? explicit : null;
+  // A numbered generic leika may be for a shower or a garden. The photo
+  // suggestion must identify the shower family before choosing its leaf.
+  if (
+    /^лейка (?:\d+|(?:люкс|стандарт) \d+|hs-\d+)$/u.test(text.trim().replace(/\s+/gu, " ")) &&
+    /^(?:лейка|душевая лейка|(?:ручная )?лейка для душа)$/iu.test(type.trim()) &&
+    /^(?:душевая лейка|душевые лейки|лейка для душа)$/iu.test(hint.trim())
+  )
+    return catalogCategory("Лейки для душа", 3948);
   for (const [kind, pattern, id, leaf] of families) {
     if (normalizeSpecLabel(type) === normalizeSpecLabel(kind) && pattern.test(text.trim()))
       return catalogCategory(leaf, id);

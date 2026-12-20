@@ -146,6 +146,23 @@ describe("public MMarket tree", () => {
     expect(localCatalogCategory("Плоскогупсы 130 мм", "Плоскогубцы")?.id).toBe(3919);
     expect(localCatalogCategory("Плоскогупсы 130 мм", "Кусачки")).toBeNull();
   });
+  it.each([
+    ["Лейка 864", "Лейка", "душевая лейка"],
+    ["Лейка люкс 039", "Лейка", "Душевые лейки"],
+    ["Лейка стандарт 838", "Лейка", "лейка для душа"],
+    ["Лейка HS-2601", "Лейка для душа", "Лейка для душа"],
+  ])("uses the independent shower hint for a numbered leika: %s", (title, type, hint) => {
+    expect(proposeCatalogCategory(title, type, hint)?.id).toBe(3948);
+  });
+  it.each([
+    ["Лейка HS-2604", "Лейка", "кухонные принадлежности"],
+    ["Лейка HS-2604", "Сито", "душевая лейка"],
+    ["Лейка садовая 10", "Лейка", ""],
+    ["Лейка 864", "Лейка", ""],
+    ["Лейка комплект TH15+SH15", "Лейка", "душевая лейка"],
+  ])("does not infer the shower leaf without matching evidence: %s", (title, type, hint) => {
+    expect(proposeCatalogCategory(title, type, hint)?.id).not.toBe(3948);
+  });
   it("keeps distinct brands separate, rejects placeholders", () => {
     expect(draftBrandKey("  Example  Ltd ")).toBe("EXAMPLE LTD");
     expect(draftBrandKey("A-C")).not.toBe(draftBrandKey("AC"));
