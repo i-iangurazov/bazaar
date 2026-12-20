@@ -6,7 +6,11 @@ import {
   type SellerProof,
 } from "./mMarketSellerCoverage";
 import { assertCommercePermission, resolveCommerceAccessibleStoreIds } from "./commerceAccess";
-import { previewDraftCatalog, type CatalogReason } from "./mMarketDraftPreview";
+import {
+  previewDraftCatalog,
+  type CatalogReason,
+  type UnavailableSelection,
+} from "./mMarketDraftPreview";
 import { mMarketSellingPrices } from "./mMarketSellingPrice";
 import { mMarketPhotoSources, MMARKET_REQUIRED_PHOTOS } from "./mMarketPhotoSource";
 import { prepareMMarketPhotos } from "./mMarketPhotos";
@@ -124,6 +128,7 @@ export type MMarketPreflightResult = {
   fingerprint: string;
   canExportReady: boolean;
   omitted: number;
+  unavailableSelections: UnavailableSelection[];
   branches: { id: string; branchId: string; name: string; count: number; passed: number }[];
   listings: {
     sku: string;
@@ -987,12 +992,26 @@ const buildMMarketExportPlan = async (input: {
     return issues.length ? [{ productId, sku, name, issues, warnings }] : [];
   });
   const exportedProductIds = validationResults.filter((r) => r.canExport).map((r) => r.productId);
-  const activeIncludedCount = products.length;
+  const activeIncludedCount = new Set([
+    ...products.map((item) => item.productId),
+    ...report.unavailableSelections.map((item) => item.productId),
+  ]).size;
   const mappedStores = report.stores;
   const blockerCounts = countByCode(failedProducts.map((item) => ({ codes: item.issues })));
-  if (!products.length) blockerCounts.NO_PRODUCTS_SELECTED = 1;
-  if (report.duplicate || report.omitted || report.limited || !proof)
-    blockerCounts.CATALOG_INCOMPLETE = Math.max(report.omitted ?? 0, coverage.omitted.length, 1);
+  if (!activeIncludedCount) blockerCounts.NO_PRODUCTS_SELECTED = 1;
+  if (
+    report.duplicate ||
+    report.omitted ||
+    report.limited ||
+    !proof ||
+    report.unavailableSelections.length
+  )
+    blockerCounts.CATALOG_INCOMPLETE = Math.max(
+      (report.omitted ?? 0) +
+        report.unavailableSelections.filter((item) => !item.wasExported).length,
+      coverage.omitted.length,
+      1,
+    );
   const warningCounts = countByCode(validationResults.map((r) => ({ codes: r.warnings })));
   for (const key of remoteSpecCatalog.globalWarnings)
     warningCounts[key] = (warningCounts[key] ?? 0) + 1;
@@ -1030,6 +1049,7 @@ const buildMMarketExportPlan = async (input: {
     fingerprint,
     canExportReady,
     omitted: report.omitted ?? 0,
+    unavailableSelections: report.unavailableSelections,
     branches: report.stores,
     listings: payload.products.map(({ sku, name, price, stock }) => ({ sku, name, price, stock })),
     generatedAt: new Date(),
@@ -1043,7 +1063,7 @@ const buildMMarketExportPlan = async (input: {
       mode: "IN_STOCK_ONLY",
       storesTotal: mappedStores.length,
       storesMapped: mappedStores.length,
-      productsConsidered: products.length,
+      productsConsidered: activeIncludedCount,
       productsReady: payload.products.length,
       productsFailed: failedProducts.length,
     },
@@ -1092,7 +1112,7 @@ const buildMMarketExportPlan = async (input: {
     storesMapped: mappedStores.length,
     failedProducts: failedProducts.length,
     warningCount: preflight.warnings.total,
-    consideredProducts: products.length,
+    consideredProducts: activeIncludedCount,
     payloadBytes,
   };
 
@@ -1116,19 +1136,23 @@ const buildMMarketExportPlan = async (input: {
 const ensureProductOwnership = async (
   organizationId: string,
   productIds: string[],
-  storeId?: string | null,
+  storeId: string,
+  removing: boolean,
 ) => {
   const uniqueIds = Array.from(new Set(productIds.map((id) => id.trim()).filter(Boolean)));
   if (!uniqueIds.length) {
     return [];
   }
 
-  const scopedStoreId = normalizeStoreId(storeId);
+  const membership = buildStoreProductWhere(storeId);
   const products = await prisma.product.findMany({
     where: {
       organizationId,
       id: { in: uniqueIds },
-      ...(scopedStoreId ? buildStoreProductWhere(scopedStoreId) : {}),
+      // Permit removing an existing orphan selection only in this exact store.
+      ...(removing
+        ? { OR: [membership, { mMarketInclusions: { some: { orgId: organizationId, storeId } } }] }
+        : membership),
     },
     select: { id: true },
   });
@@ -1490,6 +1514,7 @@ export const updateMMarketProductSelection = async (input: {
     input.organizationId,
     input.productIds,
     storeContext.storeId,
+    !input.included,
   );
   if (!productIds.length) {
     throw new AppError("invalidInput", "BAD_REQUEST", 400);

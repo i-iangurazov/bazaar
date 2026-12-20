@@ -218,6 +218,113 @@ describeDb("MMarket shared listing and six independent offers", () => {
     expect(receiver).not.toHaveBeenCalled();
   });
 
+  it("keeps unexported selections visible and requires an explicit decision when a branch loses stock", async () => {
+    const { scope, action, stores, productId, sku, source } = await fixture();
+    const { organizationId, storeId } = action;
+    const snapshot = seller();
+    const prior = await runMMarketPreflight(organizationId, storeId, snapshot);
+    const zero = { storeId: stores[0].id, productId };
+    const missing = { storeId: stores[1].id, productId };
+    await prisma.inventorySnapshot.updateMany({ where: zero, data: { onHand: 0 } });
+    await prisma.inventorySnapshot.deleteMany({ where: missing });
+    const before = await source();
+
+    const { report, candidate } = await previewDraftCatalog(scope, false, true);
+    expect(candidate).toBeNull();
+    expect(report.rows[0].selectedStores).toHaveLength(6);
+    expect(report.rows[0].exportedStores).toEqual([]);
+    expect(report.rows[0].storeIds).toHaveLength(4);
+    expect(report.unavailableSelections).toHaveLength(2);
+    expect(report.unavailableSelections).toEqual(
+      expect.arrayContaining([
+        { ...zero, sku, wasExported: false, quantity: 0, outsideAssortment: false },
+        { ...missing, sku, wasExported: false, quantity: null, outsideAssortment: false },
+      ]),
+    );
+    const local = await previewDraftCatalog({ ...scope, storeIds: [storeId] }, false, true);
+    expect(local.report.unavailableSelections).toEqual([]);
+    expect(local.report.rows[0].selectedStores).toEqual([storeId]);
+
+    const blocked = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(blocked.fingerprint).not.toBe(prior.fingerprint);
+    expect(blocked.unavailableSelections).toEqual(report.unavailableSelections);
+    expect(blocked).toMatchObject({
+      canExport: false,
+      canExportReady: false,
+      omitted: 0,
+      listings: [],
+    });
+    for (const mode of ["ALL_INCLUDED", "READY_ONLY"] as const) {
+      await expect(
+        requestMMarketExport({ ...action, mode, snapshot, fingerprint: blocked.fingerprint }),
+      ).rejects.toThrow("mMarketPreflightFailed");
+    }
+    expect(await prisma.mMarketExportJob.count()).toBe(0);
+    await updateMMarketProductSelection({
+      ...action,
+      storeId: zero.storeId,
+      productIds: [productId],
+      included: false,
+    });
+    const one = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(one.fingerprint).not.toBe(blocked.fingerprint);
+    expect(one.unavailableSelections).toMatchObject([{ ...missing, quantity: null }]);
+    await updateMMarketProductSelection({
+      ...action,
+      storeId: missing.storeId,
+      productIds: [productId],
+      included: false,
+    });
+    const accepted = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(accepted).toMatchObject({ canExport: true, unavailableSelections: [] });
+    const retained = stock.filter((entry) => !branches.slice(0, 2).includes(entry.branch_id));
+    expect(accepted.listings[0].stock).toEqual(retained);
+    expect(await source()).toEqual(before);
+
+    // Restoring stock later must not revive withdrawn selections.
+    await prisma.inventorySnapshot.updateMany({ where: zero, data: { onHand: 2 } });
+    await prisma.inventorySnapshot.create({ data: { ...missing, onHand: 1 } });
+    expect(
+      (await runMMarketPreflight(organizationId, storeId, snapshot)).listings[0].stock,
+    ).toEqual(retained);
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
+  it("allows removing a disconnected assortment selection only from the owning store", async () => {
+    const { scope, action, stores, productId, sku } = await fixture();
+    const storeId = stores[0].id;
+    await prisma.storeProduct.updateMany({
+      where: { storeId, productId },
+      data: { isActive: false },
+    });
+    const { report, candidate } = await previewDraftCatalog(scope, false, true);
+    expect(candidate).toBeNull();
+    expect(report.unavailableSelections).toEqual([
+      { sku, storeId, productId, quantity: null, wasExported: false, outsideAssortment: true },
+    ]);
+    const input = { ...action, storeId, productIds: [productId] };
+    await updateMMarketProductSelection({ ...input, included: false });
+    await expect(updateMMarketProductSelection({ ...input, included: true })).rejects.toThrow(
+      "productNotFound",
+    );
+    expect(await prisma.mMarketIncludedProduct.count({ where: { productId } })).toBe(5);
+    expect((await previewDraftCatalog(scope, true)).candidate?.products[0].stock).toHaveLength(5);
+    await prisma.storeProduct.updateMany({ where: { productId }, data: { isActive: false } });
+    const detached = await previewDraftCatalog(scope, true);
+    expect(detached.report.rows).toEqual([]);
+    expect(detached.report.unavailableSelections).toHaveLength(5);
+    expect(
+      detached.report.unavailableSelections.every(
+        (row) => row.sku === sku && row.outsideAssortment,
+      ),
+    ).toBe(true);
+    const blocked = await runMMarketPreflight(action.organizationId, action.storeId, seller());
+    expect(blocked.summary.productsConsidered).toBe(1);
+    expect(blocked.blockers.byCode.NO_PRODUCTS_SELECTED).toBeUndefined();
+    expect(blocked.canExportReady).toBe(false);
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
   it("keeps unknown separate from zero and protects a previously published branch", async () => {
     const { scope, action, sku, stores, productId, remote } = await fixture();
     const { organizationId, storeId } = action;
@@ -244,6 +351,18 @@ describeDb("MMarket shared listing and six independent offers", () => {
       stock.filter((offer) => !branches.slice(0, 2).includes(offer.branch_id)),
     );
     expect(report.omitted).toBe(1);
+    expect(report.rows[0].exportedStores).toEqual([previous.storeId]);
+    expect(report.unavailableSelections).toContainEqual(
+      expect.objectContaining({ ...previous, quantity: 0, wasExported: true }),
+    );
+    await expect(
+      updateMMarketProductSelection({
+        ...action,
+        storeId: previous.storeId,
+        productIds: [productId],
+        included: false,
+      }),
+    ).rejects.toThrow("mMarketPreflightFailed");
     expect(candidate).toBeNull();
 
     const snapshot = seller(remote);
