@@ -10,6 +10,7 @@ import {
   listingFields,
   type ListingFields,
   draftBatchLimit,
+  draftReadLimit,
   draftBrandKey,
   manufacturerInput,
   draftFields,
@@ -318,7 +319,24 @@ const summary = (
   };
 };
 
-export async function readDraftSnapshot(scope: Scope, ids: string[], tx: Prisma.TransactionClient) {
+function workspaceSummary(item: CatalogItem, options: DraftTemplates): DraftSummary | undefined {
+  const { draft, stale, source } = item;
+  if (!draft) return undefined;
+  const lead = referenceFor(item);
+  return {
+    ...summary(draft, stale, options, source),
+    canPrepare: localContent(item, options) !== null,
+    ...(lead ? { ...lead, canConfirmMaker: true } : {}),
+    thumbnail: draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,
+  };
+}
+
+export async function readDraftSnapshot(
+  scope: Scope,
+  ids: string[],
+  tx: Prisma.TransactionClient,
+  includeWorkspaceSummaries = false,
+) {
   const options = await templates(scope.organizationId, tx);
   const rows = new Map<
     string,
@@ -330,11 +348,16 @@ export async function readDraftSnapshot(scope: Scope, ids: string[], tx: Prisma.
   });
   const drafted = new Set(existing.map((x) => x.productId));
   const selected = ids.filter((id) => drafted.has(id));
-  for (let i = 0; i < selected.length; i += draftBatchLimit) {
-    const items = await sources(scope, selected.slice(i, i + draftBatchLimit), tx);
-    for (const { draft, stale, source } of items) {
+  if (!selected.length) return rows;
+  const mapped = await mappedProducts(scope, tx);
+  for (let i = 0; i < selected.length; i += draftReadLimit) {
+    const items = await sources(scope, selected.slice(i, i + draftReadLimit), tx, mapped);
+    for (const item of items) {
+      const { draft, stale, source } = item;
       if (!draft) continue;
-      const status = summary(draft, stale, options, source);
+      const status = includeWorkspaceSummaries
+        ? workspaceSummary(item, options)!
+        : summary(draft, stale, options, source);
       rows.set(source.id, {
         status,
         content: contentOf(draft),
@@ -350,19 +373,8 @@ export async function listDrafts(scope: Scope, ids: string[]) {
   const items = await sources(scope, ids, prisma, await mappedProducts(scope, prisma));
   const options = await templates(scope.organizationId);
   return items.flatMap((item) => {
-    const { draft, stale, source } = item;
-    const lead = referenceFor(item);
-    return draft
-      ? [
-          {
-            ...summary(draft, stale, options, source),
-            canPrepare: localContent(item, options) !== null,
-            ...(lead ? { ...lead, canConfirmMaker: true } : {}),
-            thumbnail:
-              draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,
-          },
-        ]
-      : [];
+    const row = workspaceSummary(item, options);
+    return row ? [row] : [];
   });
 }
 

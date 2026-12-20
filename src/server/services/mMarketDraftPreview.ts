@@ -32,6 +32,7 @@ export function previewDraftCatalog(
   scope: Scope,
   selectedOnly = false,
   includeUnavailable = false,
+  includeWorkspaceSummaries = false,
 ) {
   const { organizationId, storeIds } = scope;
   return withPreparationSnapshot(
@@ -117,6 +118,7 @@ export function previewDraftCatalog(
         scope,
         scopedRows.map((r) => r.productId),
         tx,
+        includeWorkspaceSummaries,
       );
 
       const identities: { productId: string; sku: string; storeId: string; branchId: string }[] =
@@ -207,6 +209,7 @@ export function previewDraftCatalog(
           image: images[0] ?? null,
           reasons: [...reasons],
           revision: draft?.status.revision ?? null,
+          draftSummary: includeWorkspaceSummaries ? (draft?.status ?? null) : undefined,
           branchOffers: offer.branches,
           price: offer.price,
           stock,

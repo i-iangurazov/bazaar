@@ -73,8 +73,16 @@ export const mMarketDraftRouter = router({
     .input(z.object({ includeUnavailable: z.boolean() }).strict().optional())
     .query(
       async ({ ctx, input }) =>
-        (await handle(previewDraftCatalog(ctx.draftScope, false, input?.includeUnavailable)))
-          .report,
+        (
+          await handle(
+            previewDraftCatalog(
+              ctx.draftScope,
+              false,
+              input?.includeUnavailable,
+              input?.includeUnavailable,
+            ),
+          )
+        ).report,
     ),
   categories: scoped.query(async ({ ctx }) => {
     await handle(assertMarketplaceFeature(ctx.draftScope.organizationId));

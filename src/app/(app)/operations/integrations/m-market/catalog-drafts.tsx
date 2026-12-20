@@ -65,6 +65,7 @@ import { translateError } from "@/lib/translateError";
 
 type Product = Pick<MMarketPreparation["rows"][number], "productId" | "name" | "sku"> & {
   reasons?: readonly string[];
+  draftSummary?: DraftSummary | null;
 };
 type RecordView = DraftSummary & {
   listing: ListingFields;
@@ -1231,7 +1232,17 @@ function DraftWorkspace({
   const startPhotoJob = trpc.mMarket.drafts.startPhotoJob.useMutation({ retry: false });
   const errors = useTranslations("errors");
   const requestId = useRef<string | undefined>(undefined);
-  const [summaries, setSummaries] = useState<Map<string, DraftSummary>>();
+  const initialSummaries = useMemo(() => {
+    if (products.some((product) => product.draftSummary === undefined)) return undefined;
+    const initial = new Map<string, DraftSummary>();
+    for (const product of products) {
+      if (product.draftSummary) initial.set(product.productId, product.draftSummary);
+    }
+    return initial;
+  }, [products]);
+  const [summaries, setSummaries] = useState<Map<string, DraftSummary> | undefined>(
+    initialSummaries,
+  );
   const [editor, setEditor] = useState<EditorProduct>();
   const [preview, setPreview] = useState(false);
   const [search, setSearch] = useState("");
@@ -1366,13 +1377,14 @@ function DraftWorkspace({
         if (active) setProblem(t("loadError"));
       }
     };
-    void Promise.resolve().then(load);
+    if (retry === 0 && initialSummaries) setSummaries(initialSummaries);
+    else void Promise.resolve().then(load);
     return () => {
       active = false;
       mounted.current = false;
       running.current?.abort();
     };
-  }, [products, retry, t, utils]);
+  }, [products, retry, t, utils, initialSummaries]);
   const [supplier, setSupplier] = useState<string[][]>();
   const [badFile, setBadFile] = useState(false);
   const [reading, setReading] = useState(false);
