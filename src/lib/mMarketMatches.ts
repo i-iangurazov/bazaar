@@ -197,6 +197,6 @@ export function reviewKeys(row?: DraftSummary, match?: MatchRecord) {
   if (!keys.length) return ["full"];
   if (keys.length === 1 && keys[0] === "manufacturer" && !match?.ambiguous) keys.push("makerOnly");
   else keys.push("exceptions");
-  if (match?.maker || match?.photo) keys.push("suggestions");
+  if (row.reference || match?.maker || match?.photo) keys.push("suggestions");
   return keys;
 }

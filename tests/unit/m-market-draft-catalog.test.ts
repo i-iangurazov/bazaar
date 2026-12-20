@@ -3,6 +3,7 @@ import {
   catalogCategory,
   draftCategories,
   proposeCatalogCategory,
+  localCatalogCategory,
 } from "@/server/services/mMarketDraftCatalog";
 import { draftBrandKey, manufacturerInput } from "@/lib/mMarketDraft";
 import tree from "@/server/data/mMarketCategories.json";
@@ -60,6 +61,28 @@ describe("public MMarket tree", () => {
     ["Крепление для фонаря", "крепление для фонаря", "крепление", undefined],
   ])("only matches supported families: %s", (name, type, hint, target) => {
     expect(proposeCatalogCategory(name, type, hint)?.name).toBe(target);
+  });
+  it.each([
+    ["Утюг под пайку", "Утюг"],
+    ["Мыло жидкое строительное", "Мыло"],
+    ["Сетка на кухню", "Сетка"],
+    ["Термометр круглый", "Термометр"],
+    ["Универсальный чехол на унитаз", "Универсальный"],
+    ["Вилка столовая", "Вилка"],
+    ["Тройник ППР", "Тройник"],
+    ["Удлинитель латунный", "Удлинитель"],
+  ])("rejects cross-industry names: %s", (title, type) => {
+    expect(localCatalogCategory(title, type)).toBeNull();
+    expect(proposeCatalogCategory(title, type, "")).toBeNull();
+  });
+  it.each([
+    ["Тройник для розетки", "Разветвитель", 3887],
+    ["Удлинитель 3 м", "Электрический удлинитель", 3888],
+    ["Вилка боковая", "Электрическая вилка", 3890],
+    ["Обратный клапан для насоса", "Обратный клапан", 3932],
+    ["Утеплитель для труб 15", "Теплоизоляция для труб", 3940],
+  ])("confirms a compatible leaf and type: %s", (title, type, id) => {
+    expect(localCatalogCategory(title, type)?.id).toEqual(id);
   });
   it("keeps distinct brands separate, rejects placeholders", () => {
     expect(draftBrandKey("  Example  Ltd ")).toBe("EXAMPLE LTD");

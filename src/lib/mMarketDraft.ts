@@ -21,7 +21,16 @@ export const missingDraftFields = (draft: DraftContent) =>
     (key) => draft[key].trim().length < (key === "description" ? MMARKET_MIN_DESCRIPTION_LEN : 1),
   );
 
+export type DraftReference = {
+  manufacturer: string;
+  sourceUrl: string;
+  variant: string;
+  color: string;
+  colorSources: string[];
+};
+
 export type DraftSummary = {
+  reference?: DraftReference;
   productId: string;
   revision: number;
   missing: (keyof DraftContent)[];
@@ -40,6 +49,7 @@ export type DraftSummary = {
 
 export const draftReview = z
   .object({
+    localRevision: z.number().int().positive().optional(),
     filled: z.array(draftContent.keyof()).max(draftFields.length).optional(),
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),
     brand: z.string().max(250),

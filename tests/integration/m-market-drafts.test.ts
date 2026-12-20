@@ -106,6 +106,96 @@ describeDb("MMarket private drafts", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("prepares existing and new listings locally, without losing edits or silently attesting a maker", async () => {
+    const { api, product, org, store, ids } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Сифон бутылочный с круглым переливом А-5007 ОРИО",
+        category: "Инженерная сантехника",
+      },
+    });
+    const other = await prisma.product.create({
+      data: {
+        organizationId: org.id,
+        name: "Сифон ванны А70089 ОРИО",
+        sku: "REFERENCE-2",
+        unit: product.unit,
+        baseUnitId: product.baseUnitId,
+        storeProducts: { create: { organizationId: org.id, storeId: store.id, isActive: true } },
+      },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    const productIds = [productId, other.id];
+    const targets = [
+      { productId, revision: 1 },
+      { productId: other.id, revision: 0 },
+    ];
+    await expect(
+      api.prepare({ targets: [targets[0], { productId: "outside-scope", revision: 0 }] }),
+    ).rejects.toThrow();
+    expect((await api.get({ productId })).revision).toBe(1);
+    expect(await api.prepare({ targets })).toEqual({ created: 1, updated: 1, filled: 2 });
+    const rows = await api.summaries({ productIds });
+    const current = rows.map(({ productId, revision }) => ({ productId, revision }));
+    const references = rows.map(({ reference, productId }) => {
+      expect(reference?.manufacturer).toBe("ОРИО");
+      return {
+        productId,
+        sourceUrl: reference!.sourceUrl,
+        color: reference!.color,
+        variant: reference!.variant,
+      };
+    });
+    expect(await api.prepare({ targets: current })).toEqual({ created: 0, updated: 0, filled: 0 });
+    expect(await api.get({ productId })).toMatchObject({
+      revision: 2,
+      content: { model: "А-5007", color: "", manufacturer: "" },
+      categoryCheck: false,
+    });
+    const input = {
+      targets: current,
+      references,
+      manufacturer: "ОРИО",
+      brand: "ОРИО",
+      confirmed: true as const,
+    };
+    await expect(
+      api.confirmManufacturer({
+        ...input,
+        references: [
+          references[0],
+          { ...references[1], sourceUrl: "https://example.invalid/other" },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect(
+      (await api.summaries({ productIds })).every((d) => d.missing.includes("manufacturer")),
+    ).toBe(true);
+    await expect(api.confirmManufacturer({ ...input, brand: "unrelated" })).rejects.toThrow();
+    expect(await api.confirmManufacturer(input)).toEqual({ updated: 2 });
+    await expect(api.prepare({ targets: current })).rejects.toThrow();
+    for (const id of productIds) {
+      const row = await api.get({ productId: id });
+      expect(row.content).toMatchObject({ manufacturer: "ОРИО", color: "Белый" });
+      expect(row.makerReference?.host).toBe("orio.ru");
+    }
+    const item = await api.get({ productId });
+    await api.edit({
+      productId,
+      revision: item.revision,
+      hash: item.hash,
+      content: { ...item.content, description: "", color: "" },
+    });
+    expect(
+      (await api.prepare({ targets: [{ productId, revision: item.revision + 1 }] })).filled,
+    ).toBe(0);
+    expect((await api.get({ productId })).content.description).toBe("");
+    expect(provider).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  });
   it("joins draft content with an unmarked retail price and all connected branches without writing", async () => {
     const { api, ids, adminUser, store, org, product } = await setup();
     const { previewDraftCatalog } = await import("@/server/services/mMarketDraftPreview");
@@ -708,11 +798,16 @@ describeDb("MMarket private drafts", () => {
     expect(await snapshot()).toEqual(before);
     expect(fetch).not.toHaveBeenCalled();
   });
-  it("applies the five draft templates by leaf without populating fields or changing organization settings", async () => {
+  it("applies the verified draft templates by leaf without populating fields or changing organization settings", async () => {
     const { api, ids, product, org } = await setup();
     const { draftSpecTemplates } = await import("@/server/services/mMarketDraftTemplates");
     const productId = product.id;
-    expect(draftSpecTemplates.map((t) => t.category.id)).toEqual([3016, 4037, 3882, 3927, 4273]);
+    expect(draftSpecTemplates.map((t) => t.category.id)).toEqual([
+      3016, 4037, 3882, 3927, 4273, 2952, 3019, 3087, 3195, 3883, 3887, 3888, 3889, 3890, 3894,
+      3903, 3904, 3905, 3906, 3907, 3908, 3913, 3914, 3916, 3917, 3918, 3919, 3920, 3922, 3923,
+      3929, 3931, 3932, 3935, 3939, 3940, 3946, 3947, 3948, 3949, 3999, 4032, 4082, 4513, 4542,
+      4550,
+    ]);
     const before = await snapshot();
     const templates = await prisma.categoryAttributeTemplate.findMany();
     await api.create(ids);
@@ -736,6 +831,14 @@ describeDb("MMarket private drafts", () => {
     }
     expect(await prisma.categoryAttributeTemplate.findMany()).toEqual(templates);
     expect(await snapshot()).toEqual(before);
+    const active = await api.get({ productId });
+    await api.edit({
+      productId,
+      revision: active.revision,
+      hash: active.hash,
+      categoryId: 4273,
+      content: { ...active.content, category: "Фонари" },
+    });
     const def = draftSpecTemplates[0].fields[0];
     const saved = await prisma.attributeDefinition.create({
       data: { organizationId: org.id, ...def },

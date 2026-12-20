@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/select";
 import {
   canFillDraft,
+  draftAiOptions,
   draftActions,
   draftCheckpointKey,
   readDraftCheckpoint,
@@ -60,7 +61,9 @@ import type { MMarketPreparation } from "@/server/services/mMarketPreparation";
 
 import { DraftPreview } from "./draft-preview";
 
-type Product = Pick<MMarketPreparation["rows"][number], "productId" | "name" | "sku">;
+type Product = Pick<MMarketPreparation["rows"][number], "productId" | "name" | "sku"> & {
+  reasons?: readonly string[];
+};
 type RecordView = DraftSummary & {
   listing: ListingFields;
   sourceName: string;
@@ -168,6 +171,29 @@ function CategoryPicker({
 type Member = { row: DraftSummary; product: Product };
 const asTarget = ({ productId, revision }: DraftSummary) => ({ productId, revision });
 
+// Use the all-branch price snapshot. An AI pass cannot resolve a commercial conflict.
+const blockedOffer = (p: Product) =>
+  p.reasons?.some((reason) =>
+    [
+      "missingSku",
+      "duplicateSku",
+      "invalidName",
+      "missingPrice",
+      "priceConflict",
+      "variantStock",
+      "unavailable",
+      "quantity",
+      "busy",
+    ].includes(reason),
+  );
+const resolvedByReference = (row: DraftSummary) =>
+  !!row.reference &&
+  !row.categoryCheck &&
+  !row.templateCheck &&
+  !row.photoMissing &&
+  row.missing.every((k) => k === "manufacturer" || (k === "color" && !!row.reference?.color));
+const lastDecision = ({ row, product }: Member) =>
+  resolvedByReference(row) && !blockedOffer(product);
 function BrandConfirmation({
   members,
   close,
@@ -179,14 +205,30 @@ function BrandConfirmation({
   const mutation = trpc.mMarket.drafts.confirmManufacturer.useMutation();
   const groups = new Map<string, Member[]>();
   for (const member of members) {
-    const group = groups.get(member.row.brand) ?? [];
+    const key = JSON.stringify([
+      member.row.brand,
+      member.row.reference?.manufacturer ?? null,
+      lastDecision(member),
+    ]);
+    const group = groups.get(key) ?? [];
     group.push(member);
-    groups.set(member.row.brand, group);
+    groups.set(key, group);
   }
-  const [brand, setBrand] = useState("");
-  const [maker, setMaker] = useState("");
+  const choices = [...groups].sort(
+    ([, a], [, b]) =>
+      Number(lastDecision(b[0])) - Number(lastDecision(a[0])) ||
+      Number(!!b[0].row.reference) - Number(!!a[0].row.reference) ||
+      a[0].row.brand.localeCompare(b[0].row.brand),
+  );
+  const [selectedGroup, setGroup] = useState(
+    () => choices.find(([, members]) => members[0].row.reference)?.[0] ?? "",
+  );
+  const [manual, setManual] = useState("");
   const [checked, setChecked] = useState<string[]>([]);
-  const group = groups.get(brand) ?? [];
+  const group = groups.get(selectedGroup) ?? [];
+  const brand = group[0]?.row.brand;
+  const suggested = group[0]?.row.reference?.manufacturer;
+  const maker = suggested ?? manual;
   const available = group.slice(0, draftBatchLimit);
   const selection = available.filter((m) => checked.includes(m.row.productId));
   const failed = mutation.isError;
@@ -199,6 +241,14 @@ function BrandConfirmation({
         manufacturer: maker.trim(),
         confirmed: true,
         targets: selection.map((m) => asTarget(m.row)),
+        ...(suggested
+          ? {
+              references: selection.map(({ row }) => {
+                const { sourceUrl, variant, color } = row.reference!;
+                return { productId: row.productId, sourceUrl, variant, color };
+              }),
+            }
+          : {}),
       });
       close(true);
     } catch {
@@ -215,15 +265,15 @@ function BrandConfirmation({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("makers")}</DialogTitle>
-          <DialogDescription>{t("makerHelp")}</DialogDescription>
+          <DialogDescription>{suggested ? t("reviewSources") : t("makerHelp")}</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4 py-4">
           <Select
-            value={brand}
+            value={selectedGroup}
             disabled={busy || failed}
             onValueChange={(v) => {
-              setBrand(v);
-              setMaker("");
+              setGroup(v);
+              setManual("");
               setChecked([]);
             }}
           >
@@ -231,28 +281,38 @@ function BrandConfirmation({
               <SelectValue placeholder={t("brand")} />
             </SelectTrigger>
             <SelectContent>
-              {[...groups]
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([k, g]) => (
-                  <SelectItem key={k} value={k}>
-                    {k} · {g.length}
-                  </SelectItem>
-                ))}
+              {choices.map(([k, g]) => (
+                <SelectItem key={k} value={k}>
+                  {g[0].row.brand}
+                  {lastDecision(g[0])
+                    ? " · " + t("lastCheck")
+                    : g[0].row.reference
+                      ? " · " + t("sourcesLabel")
+                      : ""}{" "}
+                  · {g.length}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           {brand ? (
             <>
-              <label className="block text-sm">
-                {t("manufacturer")}
-                <Input
-                  className="mt-1"
-                  value={maker}
-                  maxLength={250}
-                  disabled={busy || failed}
-                  placeholder={t("makerFromLabel")}
-                  onChange={(e) => setMaker(e.target.value)}
-                />
-              </label>
+              {suggested ? (
+                <p className="text-sm">
+                  {t("manufacturer")} · <strong>{suggested}</strong>
+                </p>
+              ) : (
+                <label className="block text-sm">
+                  {t("manufacturer")}
+                  <Input
+                    className="mt-1"
+                    value={maker}
+                    maxLength={250}
+                    disabled={busy || failed}
+                    placeholder={t("makerFromLabel")}
+                    onChange={(e) => setManual(e.target.value)}
+                  />
+                </label>
+              )}
               {group.length > available.length ? (
                 <p className="text-xs text-muted-foreground">
                   {t("limitBatch", { count: available.length, total: group.length })}
@@ -278,26 +338,48 @@ function BrandConfirmation({
                   </label>
                 ) : null}
                 {available.map(({ row, product }) => (
-                  <label
-                    key={row.productId}
-                    className="flex cursor-pointer items-center gap-3 py-3 text-sm"
-                  >
-                    <Checkbox
-                      disabled={busy || failed}
-                      checked={checked.includes(row.productId)}
-                      onCheckedChange={(v) =>
-                        setChecked((s) =>
-                          v === true
-                            ? [...s, row.productId]
-                            : s.filter((id) => id !== row.productId),
-                        )
-                      }
-                    />
-                    <span className="min-w-0 break-words">
-                      {product.name}
-                      <span className="block text-xs text-muted-foreground">{product.sku}</span>
-                    </span>
-                  </label>
+                  <div key={row.productId} className="py-3 text-sm">
+                    <label className="flex cursor-pointer items-center gap-3">
+                      <Checkbox
+                        disabled={busy || failed}
+                        checked={checked.includes(row.productId)}
+                        onCheckedChange={(v) =>
+                          setChecked((s) =>
+                            v === true
+                              ? [...s, row.productId]
+                              : s.filter((id) => id !== row.productId),
+                          )
+                        }
+                      />
+                      <span className="min-w-0 break-words">
+                        {product.name}
+                        <span className="block text-xs text-muted-foreground">{product.sku}</span>
+                      </span>
+                    </label>
+                    {row.reference ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-7">
+                        <a
+                          className="text-primary underline-offset-4 hover:underline"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          href={row.reference.sourceUrl}
+                        >
+                          {row.reference.variant} ↗
+                        </a>
+                        {row.reference.colorSources.map((url) => (
+                          <a
+                            key={url}
+                            className="text-muted-foreground underline underline-offset-4"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            href={url}
+                          >
+                            {new URL(url).hostname}
+                          </a>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
                 ))}
               </div>
             </>
@@ -931,6 +1013,8 @@ function DraftWorkspace({
   const utils = trpc.useUtils();
   const [filter, setFilter] = useState("all");
   const [brandsOpen, setBrandsOpen] = useState(false);
+  const prepare = trpc.mMarket.drafts.prepare.useMutation({ retry: false });
+  const [filled, setFilled] = useState<number>();
   const match = trpc.mMarket.drafts.matchCategories.useMutation({ retry: false });
   const create = trpc.mMarket.drafts.create.useMutation({ retry: false });
   const fill = trpc.mMarket.drafts.fill.useMutation({ retry: false });
@@ -945,6 +1029,16 @@ function DraftWorkspace({
   const started = useRef(false);
   const running = useRef<AbortController | undefined>(undefined);
   const [confirmation, setConfirmation] = useState<DraftSummary[]>();
+  const [slice, setSlice] = useState<"sample" | "priority" | "all">("all");
+  const options = useMemo(
+    () =>
+      draftAiOptions(
+        confirmation ?? [],
+        new Set(products.filter(blockedOffer).map((p) => p.productId)),
+      ),
+    [confirmation, products],
+  );
+  const approved = options[slice];
   const [retry, refresh] = useState(0);
   const mounted = useRef(false);
   const reload = useCallback(() => {
@@ -1054,7 +1148,7 @@ function DraftWorkspace({
   const queued = recoverable.filter((slot) => visibleIds.has(slot.productId));
   const waiting = (action: DraftAction) =>
     new Set(queued.filter((slot) => slot.action === action).map((slot) => slot.productId));
-  const toCreate = waiting("create");
+  const toCreate = new Set([...waiting("create"), ...waiting("prepare")]);
   const toCategorize = waiting("match");
   const toFill = waiting("fill");
   const members = visible.flatMap((product) => {
@@ -1070,13 +1164,16 @@ function DraftWorkspace({
     .map(({ productId }) => ({ productId, revision: 0 }));
   const eligible = visible.flatMap((p) => {
     const row = summaries?.get(p.productId);
-    return row && canFillDraft(row) && !toFill.has(p.productId) ? [row] : [];
+    return row && canFillDraft(row) && !toFill.has(p.productId) && !resolvedByReference(row)
+      ? [row]
+      : [];
   });
   const run = useCallback(
     async (action: DraftAction, targets: ReturnType<typeof asTarget>[]) => {
       if (running.current || !targets.length || !scope) return;
       const controller = new AbortController();
       running.current = controller;
+      if (action === "prepare") setFilled(0);
       setConfirmation(undefined);
       setStopping(false);
       setProblem("");
@@ -1089,7 +1186,13 @@ function DraftWorkspace({
           action,
           targets,
           signal: controller.signal,
-          execute: (items) => {
+          execute: async (items) => {
+            if (action === "prepare") {
+              const result = await prepare.mutateAsync({ targets: items });
+              if (mounted.current && running.current === controller)
+                setFilled((n) => (n ?? 0) + result.filled);
+              return;
+            }
             if (action === "create")
               return create.mutateAsync({ productIds: items.map((i) => i.productId) });
             if (action === "match") return match.mutateAsync({ targets: items });
@@ -1112,22 +1215,27 @@ function DraftWorkspace({
         running.current = undefined;
       }
     },
-    [scope, checkpoint, create, fill, match, reload],
+    [scope, checkpoint, prepare, create, fill, match, reload],
   );
   // Only a click on "Prepare" may create missing drafts. Never resume a paid action on mount.
   useEffect(() => {
     if (!autoPrepare || !summaries || !scope || started.current) return;
     started.current = true;
     const queuedIds = new Set(
-      checkpoint.filter((item) => item.action === "create").map((item) => item.productId),
+      resumeDrafts(checkpoint, new Set(products.map((p) => p.productId)), summaries).map(
+        (item) => item.productId,
+      ),
     );
-    const missing = products
-      .filter((p) => !summaries.has(p.productId) && !queuedIds.has(p.productId))
-      .map(({ productId }) => ({ productId, revision: 0 }));
-    if (missing.length) void run("create", missing);
+    const targets = products.flatMap(({ productId }) => {
+      const row = summaries.get(productId);
+      if (queuedIds.has(productId) || row?.stale || row?.photoCheck || row?.aiUsed) return [];
+      return [{ productId, revision: row?.revision ?? 0 }];
+    });
+    if (targets.length) void run("prepare", targets);
   }, [autoPrepare, summaries, scope, checkpoint, products, run]);
   const resume = (action: DraftAction, slots: DraftSlot[]) => {
     if (action === "fill") {
+      setSlice("all");
       setConfirmation(
         slots.flatMap(({ productId }) => {
           const row = summaries?.get(productId);
@@ -1173,6 +1281,10 @@ function DraftWorkspace({
                   ? t("otherPhoto", { sku: hint.photo.sku })
                   : t("candidate", { name: hint.maker?.manufacturer ?? "" })}
               </span>
+            ) : row.reference ? (
+              <span className="font-medium text-primary">
+                {t("candidate", { name: row.reference.manufacturer })}
+              </span>
             ) : row.photoMissing ? (
               t("photoMissing")
             ) : row.photoCheck ? (
@@ -1182,7 +1294,7 @@ function DraftWorkspace({
                   <span className="text-xs tabular-nums">{row.difference}</span>
                 ) : null}
               </span>
-            ) : row.categoryCheck && (row.aiUsed || !row.missing.length) ? (
+            ) : row.categoryCheck ? (
               t("categoryCheck")
             ) : row.templateCheck ? (
               t("templateCheck")
@@ -1230,7 +1342,10 @@ function DraftWorkspace({
                 disabled={!!progress}
                 title={t("one")}
                 aria-label={t("one") + " · " + p.sku}
-                onClick={() => setConfirmation([row])}
+                onClick={() => {
+                  setSlice("all");
+                  setConfirmation([row]);
+                }}
               >
                 <SparklesIcon className="h-4 w-4" aria-hidden />
               </Button>
@@ -1288,7 +1403,9 @@ function DraftWorkspace({
             ) : null}
             {members.length ? (
               <Button type="button" variant="secondary" onClick={() => setBrandsOpen(true)}>
-                {t("makers")}
+                {members.some((m) => m.row.reference)
+                  ? t("sourcesCount", { count: members.filter((m) => m.row.reference).length })
+                  : t("makers")}
               </Button>
             ) : null}
             {pending.length ? (
@@ -1300,7 +1417,10 @@ function DraftWorkspace({
               <Button
                 type="button"
                 variant={pending.length ? "secondary" : "primary"}
-                onClick={() => setConfirmation(eligible)}
+                onClick={() => {
+                  setSlice(eligible.length > 10 ? "sample" : "all");
+                  setConfirmation(eligible);
+                }}
               >
                 <SparklesIcon className="h-4 w-4" aria-hidden />
                 {t("fill", { count: eligible.length })}
@@ -1312,9 +1432,19 @@ function DraftWorkspace({
       <div>
         <h3 className="text-lg font-semibold tracking-tight">
           {t("title")}
-          {summaries ? " · " + summaries.size + " / " + products.length : ""}
+          {summaries
+            ? " · " +
+              summaries.size +
+              (summaries.size === products.length ? "" : " / " + products.length)
+            : ""}
         </h3>
-        <p className="mt-1 text-sm text-muted-foreground">{t("private")}</p>
+        <p className="mt-1 text-sm text-muted-foreground" role="status">
+          {filled !== undefined && !progress && summaries
+            ? filled
+              ? t("localResult", { count: filled })
+              : t("unchanged")
+            : t("private")}
+        </p>
       </div>
       {problem ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
@@ -1576,11 +1706,31 @@ function DraftWorkspace({
       >
         <DialogContent>
           <DialogHeader className="sm:pr-16">
-            <DialogTitle>{t("fill", { count: confirmation?.length ?? 0 })}</DialogTitle>
-            <DialogDescription>
-              {t("disclosure", { count: confirmation?.length ?? 0 })}
-            </DialogDescription>
+            <DialogTitle>{t("fill", { count: approved.length })}</DialogTitle>
+            <DialogDescription>{t("disclosure", { count: approved.length })}</DialogDescription>
           </DialogHeader>
+          {options.all.length > 1 ? (
+            <DialogBody className="py-4">
+              <Select value={slice} onValueChange={(value) => setSlice(value as typeof slice)}>
+                <SelectTrigger aria-label={t("aiScope")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {options.all.length > 10 ? (
+                    <SelectItem value="sample">
+                      {t("sample", { count: options.sample.length })}
+                    </SelectItem>
+                  ) : null}
+                  {options.priority.length > 0 && options.priority.length < options.all.length ? (
+                    <SelectItem value="priority">
+                      {t("priority", { count: options.priority.length })}
+                    </SelectItem>
+                  ) : null}
+                  <SelectItem value="all">{t("aiAll", { count: options.all.length })}</SelectItem>
+                </SelectContent>
+              </Select>
+            </DialogBody>
+          ) : null}
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => setConfirmation(undefined)}>
               {t("cancel")}
@@ -1588,7 +1738,7 @@ function DraftWorkspace({
             <Button
               type="button"
               onClick={() => {
-                if (confirmation) void run("fill", confirmation.map(asTarget));
+                if (confirmation && approved.length) void run("fill", approved.map(asTarget));
               }}
             >
               {t("confirm")}

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { draftBatchLimit, type DraftSummary } from "./mMarketDraft";
 
-export const draftActions = ["create", "match", "fill"] as const;
+export const draftActions = ["prepare", "create", "match", "fill"] as const;
 const batchSlot = z
   .object({
     action: z.enum(draftActions),
@@ -33,6 +33,19 @@ export const draftCheckpointKey = (organizationId: string, actorId: string) =>
 export const canFillDraft = (row: DraftSummary) =>
   !!row.missing.length && !row.stale && !row.photoCheck && !row.aiUsed;
 
+// The trial and the recommended selection use the SAME selection snapshot as
+// Prepare. Never let a photo pass silently broaden an operator's consent.
+export function draftAiOptions(rows: DraftSummary[], blocked: ReadonlySet<string>) {
+  const all = rows.filter(canFillDraft);
+  const priority = all.filter(
+    (row) =>
+      !row.categoryCheck && !row.templateCheck && !row.photoMissing && !blocked.has(row.productId),
+  );
+  const selected = new Set(priority.map((row) => row.productId));
+  const sample = [...priority, ...all.filter((row) => !selected.has(row.productId))].slice(0, 10);
+  return { sample, priority, all };
+}
+
 export function readDraftCheckpoint(key: string): DraftSlot[] {
   if (!key) return [];
   try {
@@ -63,6 +76,7 @@ export function resumeDrafts(
   return slots.filter(({ productId, action, revision }) => {
     if (!visible.has(productId)) return false;
     const row = drafts.get(productId);
+    if (action === "prepare") return row ? row.revision === revision && !row.stale : revision === 0;
     if (action === "create") return !row;
     if (!row || row.revision !== revision || row.stale) return false;
     return action === "match" ? row.canMatchCategory : canFillDraft(row);

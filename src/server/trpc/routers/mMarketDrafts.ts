@@ -16,6 +16,7 @@ import {
 } from "@/server/services/commerceAccess";
 import {
   createDrafts,
+  prepareDrafts,
   draftMatches,
   confirmDraftManufacturer,
   matchDraftCategories,
@@ -76,6 +77,20 @@ export const mMarketDraftRouter = router({
     await handle(assertMarketplaceFeature(ctx.draftScope.organizationId));
     return draftCategories;
   }),
+  prepare: scoped
+    .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-prepare" }))
+    .input(
+      z
+        .object({
+          targets: z
+            .array(target.extend({ revision: z.number().int().nonnegative() }))
+            .min(1)
+            .max(draftBatchLimit)
+            .refine((items) => new Set(items.map((t) => t.productId)).size === items.length),
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input }) => handle(prepareDrafts(ctx.draftScope, input))),
   matchCategories: scoped
     .use(rateLimit({ windowMs: 60000, max: 90, prefix: "mmarket-draft-match" }))
     .input(z.object({ targets }).strict())
@@ -89,6 +104,20 @@ export const mMarketDraftRouter = router({
           brand: z.string().trim().min(1).max(250),
           manufacturer: manufacturerInput,
           confirmed: z.literal(true),
+          references: z
+            .array(
+              z
+                .object({
+                  productId,
+                  sourceUrl: z.string().max(500),
+                  variant: z.string().max(250),
+                  color: z.string().max(250),
+                })
+                .strict(),
+            )
+            .min(1)
+            .max(draftBatchLimit)
+            .optional(),
         })
         .strict(),
     )

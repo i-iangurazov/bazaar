@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DraftSummary } from "@/lib/mMarketDraft";
 import {
+  draftAiOptions,
   draftCheckpointKey,
   readDraftCheckpoint,
   resumeDrafts,
@@ -32,6 +33,30 @@ describe("MMarket draft batch recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it("prioritizes eligible photo drafts without broadening a selection or resuming a changed draft", () => {
+    const rows = targets(16).map((t) => ({ ...summary(t.productId), categoryCheck: false }));
+    rows[0].aiUsed = true;
+    rows[1].photoCheck = true;
+    rows[2].stale = true;
+    rows[3].templateCheck = true;
+    const selected = draftAiOptions(rows, new Set(["item-4"]));
+    expect(selected.priority).toEqual(rows.slice(5));
+    expect(selected.sample).toEqual(rows.slice(5, 15));
+    expect(selected.all).toEqual(rows.slice(3));
+    const slots = rows
+      .slice(0, 3)
+      .map(({ productId }, i) => ({ productId, revision: i, action: "prepare" as const }));
+    expect(
+      resumeDrafts(
+        slots,
+        new Set(slots.map((t) => t.productId)),
+        new Map([
+          [rows[1].productId, rows[1]],
+          [rows[2].productId, rows[2]],
+        ]),
+      ),
+    ).toEqual(slots.slice(0, 2));
+  });
   it("stores only scoped identifiers, never provider authorizations or raw errors", async () => {
     const storage = new Map<string, string>();
     vi.stubGlobal("sessionStorage", {

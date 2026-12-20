@@ -30,10 +30,13 @@ import {
 } from "./mMarketCatalogFields";
 import {
   catalogCategory,
+  localCatalogCategory,
   proposeCatalogCategory,
   requiresCategoryContext,
 } from "./mMarketDraftCatalog";
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
+import { localDraftFacts } from "./mMarketLocalFacts";
+import { publicDraftReference } from "./mMarketPublicReferences";
 import { possibleBrand } from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
 import { normalizeProductImageUrl } from "./productImageStorage";
@@ -184,11 +187,20 @@ type DraftTemplates = Awaited<ReturnType<typeof templates>>;
 const draftCategory = (name: string, id?: number | null) =>
   id == null && requiresCategoryContext(name) ? null : catalogCategory(name, id);
 
+// A local pass may fill a model but leave a broad source category. Keep that
+// label replaceable by a later photo match until a human saves a revision.
+function untouched(draft: MMarketDraft) {
+  return (
+    draft.revision === 1 ||
+    (!!draft.review && draftReview.parse(draft.review).localRevision === draft.revision)
+  );
+}
+
 function inheritedCategory(draft: MMarketDraft, source: Source, { labels }: DraftTemplates) {
   const origin = source.category?.trim();
   // Older imports sometimes kept the original label only in the initial revision.
   return (
-    draft.revision === 1 &&
+    untouched(draft) &&
     draft.categoryId == null &&
     (!origin || draft.category === origin) &&
     !draftCategory(draft.category) &&
@@ -265,19 +277,22 @@ export async function readDraftSnapshot(scope: Scope, ids: string[], tx: Prisma.
 }
 
 export async function listDrafts(scope: Scope, ids: string[]) {
-  const items = await sources(scope, ids);
+  const items = await sources(scope, ids, prisma, await mappedProducts(scope, prisma));
   const options = await templates(scope.organizationId);
-  return items.flatMap(({ draft, stale, source }) =>
-    draft
+  return items.flatMap((item) => {
+    const { draft, stale, source } = item;
+    const lead = referenceFor(item);
+    return draft
       ? [
           {
             ...summary(draft, stale, options, source),
+            ...(lead ? { ...lead, canConfirmMaker: true } : {}),
             thumbnail:
               draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null,
           },
         ]
-      : [],
-  );
+      : [];
+  });
 }
 
 export async function readDraft(scope: Scope, id: string) {
@@ -386,6 +401,161 @@ export async function createDrafts(scope: Scope, ids: string[]) {
     skipDuplicates: true,
   });
   return { created: count };
+}
+
+type CatalogItem = Awaited<ReturnType<typeof sources>>[number];
+
+// Local preparation and the paid photo pass are deliberately separate. This path
+// has no provider and can only create or fill marketplace listings.
+function localContent(item: CatalogItem, options: DraftTemplates) {
+  const { source, draft, stale, barcodes, variants } = item;
+  if (
+    draft &&
+    (stale ||
+      draft.revision !== 1 ||
+      draft.aiAt ||
+      draft.review ||
+      draft.makerConfirmation ||
+      !available(draft) ||
+      draft.listingTitle ||
+      draft.photoUrls.length)
+  )
+    return null;
+  const initial = draft
+    ? contentOf(draft)
+    : getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
+  const categoryId = draft ? draft.categoryId : (draftCategory(initial.category)?.id ?? null);
+  if (variants?.length) return draft ? null : { ...initial, categoryId };
+  const canClassify =
+    !initial.category ||
+    (draft
+      ? inheritedCategory(draft, source, options)
+      : !categoryId && !options.labels.has(initial.category));
+  const facts = localDraftFacts(source.name, canClassify ? { ...initial, category: "" } : initial);
+  const ref = publicDraftReference(source.name, initial, barcodes?.map((b) => b.value) ?? []);
+  const content = { ...initial };
+  for (const field of ["type", "model", "description", "color"] as const) {
+    if (content[field]) continue;
+    // Retailer colors are offered alongside their sources for explicit review.
+    const exact = field === "color" && ref?.colorSources ? "" : ref?.[field];
+    const value = exact || facts[field];
+    if (value && draftContent.shape[field].safeParse(value).success) content[field] = value;
+  }
+  let leaf = null;
+  if (canClassify) {
+    leaf = facts.category
+      ? draftCategory(facts.category)
+      : localCatalogCategory(source.name, content.type);
+    if (!leaf && ref?.type.endsWith("шланг для стиральной машины"))
+      leaf = catalogCategory("Аксессуары и расходники для стиральных и сушильных машин", 3087);
+    if (!leaf && content.type) {
+      const suggestion = proposeCatalogCategory(source.name, content.type, "");
+      if (suggestion && !requiresCategoryContext(suggestion.name)) leaf = suggestion;
+    }
+    if (leaf) content.category = leaf.name;
+  }
+  if (draft && !draftFields.some((key) => content[key] !== draft[key]) && !leaf) return null;
+  return { ...content, categoryId: leaf?.id ?? categoryId };
+}
+
+export async function prepareDrafts(scope: Scope, { targets }: DraftBatch) {
+  const revisions = new Map(targets.map((t) => [t.productId, t.revision]));
+  const { organizationId, userId } = scope;
+  return prisma.$transaction(
+    async (tx) => {
+      const items = await sources(
+        scope,
+        targets.map((t) => t.productId),
+        tx,
+        await mappedProducts(scope, tx),
+      );
+      const options = await templates(organizationId, tx);
+      const creates: Prisma.MMarketDraftCreateManyInput[] = [];
+      let updated = 0,
+        filled = 0;
+      for (const item of items) {
+        const { draft, source, hash } = item;
+        if ((draft?.revision ?? 0) !== revisions.get(source.id)) throw conflict();
+        const result = localContent(item, options);
+        if (!result) continue;
+        const before =
+          draft ?? getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
+        if (draftFields.some((k) => result[k] !== before[k])) filled++;
+        const data = { ...result, sourceHash: hash, updatedById: userId };
+        if (!draft) {
+          creates.push({ ...data, organizationId, productId: source.id });
+          continue;
+        }
+        const saved = await tx.mMarketDraft.updateMany({
+          where: {
+            organizationId,
+            productId: source.id,
+            revision: draft.revision,
+            sourceHash: draft.sourceHash,
+            OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }],
+          },
+          data: {
+            ...data,
+            revision: { increment: 1 },
+            review: {
+              localRevision: draft.revision + 1,
+              brand: "",
+              makerSource: "",
+              categoryHint: "",
+              checks: [],
+            },
+          },
+        });
+        if (!saved.count) throw conflict();
+        updated++;
+      }
+      if (creates.length) {
+        const saved = await tx.mMarketDraft.createMany({ data: creates, skipDuplicates: true });
+        if (saved.count !== creates.length) throw conflict();
+      }
+      return { created: creates.length, updated, filled };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15000 },
+  );
+}
+
+// Never trust a client supplied URL or a brand alone. Reconstruct the exact
+// evidence on both list and confirmation, including barcode-locked pack sizes.
+function referenceFor({ draft, source, stale, variants, barcodes }: CatalogItem) {
+  if (
+    !draft ||
+    stale ||
+    variants?.length ||
+    draft.photoUrls.length ||
+    draft.listingTitle ||
+    draft.makerConfirmation ||
+    !draft.model
+  )
+    return;
+  const ref = publicDraftReference(
+    source.name,
+    contentOf(draft),
+    barcodes?.map((b) => b.value) ?? [],
+  );
+  if (!ref?.manufacturer || !canConfirm(draft, stale, ref.brand)) return;
+  const review = draft.review ? draftReview.parse(draft.review) : null;
+  if (
+    review &&
+    (review.checks.length ||
+      (review.brand && draftBrandKey(review.brand) !== draftBrandKey(ref.brand)))
+  )
+    return;
+  const color = !draft.color && ref.colorSources?.length ? ref.color : "";
+  return {
+    brand: draftBrandKey(ref.brand),
+    reference: {
+      manufacturer: ref.manufacturer,
+      variant: ref.variant,
+      sourceUrl: ref.sourceUrl,
+      color,
+      colorSources: color ? (ref.colorSources ?? []) : [],
+    },
+  };
 }
 
 type Target = { productId: string; revision: number };
@@ -574,9 +744,7 @@ export async function fillDraft(scope: Scope, target: Target) {
       // Even an incomplete manual description belongs to the editor.
       if (
         !content[key] ||
-        (key === "description" &&
-          draft.revision === 1 &&
-          content[key] === source.description?.trim())
+        (key === "description" && untouched(draft) && content[key] === source.description?.trim())
       ) {
         if (proposal.content[key]) content[key] = proposal.content[key];
       }
@@ -644,7 +812,12 @@ function makerReference(draft: MMarketDraft, hash: string) {
 type DraftBatch = { targets: Target[] };
 export async function confirmDraftManufacturer(
   scope: Scope,
-  input: DraftBatch & { brand: string; manufacturer: string; confirmed: true },
+  input: DraftBatch & {
+    brand: string;
+    manufacturer: string;
+    confirmed: true;
+    references?: { productId: string; sourceUrl: string; variant: string; color: string }[];
+  },
   entry?: ReviewedCatalogueEntry,
 ) {
   if (input.confirmed !== true) throw conflict();
@@ -662,21 +835,82 @@ export async function confirmDraftManufacturer(
         scope,
         input.targets.map((t) => t.productId),
         tx,
+        input.references ? await mappedProducts(scope, tx) : undefined,
       );
-      for (const { source, draft, stale, hash } of items) {
+      const refs = new Map(input.references?.map((r) => [r.productId, r]));
+      if (
+        input.references &&
+        (entry || refs.size !== items.length || input.references.length !== items.length)
+      )
+        throw conflict();
+      const at = new Date();
+      for (const item of items) {
+        const { source, draft, stale, hash } = item;
         if (
           !draft ||
           revisions.get(source.id) !== draft.revision ||
-          !canConfirm(draft, stale, brand) ||
+          !canConfirm(draft, stale, brand)
+        )
+          throw conflict();
+        const leaf = draftCategory(draft.category, draft.categoryId);
+        if (input.references) {
+          const lead = referenceFor(item),
+            supplied = refs.get(source.id);
+          if (
+            !lead ||
+            !supplied ||
+            lead.brand !== brand ||
+            lead.reference.manufacturer !== manufacturer ||
+            supplied.sourceUrl !== lead.reference.sourceUrl ||
+            supplied.variant !== lead.reference.variant ||
+            supplied.color !== lead.reference.color
+          )
+            throw conflict();
+          const proof = {
+            sourceUrl: supplied.sourceUrl,
+            variant: supplied.variant,
+            model: draft.model,
+            sourceHash: hash,
+          };
+          const saved = await tx.mMarketDraft.updateMany({
+            where: {
+              organizationId: scope.organizationId,
+              productId: source.id,
+              revision: draft.revision,
+              manufacturer: "",
+              OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: at } }],
+            },
+            data: {
+              manufacturer,
+              updatedById: scope.userId,
+              revision: { increment: 1 },
+              ...(supplied.color ? { color: supplied.color } : {}),
+              makerConfirmation: {
+                brand,
+                manufacturer,
+                by: scope.userId,
+                at: at.toISOString(),
+                ...(leaf
+                  ? { catalogue: catalogueEntry.parse({ ...proof, categoryId: leaf.id }) }
+                  : { reference: proof }),
+                ...(supplied.color
+                  ? { color: supplied.color, colorSources: lead.reference.colorSources }
+                  : {}),
+              },
+            },
+          });
+          if (saved.count !== 1) throw conflict();
+        } else if (
           brandOf(draft, source.name) !== brand ||
           (entry &&
             (entry.sourceHash !== hash ||
               entry.model !== draft.model ||
-              draftCategory(draft.category, draft.categoryId)?.id !== entry.categoryId))
+              leaf?.id !== entry.categoryId))
         )
           throw conflict();
       }
-      const at = new Date();
+      if (input.references) return { updated: items.length };
+
       const result = await tx.mMarketDraft.updateMany({
         where: {
           organizationId: scope.organizationId,
