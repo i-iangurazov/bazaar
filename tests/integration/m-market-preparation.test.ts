@@ -198,7 +198,10 @@ describeDb("MMarket catalog preparation", () => {
     const find = (id: string) => all.rows.find((row) => row.productId === id);
     expect(find(product.id)).toMatchObject({
       price: null,
-      branchOffers:expect.arrayContaining([expect.objectContaining({storeId:store.id,price:125,quantity:4}),expect.objectContaining({storeId:secondStore.id,price:121,quantity:6})]),
+      branchOffers: expect.arrayContaining([
+        expect.objectContaining({ storeId: store.id, price: 125, quantity: 4 }),
+        expect.objectContaining({ storeId: secondStore.id, price: 121, quantity: 6 }),
+      ]),
       storeIds: expect.arrayContaining([store.id, secondStore.id]),
       barcodes: ["0012345678"],
       missingPhotos: 0,

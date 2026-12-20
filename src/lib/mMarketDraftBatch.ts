@@ -5,7 +5,7 @@ export const draftActions = ["create", "match", "fill"] as const;
 const batchSlot = z
   .object({
     action: z.enum(draftActions),
-    productId: z.string().min(1).max(100),
+    productId: z.string().min(1).max(200),
     revision: z.number().int().nonnegative(),
     issue: z
       .enum([

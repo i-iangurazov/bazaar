@@ -2103,7 +2103,12 @@
       "duplicate": "Multiple stores use the same ID · {ids}",
       "missing": "Stores without an ID are excluded · {count}",
       "id": "Branch ID · {name}",
-      "newToken": "Enter the token for the new environment to switch."
+      "newToken": "Enter the token for the new environment to switch.",
+      "paused": "Review paused · {count} unavailable listings",
+      "outside": "Outside this assortment",
+      "prior": "Previously sent",
+      "unselect": "Deselect · {sku} · {store}",
+      "reset": "Reset"
     },
     "batch": {
       "auto": "Autofilled",
@@ -2163,8 +2168,8 @@
       "inherit": "From product",
       "links": "One direct HTTPS link per line. Leave blank to use original photos.",
       "restore": "Restore original title and photos",
-      "isolated": "Only M‑market listings change. Bazaar prices and stock are read-only.",
-      "review": "Review all · {count}",
+      "isolated": "Bazaar prices and stock are read-only.",
+      "review": "Review all branches · {count} listings",
       "unavailable": "Out of stock",
       "limited": "Export requires access to every connected branch.",
       "omitted": "Missing previous branch listings · {count}. Export blocked.",
@@ -2282,7 +2287,7 @@
       "needsPhotos": "Need photos"
     },
     "search": "Find a product",
-    "searchPlaceholder": "Name, SKU or barcode",
+    "searchPlaceholder": "Name, SKU or code",
     "branch": "Branch",
     "allBranches": "All branches",
     "category": "Category",
@@ -2360,7 +2365,8 @@
       "changeModeHint": "Use a new token to switch modes.",
       "administrator": "An administrator with access to all stores can manage the token.",
       "localCheckHelp": "Bazaar checks for a saved token and branch links. Exchange results appear in the export history.",
-      "confirmClear": "New exports will pause until you save a new token. A request already sent to MMarket may finish. Branch links and export history are kept."
+      "confirmClear": "New exports will pause until you save a new token. A request already sent to MMarket may finish. Branch links and export history are kept.",
+      "endpoint": "Endpoint: {endpoint}"
     },
     "branches": {
       "title": "Link branches",
@@ -2537,7 +2543,8 @@
       "reviewUnnamedProduct": "Unnamed product",
       "reviewProductSku": "SKU {sku}",
       "reviewOpenProduct": "Open product card {name}",
-      "reviewOpenProducts": "Showing {count, number} of {total, number}. Open products"
+      "reviewOpenProducts": "Showing {count, number} of {total, number}. Open products",
+      "disabledFailed": "Resolve the validation errors before sending."
     },
     "history": {
       "title": "Export history",

@@ -96,7 +96,12 @@ const loadPhotoLinks = (
 
 type Offer = {
   price: number | null;
-  branches: { storeId: string; quantity: number | null; price: number | null; hasVariantStock: boolean }[];
+  branches: {
+    storeId: string;
+    quantity: number | null;
+    price: number | null;
+    hasVariantStock: boolean;
+  }[];
   images: string[];
   stock: { branch_id: string; quantity: number | null }[];
 };
@@ -245,10 +250,18 @@ export async function withPreparationSnapshot<T>(
           const storePrices = new Map(
             product.storePrices.map(({ storeId, priceKgs }) => [storeId, priceKgs]),
           );
-          const branchOffer = (item: {storeId:string; quantity:number|null; hasVariantStock?:boolean}) => ({
+          const branchOffer = (item: {
+            storeId: string;
+            quantity: number | null;
+            hasVariantStock?: boolean;
+          }) => ({
             storeId: item.storeId,
             quantity: item.quantity,
-            price: sellingPrice(product.id, item.storeId, storePrices.get(item.storeId) ?? product.basePriceKgs),
+            price: sellingPrice(
+              product.id,
+              item.storeId,
+              storePrices.get(item.storeId) ?? product.basePriceKgs,
+            ),
             hasVariantStock: item.hasVariantStock ?? false,
           });
           const available = stock.map(branchOffer);
@@ -264,9 +277,14 @@ export async function withPreparationSnapshot<T>(
           if (media?.hasInvalid) issues.push("invalidPhotoLinks");
 
           offers.set(product.id, {
-            price: issues.includes("priceConflict") || issues.includes("missingPrice") ? null : prices[0] ?? null,
-            branches: [...available, ...(inactiveStock.get(product.id) ?? []).map(branchOffer)]
-              .sort((a,b) => a.storeId.localeCompare(b.storeId)),
+            price:
+              issues.includes("priceConflict") || issues.includes("missingPrice")
+                ? null
+                : (prices[0] ?? null),
+            branches: [
+              ...available,
+              ...(inactiveStock.get(product.id) ?? []).map(branchOffer),
+            ].sort((a, b) => a.storeId.localeCompare(b.storeId)),
             images: [...(media?.direct ?? [])],
             stock: stock
               .map((item) => ({ branch_id: branches.get(item.storeId)!, quantity: item.quantity }))

@@ -263,6 +263,9 @@ describeDb("MMarket private drafts", () => {
   it("rejects unmapped, foreign, restricted and injected targets without partial writes", async () => {
     const { api, ids, staffUser, product, store } = await setup();
     await expect(callerFor(staffUser).drafts.list(ids)).rejects.toThrow();
+    await expect(callerFor(staffUser).drafts.summaries(ids)).rejects.toThrow();
+    await expect(api.summaries(ids)).resolves.toEqual([]);
+    await expect(api.summaries({ productIds: [product.id, "foreign"] })).rejects.toThrow();
     await expect(api.create({ productIds: [product.id, "foreign"] })).rejects.toThrow();
     await expect(api.create({ ...ids, price: 0 } as typeof ids)).rejects.toThrow();
     await prisma.storeProduct.updateMany({

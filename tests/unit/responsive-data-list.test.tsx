@@ -104,3 +104,24 @@ it("keeps compact controls only when pagination can change the results", async (
   await waitFor(() => expect(screen.getAllByText("1")).toHaveLength(2));
   expect(screen.queryByRole("button", { name: "pagination.previous" })).toBeNull();
 });
+
+it("scrolls only on actual page changes, even with StrictMode effect replay", () => {
+  const scroll = vi.fn();
+  const before = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scroll;
+  const list = (page: number) => (
+    <React.StrictMode>
+      {React.cloneElement(renderServerPaginatedList(vi.fn(), page), {
+        scrollToTopOnPageChange: true,
+      })}
+    </React.StrictMode>
+  );
+  try {
+    const view = render(list(1));
+    expect(scroll).not.toHaveBeenCalled();
+    view.rerender(list(2));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  } finally {
+    Element.prototype.scrollIntoView = before;
+  }
+});

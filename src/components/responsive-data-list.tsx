@@ -58,7 +58,6 @@ export const ResponsiveDataList = <T,>({
   const tCommon = useTranslations("common");
   const list = useMemo(() => items ?? [], [items]);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const didMountRef = useRef(false);
   const isServerPagination =
     typeof onPageChange === "function" &&
     typeof onPageSizeChange === "function" &&
@@ -70,6 +69,7 @@ export const ResponsiveDataList = <T,>({
   const pageSize = isServerPagination ? defaultPageSize : internalPageSize;
   const previousPageSizeRef = useRef(pageSize);
   const page = isServerPagination ? Math.max(1, externalPage ?? 1) : internalPage;
+  const previousPage = useRef(page);
 
   useEffect(() => {
     if (isServerPagination) {
@@ -118,13 +118,9 @@ export const ResponsiveDataList = <T,>({
   }, [isServerPagination, onPageChange, page, totalCount, totalPages]);
 
   useEffect(() => {
-    if (!scrollToTopOnPageChange) {
-      return;
-    }
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
+    const changed = previousPage.current !== page;
+    previousPage.current = page;
+    if (!changed || !scrollToTopOnPageChange) return;
     containerRef.current?.scrollIntoView({
       behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
         ? "instant"

@@ -27,28 +27,61 @@ export const catalogCategory = (name: string, id?: number | null) => {
 
 // These names are leaves in unrelated subtrees (auto parts and billiards).
 // Keep explicit per-listing choices, never import a path from the label alone.
-const ambiguous = new Set(["Электрика","Освещение"].map(normalizeSpecLabel));
-export const requiresCategoryContext = (name:string) => ambiguous.has(normalizeSpecLabel(name));
+const ambiguous = new Set(
+  [
+    "Электрика",
+    "Освещение",
+    "Тройники",
+    "Удлинители",
+    "Цепи",
+    "Фильтры",
+    "Клей",
+    "Перчатки",
+    "Вешалки",
+  ].map(normalizeSpecLabel),
+);
+export const requiresCategoryContext = (name: string) => ambiguous.has(normalizeSpecLabel(name));
 
 // Require both an independent type and an unambiguous product title.
 // Leaf IDs and names must still agree with the bundled tree.
 const families = [
-  ["Комбинированный ключ", /^комбинированный (?:рожковый|накидной) ключ(?: |$)/u,3918,"Рожковые и накидные ключи"],
-  ["Сифон", /^сифон(?:ы)? (?:для )?(?:ванн|раковин|душев|мойк|умывальник)/u,3946,"Сифоны, трапы, донные клапаны"],
-  ["Бита", /^бита (?:двусторонн|[0-9]+[хx×][0-9]+ *мм|ph[0-9]|pz[0-9]|torx)/u,3903,"Биты"],
-  ["Сверло", /^сверло по (?:бетону|металлу|кафел|дереву|стеклу|керамике)/u,3905,"Сверла"],
+  [
+    "Комбинированный ключ",
+    /^комбинированный (?:рожковый|накидной) ключ(?: |$)/u,
+    3918,
+    "Рожковые и накидные ключи",
+  ],
+  [
+    "Сифон",
+    /^сифон(?:ы)? (?:для )?(?:ванн|раковин|душев|мойк|умывальник)/u,
+    3946,
+    "Сифоны, трапы, донные клапаны",
+  ],
+  [
+    "Бита",
+    /^бита (?:насадка|двусторонн|[0-9]+[хx×][0-9]+ *мм|ph[0-9]|pz[0-9]|torx)/u,
+    3903,
+    "Биты",
+  ],
+  ["Сверло", /^сверло по (?:бетону|металлу|кафел|дереву|стеклу|керамике)/u, 3905, "Сверла"],
 ] as const;
 
 // Compare complete leaf names, not individual comma fragments such as "маски" in diving equipment.
 // A broad family word (e.g. a cosmetic mask) must not match unrelated protective equipment.
-const indexed = draftCategories.filter(c=>!requiresCategoryContext(c.name)).map((c) => ({ c, terms: categoryTerms(c.name) }));
+const indexed = draftCategories
+  .filter((c) => !requiresCategoryContext(c.name))
+  .map((c) => ({ c, terms: categoryTerms(c.name) }));
 export function proposeCatalogCategory(title: string, type: string, hint: string) {
   const titleKeys = new Set(categoryTerms(title));
   const seen = new Set(categoryTerms(type + " " + hint));
   const text = title.toLowerCase().replace(/ё/g, "е");
-  for(const [kind,pattern,id,leaf] of families){
-     if(normalizeSpecLabel(type)===normalizeSpecLabel(kind)&&pattern.test(text.trim())) return catalogCategory(leaf,id);
+  for (const [kind, pattern, id, leaf] of families) {
+    if (normalizeSpecLabel(type) === normalizeSpecLabel(kind) && pattern.test(text.trim()))
+      return catalogCategory(leaf, id);
   }
+  // An accessory often names the parent device more precisely than itself.
+  if (/^(?:креплени|подставк|антивибрационн|чехол|запчаст|ремкомплект|насадк)/u.test(text.trim()))
+    return null;
   const evidence = (type + " " + hint).toLowerCase().replace(/ё/g, "е");
   if (
     /(?:^|[^а-я])т[еэ]н(?:[^а-я]|$)/u.test(text) &&
@@ -63,6 +96,9 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
     .map((s) => categoryTerms(s.split(/\s+для\s+/iu)[0])[0])
     .filter(Boolean);
   const matches = indexed.filter(({ terms, c }) => {
+    if (/^(?:аксессуары|расходники|комплектующие|запчасти) /iu.test(c.name)) return false;
+    if (c.id === 3903 || (c.id === 3904 && !/бур по (?:бетону|камню|кирпичу)/u.test(text)))
+      return false;
     if (!terms.length || !terms.every((t) => seen.has(t)) || !terms.some((t) => titleKeys.has(t)))
       return false;
     if (terms.length === 1 && !primary.includes(terms[0])) return false;

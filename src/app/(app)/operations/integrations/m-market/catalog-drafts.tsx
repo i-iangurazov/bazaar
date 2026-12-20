@@ -50,6 +50,7 @@ import {
   type ListingFields,
   type DraftContent,
   type DraftSummary,
+  draftReadLimit,
   type DraftReview,
 } from "@/lib/mMarketDraft";
 import { fromSupplier, reviewKeys, referenceColumns, type MatchRecord } from "@/lib/mMarketMatches";
@@ -72,7 +73,6 @@ type RecordView = DraftSummary & {
   inheritedPhotos: string[];
   review: DraftReview | null;
 };
-const batchSize = 100;
 
 type CategoryOption = NonNullable<RecordView["categoryOption"]>;
 const searchKey = (value: string) => value.toLocaleLowerCase("ru").replace(/ё/g, "е").trim();
@@ -957,13 +957,12 @@ function DraftWorkspace({
     const load = async () => {
       const next = new Map<string, DraftSummary>();
       try {
-        for (let start = 0; start < products.length; start += batchSize) {
+        for (let start = 0; start < products.length; start += draftReadLimit) {
           if (!active) return;
-          const productIds = products.slice(start, start + batchSize).map((row) => row.productId);
-          const rows = await utils.mMarket.drafts.list.fetch(
-            { productIds },
-            { staleTime: 0, retry: false },
-          );
+          const productIds = products
+            .slice(start, start + draftReadLimit)
+            .map((row) => row.productId);
+          const rows = await utils.client.mMarket.drafts.summaries.mutate({ productIds });
           for (const row of rows) next.set(row.productId, row);
         }
         if (active) setSummaries(next);
@@ -971,7 +970,7 @@ function DraftWorkspace({
         if (active) setProblem(t("loadError"));
       }
     };
-    void load();
+    void Promise.resolve().then(load);
     return () => {
       active = false;
       mounted.current = false;

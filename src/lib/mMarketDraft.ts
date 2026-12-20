@@ -74,6 +74,7 @@ export const manufacturerInput = z
         v,
       ),
   );
+export const draftReadLimit = 500;
 export const draftBatchLimit = 150;
 
 // Channel-only overrides. Blank title / empty images restore inheritance.

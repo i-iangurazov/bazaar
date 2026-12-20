@@ -20,9 +20,13 @@ Optional fields are omitted if absent (`discount`, `similar_products_sku`) and a
 
 ## Branch review
 
-Choose Check branches in drafts to check all accessible mapped stores together, regardless of search or editor filters. One SKU carries one unmodified price and a quantity per branch. Different prices, ambiguous variants, stale drafts, unresolved photo checks and quantities that would be truncated require review. The comparison uses the local export history to flag missing product and store pairs. That history cannot detect a renamed SKU, a changed mapping or products added externally. Reconcile the exact seller catalog before any submission. See the [MMarket import rules](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532) for the effect of omissions.
+Review covers every mapped store independently of search and filters. A product in six stores is one channel listing with six distinct offers. The totals for items, branch offers, selected offers and eligible offers answer different questions. Keep a single unmodified price per SKU and exact quantities per branch. Resolve different prices, missing prices, ambiguous variants, stale drafts, unresolved photo checks and quantities that would be truncated before sending. Do not choose a store price by order or aggregate different stores.
 
-The comparison reads draft data only for review. It never uploads images, contacts the seller portal or submits the preview. Photo links are checked for format locally. Actual image conversion and seller acceptance are separate checks.
+Use a complete statement of the seller catalog, including listings created outside Bazaar. The operator must verify the organization, seller account, export time and coverage. Normalize the file locally to UTF-8 CSV with the header `sku,branch_id,quantity,price`, one row per pair, integer quantities, prices with up to two decimals and identifiers preserved as text. The limits are 10,000 pairs and 1 MiB. Use a fresh file (up to 30 minutes) captured after the last relevant attempt. File modification time cannot prove the source or completeness of the file. This is a manual attestation. For a first import with no history, an explicitly confirmed empty seller account is allowed.
+
+Check added, changed, unchanged and omitted pairs. The server checks recorded sends as well as seller data. An omitted offer can lose availability. Resolve omissions or uncertain earlier sends and repeat review before confirming, even for ready-only export. If identity, branch mappings, content or commercial data change, request a fresh preview. The review itself does not send to the seller or upload photos. It cannot establish moderation. A submission can update remote price and availability and requires separate, explicit approval of the full payload.
+
+Progress for interrupted preparation is scoped to the current operator and organization in browser session storage when available. Resume and retry only outstanding items. An AI operation requires separate consent. After a delivery timeout or ambiguous result, check the seller portal, obtain a new complete statement and reconcile before retrying. Do not retry a send automatically.
 
 ## Draft preparation
 
@@ -40,7 +44,7 @@ Drafts are scoped to the organization and accessible mapped stores. Draft action
 
 ## Photo previews and export
 
-In the MMarket integration, select the product thumbnail to see its outgoing category and square JPEG copies. This step does not send the catalog. Export also prepares these copies automatically, including when nobody opened the preview. The cover comes first. Bazaar honours camera orientation and fits each full image onto a white 1200 × 1200 canvas. It keeps product photos, prices, stock and other channels unchanged.
+In the MMarket integration, select the product thumbnail to see its outgoing category and square JPEG copies. This step does not send the catalog. Export also prepares these copies automatically, including when nobody opened the preview. The cover comes first. Bazaar honours camera orientation and fits each full image onto a white 1200 × 1200 canvas. This conversion preserves source photos and business records in Bazaar.
 
 Preflight checks distinct direct URLs. The worker verifies the actual raster and requires at least one rendered image and removes duplicates without padding. If a photo fails to load, decode or save to public HTTPS storage, the worker stops before the marketplace request. The job report identifies the SKU and, where applicable, the photo number. Correct the input in Bazaar and check the preview again. Managed copies live in the organization’s dedicated `products/mmarket-v1` prefix. Mutable external URLs are read again at export.
 

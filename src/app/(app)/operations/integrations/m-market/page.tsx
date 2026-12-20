@@ -77,9 +77,9 @@ const MMarketSettingsPage = () => {
   const role = session?.user?.role ?? "STAFF";
   const canView = role === "ADMIN" || role === "MANAGER";
   const settingsQuery = trpc.mMarket.settings.useQuery(undefined, { enabled: canView });
-  const canEdit = canView && settingsQuery.data?.canConfigure===true;
-  const {confirm,confirmDialog}=useConfirmDialog();
-  const b=useTranslations("mMarketDrafts.branches");
+  const canEdit = canView && settingsQuery.data?.canConfigure === true;
+  const { confirm, confirmDialog } = useConfirmDialog();
+  const b = useTranslations("mMarketDrafts.branches");
   const jobsQuery = trpc.mMarket.jobs.useQuery(
     { limit: 100 },
     {
@@ -192,7 +192,15 @@ const MMarketSettingsPage = () => {
     if (!canEdit) {
       return;
     }
-    if(!await confirm({title:t("connection.clearToken"),description:b("disconnect"),confirmLabel:t("connection.clearToken"),confirmVariant:"danger"}))return;
+    if (
+      !(await confirm({
+        title: t("connection.clearToken"),
+        description: b("disconnect"),
+        confirmLabel: t("connection.clearToken"),
+        confirmVariant: "danger",
+      }))
+    )
+      return;
     setShowApiToken(false);
     saveConnectionMutation.mutate({
       environment: settingsQuery.data?.integration.environment ?? environment,
@@ -201,9 +209,11 @@ const MMarketSettingsPage = () => {
   };
 
   const hasToken = Boolean(settingsQuery.data?.integration.hasToken);
-  const values = (settingsQuery.data?.stores??[]).map(s=>branchMappings[s.storeId]?.trim()??"").filter(Boolean);
-  const duplicates = new Set(values.filter((v,i)=>values.indexOf(v)!==i));
-  const missing=(settingsQuery.data?.stores.length??0)-values.length;
+  const values = (settingsQuery.data?.stores ?? [])
+    .map((s) => branchMappings[s.storeId]?.trim() ?? "")
+    .filter(Boolean);
+  const duplicates = new Set(values.filter((v, i) => values.indexOf(v) !== i));
+  const missing = (settingsQuery.data?.stores.length ?? 0) - values.length;
   const handleSaveMappings = () => {
     if (!canEdit || hasActiveExportJob || duplicates.size || !settingsQuery.data?.stores) {
       return;
@@ -268,6 +278,7 @@ const MMarketSettingsPage = () => {
           key={session?.user?.organizationId}
           busy={hasActiveExportJob}
           connected={hasToken}
+          allowReview={canEdit}
           configure={() => setTab("connection")}
           exported={() => {
             void jobsQuery.refetch();
@@ -287,7 +298,17 @@ const MMarketSettingsPage = () => {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {!hasToken?<Button variant="link" asChild><a href="https://crm.m-market.kg/register" target="_blank" rel="noreferrer noopener">{b("register")} ↗</a></Button>:null}
+              {!hasToken ? (
+                <Button variant="link" asChild>
+                  <a
+                    href="https://crm.m-market.kg/register"
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    {b("register")} ↗
+                  </a>
+                </Button>
+              ) : null}
               <FormGrid className="min-w-0 [&>*]:min-w-0">
                 <div className="space-y-1.5">
                   <p className="text-xs text-muted-foreground">{t("connection.environment")}</p>
@@ -295,7 +316,9 @@ const MMarketSettingsPage = () => {
                     value={environment}
                     onValueChange={(value) => {
                       cancelTokenEdit();
-                      setEditingToken(hasToken && value !== settingsQuery.data?.integration.environment);
+                      setEditingToken(
+                        hasToken && value !== settingsQuery.data?.integration.environment,
+                      );
                       setEnvironment(value as MMarketEnvironment);
                     }}
                     disabled={!canEdit || hasActiveExportJob || saveConnectionMutation.isLoading}
@@ -321,9 +344,12 @@ const MMarketSettingsPage = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="success">{t("connection.tokenSaved")}</Badge>
                         {canEdit ? (
-                          <Button type="button" variant="secondary"
+                          <Button
+                            type="button"
+                            variant="secondary"
                             disabled={hasActiveExportJob || saveConnectionMutation.isLoading}
-                            onClick={() => setEditingToken(true)}>
+                            onClick={() => setEditingToken(true)}
+                          >
                             {t("connection.editSavedToken")}
                           </Button>
                         ) : null}
@@ -335,19 +361,39 @@ const MMarketSettingsPage = () => {
                         {t("connection.token")}
                       </label>
                       <div className="flex items-center gap-2">
-                    <PasswordInput
-                      id="m-market-api-token" autoComplete="new-password"
-                      visible={showApiToken && !!apiToken} onVisibleChange={setShowApiToken}
-                      value={apiToken??""}
-                      onChange={(event)=>{setShowApiToken(false);setApiToken(event.target.value);}}
-                      placeholder={hasToken?t("connection.replaceToken"):t("connection.tokenPlaceholder")}
-                      disabled={!canEdit||hasActiveExportJob||saveConnectionMutation.isLoading} toggleDisabled={!canEdit||!apiToken}
-                      showLabel={t("connection.showToken")} hideLabel={t("connection.hideToken")} wrapperClassName="min-w-0 flex-1"
-                    />
-                        {hasToken ? <Button type="button" variant="ghost"
-                          disabled={saveConnectionMutation.isLoading} onClick={cancelTokenEdit}>
-                          {tCommon("cancel")}
-                        </Button> : null}
+                        <PasswordInput
+                          id="m-market-api-token"
+                          autoComplete="new-password"
+                          visible={showApiToken && !!apiToken}
+                          onVisibleChange={setShowApiToken}
+                          value={apiToken ?? ""}
+                          onChange={(event) => {
+                            setShowApiToken(false);
+                            setApiToken(event.target.value);
+                          }}
+                          placeholder={
+                            hasToken
+                              ? t("connection.replaceToken")
+                              : t("connection.tokenPlaceholder")
+                          }
+                          disabled={
+                            !canEdit || hasActiveExportJob || saveConnectionMutation.isLoading
+                          }
+                          toggleDisabled={!canEdit || !apiToken}
+                          showLabel={t("connection.showToken")}
+                          hideLabel={t("connection.hideToken")}
+                          wrapperClassName="min-w-0 flex-1"
+                        />
+                        {hasToken ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            disabled={saveConnectionMutation.isLoading}
+                            onClick={cancelTokenEdit}
+                          >
+                            {tCommon("cancel")}
+                          </Button>
+                        ) : null}
                       </div>
                     </>
                   )}
@@ -360,6 +406,13 @@ const MMarketSettingsPage = () => {
                 })}
               </p>
 
+              {hasToken &&
+              environment !== settingsQuery.data?.integration.environment &&
+              !apiToken?.trim() ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {b("newToken")}
+                </p>
+              ) : null}
               {!canEdit ? (
                 <p className="text-xs text-muted-foreground">{t("readOnlyHint")}</p>
               ) : null}
@@ -369,7 +422,10 @@ const MMarketSettingsPage = () => {
                   type="button"
                   onClick={handleSaveConnection}
                   disabled={
-                    !canEdit || !apiToken?.trim() || saveConnectionMutation.isLoading || hasActiveExportJob
+                    !canEdit ||
+                    !apiToken?.trim() ||
+                    saveConnectionMutation.isLoading ||
+                    hasActiveExportJob
                   }
                 >
                   {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
@@ -388,11 +444,7 @@ const MMarketSettingsPage = () => {
                   type="button"
                   variant="outline"
                   onClick={handleClearToken}
-                  disabled={
-                    !canEdit ||
-                    !hasToken ||
-                    saveConnectionMutation.isLoading
-                  }
+                  disabled={!canEdit || !hasToken || saveConnectionMutation.isLoading}
                 >
                   {t("connection.clearToken")}
                 </Button>
@@ -405,9 +457,17 @@ const MMarketSettingsPage = () => {
               <CardTitle>{t("branches.title")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm text-muted-foreground">{b("mapped",{count:values.length,total:values.length+missing})}</p>
-              {duplicates.size?<p className="text-sm text-destructive" role="alert">{b("duplicate",{ids:[...duplicates].join(", ")})}</p>:null}
-              {missing>0?<p className="text-sm text-muted-foreground">{b("missing",{count:missing})}</p>:null}
+              <p className="text-sm text-muted-foreground">
+                {b("mapped", { count: values.length, total: values.length + missing })}
+              </p>
+              {duplicates.size ? (
+                <p className="text-sm text-destructive" role="alert">
+                  {b("duplicate", { ids: [...duplicates].join(", ") })}
+                </p>
+              ) : null}
+              {missing > 0 ? (
+                <p className="text-sm text-muted-foreground">{b("missing", { count: missing })}</p>
+              ) : null}
               <div className="bazaar-admin-table-shell">
                 <div className="bazaar-admin-table-scroll">
                   <Table>
@@ -424,7 +484,8 @@ const MMarketSettingsPage = () => {
                           <TableCell>
                             <Input
                               value={branchMappings[row.storeId] ?? ""}
-                              aria-label={b("id",{name:row.storeName})} aria-invalid={duplicates.has(branchMappings[row.storeId]?.trim())}
+                              aria-label={b("id", { name: row.storeName })}
+                              aria-invalid={duplicates.has(branchMappings[row.storeId]?.trim())}
                               autoComplete="off"
                               onChange={(event) =>
                                 setBranchMappings((prev) => ({
@@ -446,7 +507,12 @@ const MMarketSettingsPage = () => {
                 <Button
                   type="button"
                   onClick={handleSaveMappings}
-                  disabled={!canEdit || hasActiveExportJob || !!duplicates.size || saveMappingsMutation.isLoading}
+                  disabled={
+                    !canEdit ||
+                    hasActiveExportJob ||
+                    !!duplicates.size ||
+                    saveMappingsMutation.isLoading
+                  }
                 >
                   {saveMappingsMutation.isLoading ? tCommon("loading") : t("branches.save")}
                 </Button>

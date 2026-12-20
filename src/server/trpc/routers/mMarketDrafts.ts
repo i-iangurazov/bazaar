@@ -7,6 +7,7 @@ import {
   evidenceInput,
   draftContent,
   draftBatchLimit,
+  draftReadLimit,
   manufacturerInput,
 } from "@/lib/mMarketDraft";
 import {
@@ -46,7 +47,7 @@ const handle = async <T>(promise: Promise<T>) => {
     throw toTRPCError(error);
   }
 };
-const productId = z.string().min(1).max(100);
+const productId = z.string().min(1).max(200);
 const target = z.object({ productId, revision: z.number().int().positive() }).strict();
 const batch = z
   .object({
@@ -95,6 +96,21 @@ export const mMarketDraftRouter = router({
   matches: scoped
     .use(rateLimit({ windowMs: 60000, max: 20, prefix: "mmarket-draft-sources" }))
     .query(({ ctx }) => handle(draftMatches(ctx.draftScope))),
+  // Read-only POST keeps the selection out of query strings. Even a single
+  // batch of 100 normal product IDs can exceed the client's 2048-byte limit.
+  summaries: scoped
+    .input(
+      z
+        .object({
+          productIds: z
+            .array(productId)
+            .min(1)
+            .max(draftReadLimit)
+            .refine((ids) => new Set(ids).size === ids.length),
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input }) => handle(listDrafts(ctx.draftScope, input.productIds))),
   list: scoped
     .input(batch)
     .query(({ ctx, input }) => handle(listDrafts(ctx.draftScope, input.productIds))),

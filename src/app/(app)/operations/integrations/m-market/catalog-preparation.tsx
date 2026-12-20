@@ -30,7 +30,7 @@ import { downloadTableFile } from "@/lib/fileExport";
 import { trpc } from "@/lib/trpc";
 import type { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
 import { Checkbox } from "@/components/ui/checkbox";
-import { EditIcon } from "@/components/icons";
+import { EditIcon, MinusIcon, AdjustIcon } from "@/components/icons";
 import { IconButton } from "@/components/ui/icon-button";
 import { translateError } from "@/lib/translateError";
 import { useLocale } from "next-intl";
@@ -67,11 +67,18 @@ const ProductIssues = ({ product }: { product: Product }) => {
     </details>
   );
 };
-type Props = { busy: boolean; connected: boolean; configure: () => void; exported: () => void };
+type Props = {
+  busy: boolean;
+  connected: boolean;
+  allowReview: boolean;
+  configure: () => void;
+  exported: () => void;
+};
 const PreparationResults = ({
   data,
   configure,
   connected,
+  allowReview,
   exported,
   busy,
   refresh,
@@ -81,11 +88,13 @@ const PreparationResults = ({
   const locale = useLocale();
   const [editing, setEditing] = useState<Product>();
   const [review, setReview] = useState(false);
- const [branchProduct, setBranchProduct] = useState<string>();
- const branchRow = branchProduct ? data.rows.find(r=>r.productId===branchProduct) : undefined;
- const b = useTranslations("mMarketDrafts.branches");
- const {confirm, confirmDialog}=useConfirmDialog();
- const [adding,setAdding]=useState(false);
+  const [branchProduct, setBranchProduct] = useState<string>();
+  const branchRow = branchProduct
+    ? data.rows.find((r) => r.productId === branchProduct)
+    : undefined;
+  const b = useTranslations("mMarketDrafts.branches");
+  const { confirm, confirmDialog } = useConfirmDialog();
+  const [adding, setAdding] = useState(false);
   const create = trpc.mMarket.drafts.create.useMutation({ retry: false });
   const openEditor = async (item: Product) => {
     try {
@@ -100,17 +109,18 @@ const PreparationResults = ({
   const [reasonKey, setReasonKey] = useState("all");
   const reason = useCatalogReason();
   const selection = trpc.mMarket.updateProducts.useMutation({
-    onSuccess: refresh,
     onError: (error) => toast({ variant: "error", description: translateError(errors, error) }),
   });
   const onInclude = (storeId: string, productIds: string[], included = true) =>
-    selection.mutate({ storeId, productIds, included });
+    selection.mutate({ storeId, productIds, included }, { onSettled: refresh });
   busy = busy || adding || selection.isLoading || create.isLoading;
   const t = useTranslations("mMarketPreparation");
 
   const { toast } = useToast();
   const searchId = useId();
   const mounted = useRef(false);
+  const common = useTranslations("common");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [storeId, setStoreId] = useState("all");
   const [category, setCategory] = useState("all");
@@ -171,6 +181,8 @@ const PreparationResults = ({
   const ready = searched.filter((row) => !row.reasons.length).length;
   const issues = Array.from(new Set(searched.flatMap((r) => r.reasons)));
   const activeReason = issues.find((key) => key === reasonKey);
+  const showFilters =
+    filtersOpen || activeStore !== "all" || activeCategory !== "all" || !!activeReason;
   const includedCount = searched.filter((r) =>
     activeStore === "all" ? r.selectedStores.length : r.selectedStores.includes(activeStore),
   ).length;
@@ -188,22 +200,34 @@ const PreparationResults = ({
     if (status === "needsData" && !row.reasons.length) return false;
     return true;
   });
-  const scope=branchSummary(filtered,activeStore==="all"?null:activeStore);
+  const selectedTotal = data.rows.reduce((n, row) => n + row.selectedStores.length, 0);
+  const scope = branchSummary(filtered, activeStore === "all" ? null : activeStore);
   const selectReady = async () => {
     if (busy || !scope.toAdd || data.duplicate) return;
-    const choice = await confirm({title:b("choose",{count:scope.toAdd}),description:b("confirm",{stores:scope.additions.size}), confirmLabel:b("add")});
+    const choice = await confirm({
+      title: b("choose", { count: scope.toAdd }),
+      description: b("confirm", { stores: scope.additions.size }),
+      confirmLabel: b("add"),
+    });
     if (!choice || !mounted.current) return;
     setAdding(true);
     try {
       for (const [storeId, ids] of scope.additions) {
-        for(let offset=0;offset<ids.length && mounted.current;offset+=5000) {
-          await selection.mutateAsync({storeId,productIds:ids.slice(offset,offset+5000),included:true});
+        for (let offset = 0; offset < ids.length && mounted.current; offset += 5000) {
+          await selection.mutateAsync({
+            storeId,
+            productIds: ids.slice(offset, offset + 5000),
+            included: true,
+          });
         }
       }
     } catch {
       // The mutation reports the error. Refresh completed branches before retry.
     } finally {
-      if(mounted.current){setAdding(false); refresh();}
+      if (mounted.current) {
+        setAdding(false);
+        refresh();
+      }
     }
   };
   const supplierRows = filtered.filter((row) => row.missingPhotos > 0);
@@ -247,7 +271,47 @@ const PreparationResults = ({
       </div>
     );
   }
+  const unavailable = data.unavailableSelections;
+  const exclusions = unavailable.length ? (
+    <details className="rounded-lg border border-border p-3 text-sm">
+      <summary className="cursor-pointer font-medium text-destructive">
+        {b("paused", { count: unavailable.length })}
+      </summary>
+      <div className="mt-2 max-h-56 divide-y divide-border overflow-y-auto">
+        {unavailable.map((item) => (
+          <div
+            key={JSON.stringify([item.productId, item.storeId])}
+            className="flex flex-wrap items-center justify-between gap-1 py-2"
+          >
+            <div className="min-w-0 flex-1 break-words">
+              <p>
+                {item.sku} · {stores.get(item.storeId)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {item.outsideAssortment
+                  ? b("outside")
+                  : item.quantity == null
+                    ? b("unknown")
+                    : b("balance") + " · " + item.quantity}
+                {item.wasExported ? " · " + b("prior") : ""}
+              </p>
+            </div>
+            {item.wasExported ? null : (
+              <IconButton
+                variant="ghost"
+                icon={MinusIcon}
+                label={b("unselect", { sku: item.sku, store: stores.get(item.storeId) ?? "" })}
+                disabled={busy}
+                onClick={() => onInclude(item.storeId, [item.productId], false)}
+              />
+            )}
+          </div>
+        ))}
+      </div>
+    </details>
+  ) : null;
   if (!data.rows.length) {
+    if (exclusions) return exclusions;
     return (
       <p
         role="status"
@@ -262,14 +326,18 @@ const PreparationResults = ({
     <div className="flex items-center justify-end gap-2">
       {activeStore !== "all" ? (
         <Checkbox
-          disabled={busy || (!row.selectedStores.includes(activeStore) && !!row.reasons.length)}
+          disabled={
+            busy ||
+            row.exportedStores.includes(activeStore) ||
+            (!row.selectedStores.includes(activeStore) && !!row.reasons.length)
+          }
           checked={row.selectedStores.includes(activeStore)}
           aria-label={c("include", { name: row.name })}
           onCheckedChange={(v) => onInclude(activeStore, [row.productId], v === true)}
         />
       ) : row.selectedStores.length ? (
         <span className="text-xs text-primary">
-          {row.selectedStores.length}/{row.storeIds.length}
+          {row.selectedStores.length}/{row.branchOffers.length}
         </span>
       ) : null}
       <IconButton
@@ -312,7 +380,14 @@ const PreparationResults = ({
       </div>
     </div>
   );
-  const storeNames = (product:Product) => <BranchSummaryLink product={product} stores={stores} storeId={activeStore} open={()=>setBranchProduct(product.productId)} />;
+  const storeNames = (product: Product) => (
+    <BranchSummaryLink
+      product={product}
+      stores={stores}
+      storeId={activeStore}
+      open={() => setBranchProduct(product.productId)}
+    />
+  );
   if (draftRows) {
     return (
       <CatalogDrafts
@@ -346,12 +421,17 @@ const PreparationResults = ({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">{c("isolated")}</p>
-      </div>
+      <p className="text-sm text-muted-foreground">{c("isolated")}</p>
       {confirmDialog}
-      {branchRow?<BranchDetails stores={data.stores} product={branchRow} close={()=>setBranchProduct(undefined)}/>:null}
-      {data.limited ? <p role="alert">{c("limited")}</p> : null}
+      {branchRow ? (
+        <BranchDetails
+          stores={data.stores}
+          product={branchRow}
+          close={() => setBranchProduct(undefined)}
+        />
+      ) : null}
+      {exclusions}
+      {data.limited || !allowReview ? <p role="alert">{c("limited")}</p> : null}
       {data.omitted ? <p role="alert">{c("omitted", { count: data.omitted })}</p> : null}
       {editing ? (
         <Editor
@@ -405,90 +485,126 @@ const PreparationResults = ({
         ))}
       </div>
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <div className="col-span-2 min-w-0 space-y-1.5 xl:col-span-1">
-          <label htmlFor={searchId} className="block text-xs font-medium">
-            {t("search")}
-          </label>
-          <Input
-            id={searchId}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("searchPlaceholder")}
-          />
+        <div className="col-span-2 flex min-w-0 items-end gap-2 xl:col-span-1">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <label htmlFor={searchId} className="block text-xs font-medium">
+              {t("search")}
+            </label>
+            <Input
+              id={searchId}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={t("searchPlaceholder")}
+            />
+          </div>
+          {activeStore === "all" && activeCategory === "all" && !activeReason ? (
+            <Button
+              variant="secondary"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((old) => !old)}
+              className="h-10 gap-1.5 sm:hidden"
+            >
+              <AdjustIcon className="h-4 w-4" aria-hidden />
+              {common("filters")}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              className="h-10 sm:hidden"
+              aria-label={c("clear")}
+              onClick={() => {
+                setStoreId("all");
+                setCategory("all");
+                setReasonKey("all");
+                setStatus("all");
+                setFiltersOpen(false);
+              }}
+            >
+              {b("reset")}
+            </Button>
+          )}
         </div>
-        <div className="min-w-0 space-y-1.5">
-          <p className="text-xs font-medium">{t("branch")}</p>
-          <Select
-            value={activeStore}
-            onValueChange={(value) => {
-              setStoreId(value);
-              setReasonKey("all");
-              setStatus("all");
-              setCategory("all");
-            }}
-          >
-            <SelectTrigger aria-label={t("branch")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("allBranches")}</SelectItem>
-              {data.stores.map(({ id, name }) => (
-                <SelectItem key={id} value={id}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="min-w-0 space-y-1.5">
-          <p className="text-xs font-medium">{t("category")}</p>
-          <Select
-            value={activeCategory}
-            onValueChange={(v) => {
-              setCategory(v);
-              setReasonKey("all");
-            }}
-          >
-            <SelectTrigger aria-label={t("category")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("allCategories")}</SelectItem>
-              {categories.map((name) => (
-                <SelectItem key={name} value={`category:${name}`}>
-                  {name || t("uncategorized")}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="col-span-2 min-w-0 space-y-1.5 xl:col-span-1">
-          <p className="text-xs font-medium">{c("reason")}</p>
-          <Select
-            value={activeReason ?? "all"}
-            onValueChange={(key) => {
-              setReasonKey(key);
-              if (key !== "all") setStatus("needsData");
-            }}
-          >
-            <SelectTrigger aria-label={c("reason")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{c("any")}</SelectItem>
-              {issues.map((key) => (
-                <SelectItem value={key} key={key}>
-                  {reason(key)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className={showFilters ? "contents" : "hidden sm:contents"}>
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-xs font-medium">{t("branch")}</p>
+            <Select
+              value={activeStore}
+              onValueChange={(value) => {
+                setStoreId(value);
+                setReasonKey("all");
+                setStatus("all");
+                setCategory("all");
+              }}
+            >
+              <SelectTrigger aria-label={t("branch")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("allBranches")}</SelectItem>
+                {data.stores.map(({ id, name }) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-xs font-medium">{t("category")}</p>
+            <Select
+              value={activeCategory}
+              onValueChange={(v) => {
+                setCategory(v);
+                setReasonKey("all");
+              }}
+            >
+              <SelectTrigger aria-label={t("category")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("allCategories")}</SelectItem>
+                {categories.map((name) => (
+                  <SelectItem key={name} value={`category:${name}`}>
+                    {name || t("uncategorized")}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2 min-w-0 space-y-1.5 xl:col-span-1">
+            <p className="text-xs font-medium">{c("reason")}</p>
+            <Select
+              value={activeReason ?? "all"}
+              onValueChange={(key) => {
+                setReasonKey(key);
+                if (key !== "all") setStatus("needsData");
+              }}
+            >
+              <SelectTrigger aria-label={c("reason")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{c("any")}</SelectItem>
+                {issues.map((key) => (
+                  <SelectItem value={key} key={key}>
+                    {reason(key)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 
       <p className="text-sm font-medium tabular-nums" role="status">
-        {b("summary",{products:scope.products,pairs:scope.pairs})}
-        {scope.pairs!==scope.available?<span className="text-muted-foreground"> · {b("available",{count:scope.available})}</span>:null}
+        {b("summary", { products: scope.products, pairs: scope.pairs })}
+        {scope.pairs !== scope.available ? (
+          <span className="text-muted-foreground">
+            {" "}
+            · {b("available", { count: scope.available })}
+          </span>
+        ) : null}
       </p>
       <div className="flex flex-wrap items-center gap-2 max-sm:[&>button]:grow">
         {filtered.length ? (
@@ -501,25 +617,29 @@ const PreparationResults = ({
             {c("prepare", { count: filtered.length })}
           </Button>
         ) : null}
-        {scope.toAdd>0&&!data.duplicate ? (
-          <Button type="button" disabled={busy} variant="secondary" onClick={()=>void selectReady()}>
-             {adding?<Spinner/>:null}{b("choose",{count:scope.toAdd})}
-          </Button>
-        ):null}
-        {connected ? (
+        {scope.toAdd > 0 && !data.duplicate ? (
           <Button
+            type="button"
+            disabled={busy}
             variant="secondary"
-            disabled={
-              busy ||
-              data.duplicate ||
-              data.limited ||
-              !!data.omitted ||
-              !data.rows.some((r) => r.selectedStores.length)
-            }
-            onClick={() => setReview(true)}
+            onClick={() => void selectReady()}
           >
-            {c("review", { count: data.rows.filter((r) => r.selectedStores.length).length })}
+            {adding ? <Spinner /> : null}
+            {b("choose", { count: scope.toAdd })}
           </Button>
+        ) : null}
+        {connected ? (
+          allowReview && selectedTotal > 0 ? (
+            <Button
+              variant="secondary"
+              disabled={
+                busy || data.duplicate || data.limited || !!data.omitted || unavailable.length > 0
+              }
+              onClick={() => setReview(true)}
+            >
+              {c("review", { count: selectedTotal })}
+            </Button>
+          ) : null
         ) : (
           <Button onClick={configure}>{c("connection")}</Button>
         )}
@@ -612,7 +732,7 @@ export const MMarketCatalogPreparation = (props: Props) => {
     { includeUnavailable: true },
     { retry: false, refetchOnWindowFocus: false, staleTime: 0 },
   );
-  if (query.isError)
+  if (query.isError && !query.data)
     return <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />;
   if (!query.data)
     return (
@@ -622,11 +742,16 @@ export const MMarketCatalogPreparation = (props: Props) => {
       </p>
     );
   return (
-    <PreparationResults
-      {...props}
-      busy={props.busy || query.isFetching}
-      data={query.data}
-      refresh={() => void query.refetch()}
-    />
+    <>
+      {query.isError ? (
+        <QueryErrorState error={query.error} onRetry={() => void query.refetch()} />
+      ) : null}
+      <PreparationResults
+        {...props}
+        busy={props.busy || query.isFetching || query.isError}
+        data={query.data}
+        refresh={() => void query.refetch()}
+      />
+    </>
   );
 };

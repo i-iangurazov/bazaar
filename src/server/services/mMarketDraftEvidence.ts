@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { MMARKET_MIN_DESCRIPTION_LEN, draftContent, draftReview, type DraftReview } from "@/lib/mMarketDraft";
+import {
+  MMARKET_MIN_DESCRIPTION_LEN,
+  draftContent,
+  draftReview,
+  type DraftReview,
+} from "@/lib/mMarketDraft";
 import { normalizeSpecLabel } from "./mMarketCatalogFields";
 
 export const draftObservation = draftContent
