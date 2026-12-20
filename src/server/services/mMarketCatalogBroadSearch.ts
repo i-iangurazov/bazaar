@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 
 // A negative scan of the narrow fact heap is useful only for very broad
 // searches. Bound the list to avoid transferring most of the generation when
