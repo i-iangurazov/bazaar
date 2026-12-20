@@ -12,6 +12,12 @@ const MIN_NAME_LENGTH = 7;
 const MAX_NAME_LENGTH = 250;
 const READ_BATCH_SIZE = 2_000;
 
+export class MMarketSnapshotTooLargeError extends Error {
+  constructor() {
+    super("MMarket catalog exceeds the bounded snapshot size");
+  }
+}
+
 type PreparationIssue =
   | "missingSku"
   | "duplicateSku"
@@ -130,6 +136,7 @@ export async function withPreparationSnapshot<T>(
   ) => Promise<T>,
   includeUnavailable = false,
   scopedProductIds?: string[],
+  maxProducts?: number,
 ): Promise<T> {
   await assertMarketplaceFeature(organizationId);
 
@@ -163,9 +170,35 @@ export async function withPreparationSnapshot<T>(
       const branches = new Map(stores.map((store) => [store.id, store.branchId]));
       const offers = new Map<string, Offer>();
       const finish = () => inspect(tx, result, branches, offers);
+      const storeIds = stores.map(({ id }) => id);
+      if (maxProducts !== undefined) {
+        // Check the exact source scope within this repeatable-read transaction.
+        // Include historical selections that no longer have a live membership.
+        // LIMIT keeps the admission check bounded when the catalog has grown.
+        const active = storeIds.length
+          ? Prisma.sql`NOT p."isDeleted" AND EXISTS (
+              SELECT 1 FROM "StoreProduct" m WHERE m."productId" = p.id
+                AND m."organizationId" = p."organizationId" AND m."isActive"
+                AND m."storeId" IN (${Prisma.join(storeIds)})
+            )`
+          : Prisma.sql`false`;
+        const historical =
+          accessibleStoreIds?.length === 0
+            ? Prisma.sql`false`
+            : Prisma.sql`EXISTS (
+              SELECT 1 FROM "MMarketIncludedProduct" h
+              WHERE h."productId" = p.id AND h."orgId" = p."organizationId"
+                ${accessibleStoreIds ? Prisma.sql`AND h."storeId" IN (${Prisma.join(accessibleStoreIds)})` : Prisma.empty}
+            )`;
+        const [bounded] = await tx.$queryRaw<{ count: bigint }[]>`
+          SELECT count(*) AS count FROM (
+            SELECT p.id FROM "Product" p WHERE p."organizationId" = ${organizationId}
+              AND ((${active}) OR ${historical}) LIMIT ${maxProducts + 1}
+          ) scope`;
+        if (Number(bounded.count) > maxProducts) throw new MMarketSnapshotTooLargeError();
+      }
       if (!stores.length) return finish();
 
-      const storeIds = stores.map(({ id }) => id);
       if (scopedProductIds && !scopedProductIds.length) return finish();
       const stockRows = await loadCandidateStock(tx, organizationId, storeIds, scopedProductIds);
       const stockByProduct = new Map<string, CandidateStock[]>();

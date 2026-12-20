@@ -11,6 +11,7 @@ import type {
   CatalogSelectionInput,
 } from "@/lib/mMarketCatalogPage";
 import { getRedisPublisher } from "@/server/redis";
+import { prisma } from "@/server/db/prisma";
 
 import { AppError } from "./errors";
 import { assertMarketplaceFeature } from "./marketplaceSubscription";
@@ -28,6 +29,7 @@ export type CatalogSnapshot = {
 };
 
 const FRESH_MS = 20_000;
+export const MAX_CATALOG_SNAPSHOT_PRODUCTS = 6_000;
 const PIN_MS = 900_000;
 const TTL_SECONDS = PIN_MS / 1_000;
 const CHUNK_BYTES = 512 * 1_024;
@@ -269,7 +271,15 @@ async function freshSharedSnapshot(scopeKey: string, notBefore?: number) {
 
 async function buildCatalogSnapshot(scope: Scope, scopeKey: string) {
   const capturedAt = new Date().toISOString();
-  const { report } = await previewDraftCatalog(scope, false, true, true, true);
+  const { report } = await previewDraftCatalog(
+    scope,
+    false,
+    true,
+    true,
+    true,
+    undefined,
+    MAX_CATALOG_SNAPSHOT_PRODUCTS,
+  );
   const snapshot = { id: randomUUID(), capturedAt, generatedAt: new Date().toISOString(), report };
   await publishSnapshot(scopeKey, snapshot);
   return snapshot;
@@ -356,6 +366,13 @@ export async function getCurrentCatalogSnapshot(
 
 export async function readCatalogSnapshot(scope: Scope, snapshotId?: string, refresh = false) {
   if (!snapshotId || refresh) return getCurrentCatalogSnapshot(scope, refresh);
+  const snapshot = await findPinnedCatalogSnapshot(scope, snapshotId);
+  if (!snapshot) throw conflict();
+  return snapshot;
+}
+
+/** Resolve only a snapshot in the signed-in tenant and current store scope. */
+export async function findPinnedCatalogSnapshot(scope: Scope, snapshotId: string) {
   await assertMarketplaceFeature(scope.organizationId);
   const scopeKey = scopeKeyOf(scope);
   const cached = localSnapshot(scopeKey, snapshotId);
@@ -367,7 +384,23 @@ export async function readCatalogSnapshot(scope: Scope, snapshotId?: string, ref
     // An unavailable or different generation must never silently broaden an
     // already confirmed selection.
   }
-  throw conflict();
+  return null;
+}
+
+/** A draft write may precede the creation of a background generation. Reject
+ * an outdated ready selection even during that short bootstrap interval. */
+export async function assertPinnedDraftsCurrent(scope: Scope, snapshot: CatalogSnapshot) {
+  const productIds = snapshot.report.rows.map(({ productId }) => productId);
+  if (!productIds.length) return;
+  const changed = await prisma.mMarketDraft.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      productId: { in: productIds },
+      updatedAt: { gt: new Date(snapshot.capturedAt) },
+    },
+    select: { productId: true },
+  });
+  if (changed) throw conflict();
 }
 
 const collator = new Intl.Collator("ru", { numeric: true });

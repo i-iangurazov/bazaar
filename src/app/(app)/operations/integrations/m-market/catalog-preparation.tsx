@@ -28,7 +28,7 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { downloadTableFile } from "@/lib/fileExport";
 import { trpc } from "@/lib/trpc";
-import type { CatalogFilter } from "@/lib/mMarketCatalogPage";
+import { MMARKET_INITIAL_CATALOG_PAGE, type CatalogFilter } from "@/lib/mMarketCatalogPage";
 import type { WorkspaceSelection } from "@/lib/mMarketWorkspacePage";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -53,7 +53,7 @@ import { DraftPhotoJobNotice, useDraftPhotoJob } from "./draft-photo-job";
 type Report = NonNullable<ReturnType<typeof useCatalogWindow>["query"]["data"]>;
 type Product = MarketRow & { thumbnailUrl?: string };
 const UNAVAILABLE_PAGE_SIZE = 50;
-const PAGE_SIZE_OPTIONS = [10, 25, 50];
+const PAGE_SIZE_OPTIONS = [MMARKET_INITIAL_CATALOG_PAGE.pageSize, 25, 50];
 
 const ProductIssues = ({ product }: { product: Product }) => {
   const t = useTranslations("mMarketPreparation");

@@ -146,17 +146,30 @@ export async function readLiveCatalogPage(scope: Scope, input: CatalogPageInput)
 }
 
 // The interactive request only needs a threshold decision, not a full count.
-export async function shouldUseCatalogProjection(scope: Scope, threshold = 1000) {
+export async function catalogProjectionSize(scope: Scope, threshold: number) {
   const stores = await mappedStores(scope);
-  if (!stores.length) return false;
+  const storeIds = stores.map((row) => row.storeId);
+  const activeMembership = storeIds.length
+    ? Prisma.sql`NOT p."isDeleted" AND EXISTS (SELECT 1 FROM "StoreProduct" m WHERE m."productId"=p.id
+        AND m."organizationId"=p."organizationId" AND m."isActive"
+        AND m."storeId" IN (${Prisma.join(storeIds)}))`
+    : Prisma.sql`false`;
+  const includedHistory =
+    scope.storeIds?.length === 0
+      ? Prisma.sql`false`
+      : Prisma.sql`EXISTS (SELECT 1 FROM "MMarketIncludedProduct" h
+        WHERE h."productId"=p.id AND h."orgId"=p."organizationId"
+        ${scope.storeIds ? Prisma.sql`AND h."storeId" IN (${Prisma.join(scope.storeIds)})` : Prisma.empty})`;
   const rows = await prisma.$queryRaw<{ count: bigint }[]>`
     SELECT count(*) AS count FROM (
       SELECT p.id FROM "Product" p WHERE p."organizationId" = ${scope.organizationId}
-        AND NOT p."isDeleted" AND EXISTS (SELECT 1 FROM "StoreProduct" m
-          WHERE m."productId" = p.id AND m."organizationId" = p."organizationId"
-            AND m."isActive" AND m."storeId" IN (${Prisma.join(stores.map((row) => row.storeId))}))
+        AND ((${activeMembership}) OR ${includedHistory})
       LIMIT ${threshold + 1}
     ) AS scoped
   `;
-  return Number(rows[0]?.count ?? 0) > threshold;
+  return Number(rows[0]?.count ?? 0);
+}
+
+export async function shouldUseCatalogProjection(scope: Scope, threshold = 1000) {
+  return (await catalogProjectionSize(scope, threshold)) > threshold;
 }

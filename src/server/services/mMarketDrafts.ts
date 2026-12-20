@@ -98,11 +98,19 @@ async function sources(
       },
       barcodes: !!lookup && { where: { organizationId }, select: { value: true } },
       variants: !!lookup && { where: { isActive: true }, take: 1, select: { id: true } },
-      mMarketDraft: true,
     },
   });
   if (products.length !== ids.length) throw denied();
-  return products.map(({ mMarketDraft: stored, barcodes, variants, ...source }) => {
+  // Prisma's nested one-to-one relation expands each composite organization / SKU
+  // identity into an OR condition. One authorized organization and an indexed
+  // productId IN query has precisely the same scope and a bounded plan.
+  const drafts = new Map(
+    (await db.mMarketDraft.findMany({ where: { organizationId, productId: { in: ids } } })).map(
+      (row) => [row.productId, row],
+    ),
+  );
+  return products.map(({ barcodes, variants, ...source }) => {
+    const stored = drafts.get(source.id) ?? null;
     // Legacy creation inferred a leaf ID from the source name alone. A real selection
     // advances the revision. Keep that choice and never silently migrate old data.
     const draft =

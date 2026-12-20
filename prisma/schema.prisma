@@ -1898,6 +1898,7 @@ model MMarketCatalogReadRow {
   matchRecordMakerKey String?
   payload         Json
   generation      MMarketCatalogReadGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  searchFact      MMarketCatalogSearchFact?
 
   @@id([generationId, productId])
   @@index([generationId, sortName, sortSku, productId], map: "MMCatalogReadRow_name_idx")
@@ -1911,6 +1912,42 @@ model MMarketCatalogReadRow {
   @@index([reasons], type: Gin, map: "MMCatalogReadRow_reasons_gin_idx")
   @@index([reviewKeys], type: Gin, map: "MMCatalogReadRow_reviewKeys_gin_idx")
   // Locale-independent GIN expression indexes are maintained by SQL migration.
+}
+
+model MMarketCatalogSearchFact {
+  generationId String
+  productId String
+  searchText String
+  workspaceSearchText String
+  category String
+  sortName String
+  sortSku String
+  reasons String[]
+  ready Boolean
+  selectedCount Int
+  missingPhotos Int
+  pairCount Int
+  availableCount Int
+  toAddStores String[]
+  draftRevision Int?
+  draftStale Boolean
+  canPrepare Boolean
+  canMatch Boolean
+  canConfirmMaker Boolean
+  hasReference Boolean
+  hasCategoryGroup Boolean
+  canFill Boolean
+  aiEligible Boolean
+  supplierEligible Boolean
+  reviewKeys String[]
+  availableStoreIds String[]
+  pairStoreIds String[]
+  selectedStoreIds String[]
+  row MMarketCatalogReadRow @relation(fields: [generationId, productId], references: [generationId, productId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([generationId, productId])
+  @@index([generationId, sortName, sortSku, productId], map: "MMCatalogSearchFact_name_idx")
+  @@index([generationId, sortSku, sortName, productId], map: "MMCatalogSearchFact_sku_idx")
 }
 
 model MMarketCatalogReadPair {

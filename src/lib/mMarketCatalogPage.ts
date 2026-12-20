@@ -47,6 +47,12 @@ export const catalogPageSchema = catalogFilterSchema
   .strict();
 export type CatalogPageInput = z.infer<typeof catalogPageSchema>;
 
+export const MMARKET_INITIAL_CATALOG_PAGE = {
+  status: "all",
+  page: 1,
+  pageSize: 10,
+} as const satisfies CatalogPageInput;
+
 export const catalogScopeSchema = z
   .object({
     snapshotId: catalogSnapshotIdSchema,

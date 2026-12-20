@@ -15,12 +15,19 @@ type ProjectionInfo = {
   };
   snapshotAt?: string | Date | null;
   snapshotCompletedAt?: string | Date | null;
+  projectionPending?: boolean;
 };
 
 export const projectionState = (report?: ProjectionInfo) => report?.projectionStatus?.state;
 export const projectionInterval = (report?: ProjectionInfo) => {
   const state = projectionState(report);
-  return state === "BUILDING" ? 1000 : state === "REFRESHING" ? 4000 : false;
+  return state === "BUILDING"
+    ? 1000
+    : state === "REFRESHING"
+      ? 4000
+      : report?.projectionPending
+        ? 2000
+        : false;
 };
 
 export function CatalogProgress({

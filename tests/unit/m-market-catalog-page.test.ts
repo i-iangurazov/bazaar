@@ -126,7 +126,7 @@ describe("MMarket paged catalog", () => {
       readCatalogPage(current, { page: 2, pageSize: 1, status: "all" }),
     ]);
     expect(preview).toHaveBeenCalledTimes(1);
-    expect(preview).toHaveBeenCalledWith(current, false, true, true, true);
+    expect(preview).toHaveBeenCalledWith(current, false, true, true, true, undefined, 6000);
     expect(first.snapshotId).toBe(second.snapshotId);
     expect(first.rows.map((row) => row.productId)).toEqual(["one"]);
     expect(second.rows.map((row) => row.productId)).toEqual(["two"]);

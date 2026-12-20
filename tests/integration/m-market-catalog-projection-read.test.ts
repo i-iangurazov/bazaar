@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
+import { Prisma } from "@prisma/client";
+import { readBroadCatalogComplement } from "@/server/services/mMarketCatalogBroadSearch";
 import type { CatalogFilter } from "@/lib/mMarketCatalogPage";
 import type { WorkspacePageInput } from "@/lib/mMarketWorkspacePage";
 import { createDrafts } from "@/server/services/mMarketDrafts";
@@ -50,6 +52,50 @@ describeDb("MMarket projected catalog reads", () => {
     const started = await startCatalogProjection(scope, { runImmediately: false });
     const projectionId = started.active!.id;
     await runMMarketCatalogProjectionJob({ jobId: projectionId });
+    const [factCoverage] = await prisma.$queryRaw<
+      { count: bigint }[]
+    >`SELECT count(*) FROM "MMarketCatalogSearchFact" WHERE "generationId"=${projectionId}`;
+    expect(Number(factCoverage.count)).toBe(2);
+    const [generation] = await prisma.$queryRaw<
+      {
+        metadata: {
+          total: number;
+          passed: number;
+          globalFacets: Parameters<typeof readBroadCatalogComplement>[2];
+        };
+      }[]
+    >`
+      SELECT metadata FROM "MMarketCatalogReadGeneration" WHERE id=${projectionId}
+    `;
+    const global = {
+      ...generation.metadata.globalFacets,
+      total: generation.metadata.total,
+      readyCount: generation.metadata.passed,
+    };
+    const complement = await readBroadCatalogComplement(
+      prisma,
+      projectionId,
+      global,
+      Prisma.sql`strpos(f."searchText",${"насос"})>0`,
+    );
+    expect(complement).toMatchObject({ total: 1, excludedProductIds: [product.id] });
+    const ordinary = await readCatalogProjectionPage(scope, projectionId, {
+      status: "all",
+      search: "насос",
+      page: 1,
+      pageSize: 25,
+    });
+    for (const field of [
+      "total",
+      "readyCount",
+      "includedCount",
+      "searchedCount",
+      "supplierCount",
+      "reasonCounts",
+      "scope",
+    ] as const)
+      expect(complement?.[field]).toEqual(ordinary[field]);
+
     const filters: CatalogFilter[] = [
       { status: "all" },
       { status: "all", search: "catalog" },
@@ -86,13 +132,20 @@ describeDb("MMarket projected catalog reads", () => {
         "reasonCounts",
       ] as const)
         expect(projection[field]).toEqual(snapshot[field]);
-      if (!filter.availableOnly && ["НАСОС", "ӨРҮК", "Ө", "💧", "\\_", "c3j"].includes(filter.search ?? ""))
+      if (
+        !filter.availableOnly &&
+        ["НАСОС", "ӨРҮК", "Ө", "💧", "\\_", "c3j"].includes(filter.search ?? "")
+      )
         expect(projection.rows.map((row) => row.productId)).toEqual([second.id]);
       if (filter.search === "34")
         expect(projection.rows.map((row) => row.productId)).not.toContain(second.id);
     }
     const clamped = await readCatalogProjectionPage(scope, projectionId, {
-      status: "all", search: "насос", sort: "sku", page: 99, pageSize: 1,
+      status: "all",
+      search: "насос",
+      sort: "sku",
+      page: 99,
+      pageSize: 1,
     });
     expect(clamped.page).toBe(1);
     expect(clamped.rows.map((row) => row.productId)).toEqual([second.id]);
@@ -182,6 +235,19 @@ describeDb("MMarket projected catalog reads", () => {
     await expect(
       readProjectionWorkspacePage({ ...scope, userId: managerUser.id }, projectionId, projected),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // A statement-level delta updates searchable fields, and cleanup removes
+    // companion facts with the read rows. Neither operation writes source cards.
+    await prisma.$executeRaw`UPDATE "MMarketCatalogReadRow" SET "searchText"='derived test token' WHERE "generationId"=${projectionId} AND "productId"=${second.id}`;
+    const [updated] = await prisma.$queryRaw<
+      { searchText: string }[]
+    >`SELECT "searchText" FROM "MMarketCatalogSearchFact" WHERE "generationId"=${projectionId} AND "productId"=${second.id}`;
+    expect(updated.searchText).toBe("derived test token");
+    await prisma.$executeRaw`DELETE FROM "MMarketCatalogReadRow" WHERE "generationId"=${projectionId} AND "productId"=${second.id}`;
+    const [remaining] = await prisma.$queryRaw<
+      { count: bigint }[]
+    >`SELECT count(*) FROM "MMarketCatalogSearchFact" WHERE "generationId"=${projectionId}`;
+    expect(Number(remaining.count)).toBe(1);
     expect(fetch).not.toHaveBeenCalled();
   });
 });

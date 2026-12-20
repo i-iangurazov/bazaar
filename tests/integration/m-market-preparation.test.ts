@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { getLogger } from "@/server/logging";
 import { MMARKET_BASE_TEMPLATE_DEFINITIONS } from "@/server/services/mMarketCatalogFields";
+import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
+import { MMarketSnapshotTooLargeError } from "@/server/services/mMarketPreparation";
 import { mMarketRouter } from "@/server/trpc/routers/mMarket";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
@@ -32,6 +34,42 @@ const callerFor = (user: User) =>
 describeDb("MMarket catalog preparation", () => {
   beforeEach(resetDatabase);
   afterEach(() => vi.unstubAllGlobals());
+
+  it("bounds exact bootstrap snapshots using active products and historical listings", async () => {
+    const { org, store, product, baseUnit, adminUser } = await seedBase({ plan: "ENTERPRISE" });
+    await prisma.mMarketBranchMapping.create({
+      data: { orgId: org.id, storeId: store.id, mmarketBranchId: "11" },
+    });
+    const archived = await prisma.product.create({
+      data: {
+        organizationId: org.id,
+        baseUnitId: baseUnit.id,
+        unit: baseUnit.code,
+        sku: "OLD-MARKET-SKU",
+        name: "Previously listed product",
+        isDeleted: true,
+      },
+    });
+    await prisma.mMarketIncludedProduct.create({
+      data: {
+        orgId: org.id,
+        storeId: store.id,
+        productId: archived.id,
+        lastExportedAt: new Date(),
+        sentSku: archived.sku,
+        sentBranchId: "11",
+      },
+    });
+    const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };
+    await expect(
+      previewDraftCatalog(scope, false, true, true, true, undefined, 1),
+    ).rejects.toBeInstanceOf(MMarketSnapshotTooLargeError);
+    const bounded = await previewDraftCatalog(scope, false, true, true, true, undefined, 2);
+    const original = await previewDraftCatalog(scope, false, true, true, true);
+    expect(bounded.report).toEqual(original.report);
+    expect(bounded.report.rows.map((row) => row.productId)).toContain(product.id);
+    expect(bounded.report.unavailableSelections).toMatchObject([{ productId: archived.id }]);
+  });
 
   it("checks unmapped stock, store restrictions, photos and prices without saving or contacting MMarket", async () => {
     const { org, store, product, baseUnit, adminUser, managerUser, staffUser } = await seedBase({

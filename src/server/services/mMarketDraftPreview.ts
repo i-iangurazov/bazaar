@@ -35,6 +35,7 @@ export function previewDraftCatalog(
   includeWorkspaceSummaries = false,
   reportOnly = false,
   scopedProductIds?: string[],
+  maxProducts?: number,
 ) {
   if (scopedProductIds && !reportOnly)
     throw new Error("A partial catalog cannot be used for export");
@@ -277,6 +278,7 @@ export function previewDraftCatalog(
     // Always reconcile the entire selection. The UI's positive-stock filter is applied above.
     true,
     scopedProductIds,
+    maxProducts,
   );
 }
 

@@ -21,6 +21,10 @@ import type { WorkspacePageInput, WorkspaceActionInput } from "@/lib/mMarketWork
 import { prisma } from "@/server/db/prisma";
 import { AppError } from "./errors";
 import { assertMarketplaceFeature } from "./marketplaceSubscription";
+import {
+  hasCompleteCatalogSearchFacts,
+  readBroadCatalogComplement,
+} from "./mMarketCatalogBroadSearch";
 
 type Scope = { organizationId: string; userId: string; storeIds: string[] | null };
 type Tx = Prisma.TransactionClient;
@@ -979,11 +983,11 @@ async function projectionFilter(
   const activeStore = metadata.stores.some((store) => store.id === input.storeId)
     ? input.storeId
     : undefined;
-  const from = activeStore
+  let from = activeStore
     ? Prisma.sql`FROM "MMarketCatalogReadRow" r JOIN "MMarketCatalogReadPair" p
         ON p."generationId"=r."generationId" AND p."productId"=r."productId" AND p."storeId"=${activeStore}`
     : Prisma.sql`FROM "MMarketCatalogReadRow" r`;
-  const base = Prisma.sql`r."generationId"=${generationId}
+  let base = Prisma.sql`r."generationId"=${generationId}
     ${
       input.availableOnly
         ? activeStore
@@ -1025,6 +1029,85 @@ async function projectionFilter(
       pageCandidates: undefined,
     };
   }
+  // Exact complement subtraction for an unfiltered global search. The
+  // compact companion is useful when almost every listing matches; ordinary
+  // positive index scans remain cheaper for selective terms.
+  if (
+    term &&
+    searchedPage &&
+    metadata.globalFacets &&
+    metadata.total !== undefined &&
+    metadata.passed !== undefined &&
+    !activeStore &&
+    input.category === undefined &&
+    !input.availableOnly &&
+    input.status === "all" &&
+    !input.reason
+  ) {
+    const facets = metadata.globalFacets;
+    // For small catalogs the ordinary positive query is already bounded.
+    const complement =
+      metadata.total >= 10_000
+        ? await readBroadCatalogComplement(
+            tx,
+            generationId,
+            {
+              total: metadata.total,
+              readyCount: metadata.passed,
+              includedCount: facets.includedCount,
+              supplierCount: facets.supplierCount,
+              reasonCounts: facets.reasonCounts,
+              toAddStoreCounts: facets.toAddStoreCounts,
+              scope: facets.scope,
+            },
+            Prisma.sql`f."searchText" LIKE ${"%" + term.replace(/[\\%_]/g, (character) => "\\" + character) + "%"} ESCAPE ${"\\"}
+      ${
+        term.includes("\u001f")
+          ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM unnest(string_to_array(f."searchText",chr(31))) AS value WHERE strpos(value,${term})>0
+      )`
+          : Prisma.empty
+      }`,
+          )
+        : undefined;
+    if (complement) {
+      const { excludedProductIds, ...counts } = complement;
+      const filtered = Prisma.sql`${base} AND NOT r."productId"=ANY(${excludedProductIds}::text[])`;
+      return {
+        from,
+        filtered,
+        reasons: Prisma.sql`r.reasons`,
+        ready: Prisma.sql`r.ready`,
+        selected: Prisma.sql`r."selectedCount">0`,
+        order: ordering(input.sort),
+        activeStore,
+        activeCategory: undefined,
+        activeReason: undefined,
+        categories: facets.categories,
+        issues: Object.keys(counts.reasonCounts).sort() as MarketRow["reasons"],
+        ...counts,
+        pageCandidates: undefined,
+      };
+    }
+  }
+  const useFacts =
+    !!searchedPage &&
+    metadata.total !== undefined &&
+    (await hasCompleteCatalogSearchFacts(tx, generationId, metadata.total));
+  const available =
+    activeStore && useFacts
+      ? Prisma.sql`${activeStore}=ANY(r."availableStoreIds")`
+      : Prisma.sql`p.available`;
+  const branchSelected =
+    activeStore && useFacts
+      ? Prisma.sql`${activeStore}=ANY(r."selectedStoreIds")`
+      : Prisma.sql`p.selected`;
+  if (useFacts) {
+    from = Prisma.sql`FROM "MMarketCatalogSearchFact" r`;
+    base = Prisma.sql`r."generationId"=${generationId}
+      ${activeStore ? Prisma.sql`AND ${activeStore}=ANY(r."pairStoreIds")` : Prisma.empty}
+      ${input.availableOnly ? (activeStore ? Prisma.sql`AND (${available})` : Prisma.sql`AND r."availableCount">0`) : Prisma.empty}`;
+  }
   let categories = metadata.globalFacets?.categories;
   if (!categories || activeStore || input.availableOnly) {
     // Global categories are already exact for this generation. Probe one
@@ -1044,11 +1127,22 @@ async function projectionFilter(
     input.category !== undefined && categories.includes(input.category)
       ? input.category
       : undefined;
+  const broadTerm =
+    useFacts && metadata.total !== undefined && metadata.total >= 10_000
+      ? (
+          await tx.$queryRaw<{ matches: bigint }[]>`
+      SELECT count(*) FILTER(WHERE strpos("searchText",${term})>0) AS matches FROM (
+        SELECT "searchText" FROM "MMarketCatalogSearchFact" r WHERE r."generationId"=${generationId}
+        ORDER BY r."sortName",r."sortSku",r."productId" LIMIT 64
+      ) sample
+    `
+        )[0].matches >= 48n
+      : false;
   const searched = Prisma.sql`${base}
     ${activeCategory !== undefined ? Prisma.sql`AND r.category=${activeCategory}` : Prisma.empty}
     ${
       term
-        ? Prisma.sql`AND ${literalSearch(Prisma.sql`r."searchText"`, term)}
+        ? Prisma.sql`AND ${broadTerm ? Prisma.sql`strpos(r."searchText",${term})>0` : literalSearch(Prisma.sql`r."searchText"`, term)}
           ${
             term.includes("\u001f")
               ? Prisma.sql`AND EXISTS (
@@ -1059,25 +1153,61 @@ async function projectionFilter(
         : Prisma.empty
     }`;
   const reasons = activeStore
-    ? Prisma.sql`CASE WHEN p.available THEN r.reasons
+    ? Prisma.sql`CASE WHEN (${available}) THEN r.reasons
         ELSE ARRAY['unavailable']::text[] || array_remove(r.reasons,'unavailable') END`
     : Prisma.sql`r.reasons`;
-  const selected = activeStore ? Prisma.sql`p.selected` : Prisma.sql`r."selectedCount">0`;
-  const ready = activeStore ? Prisma.sql`r.ready AND p.available` : Prisma.sql`r.ready`;
-  const [result] = await tx.$queryRaw<{ counts: CatalogCounts }[]>`
+  const selected = activeStore ? branchSelected : Prisma.sql`r."selectedCount">0`;
+  const ready = activeStore ? Prisma.sql`r.ready AND (${available})` : Prisma.sql`r.ready`;
+  const [compactResult] = useFacts
+    ? await tx.$queryRaw<{ counts: CatalogCounts }[]>`
+    WITH facts AS NOT MATERIALIZED (
+      SELECT ${reasons} AS reasons,${ready} AS ready,${selected} AS selected,r."missingPhotos">0 AS supplier,
+        ${activeStore ? Prisma.sql`1 AS pairs,(${available})::int AS available,CASE WHEN (${available}) AND NOT (${branchSelected}) THEN ARRAY[${activeStore}]::text[] ELSE ARRAY[]::text[] END AS "toAddStores"` : Prisma.sql`r."pairCount" AS pairs,r."availableCount" AS available,r."toAddStores"`}
+      ${from} WHERE ${searched}
+    ), searched AS MATERIALIZED (
+      SELECT reasons,ready,selected,supplier,pairs>0 AS "hasPairs","toAddStores",count(*) n,
+        sum(pairs) AS pairs,sum(available) AS available
+      FROM facts GROUP BY reasons,ready,selected,supplier,pairs>0,"toAddStores"
+    ), reason_facets AS MATERIALIZED (
+      SELECT reason,sum(n) AS count FROM searched CROSS JOIN LATERAL unnest(reasons) AS reason GROUP BY reason
+    ), filtered AS MATERIALIZED (
+      SELECT * FROM searched WHERE true
+      ${input.reason ? Prisma.sql`AND (NOT EXISTS(SELECT 1 FROM reason_facets WHERE reason=${input.reason}) OR ${input.reason}=ANY(reasons))` : Prisma.empty}
+      ${input.status === "ready" ? Prisma.sql`AND ready` : Prisma.empty}
+      ${input.status === "needsData" ? Prisma.sql`AND NOT ready` : Prisma.empty}
+      ${input.status === "selected" ? Prisma.sql`AND selected` : Prisma.empty}
+    ), search_stats AS (
+      SELECT coalesce(sum(n),0) AS "searchedCount",coalesce(sum(n) FILTER(WHERE ready),0) AS "readyCount",
+        coalesce(sum(n) FILTER(WHERE selected),0) AS "includedCount" FROM searched
+    ), filtered_stats AS (
+      SELECT coalesce(sum(n),0) AS total,coalesce(sum(n) FILTER(WHERE supplier),0) AS "supplierCount",
+        coalesce(sum(n) FILTER(WHERE "hasPairs"),0) AS products,coalesce(sum(pairs),0) AS pairs,
+        coalesce(sum(available),0) AS available,
+        coalesce(sum(cardinality("toAddStores")*n) FILTER(WHERE ready),0) AS "toAdd"
+      FROM filtered
+    ) SELECT to_jsonb(s) || jsonb_build_object('reasonCounts',coalesce((SELECT jsonb_object_agg(reason,count) FROM reason_facets),'{}'::jsonb),
+      'total',f.total,'supplierCount',f."supplierCount",
+      'scope',jsonb_build_object('products',f.products,'pairs',f.pairs,'available',f.available,'toAdd',f."toAdd",
+      'storeCount',(SELECT count(DISTINCT store) FROM filtered CROSS JOIN LATERAL unnest("toAddStores") AS store WHERE ready))) AS counts
+    FROM search_stats s CROSS JOIN filtered_stats f
+  `
+    : [];
+  const [result] = compactResult
+    ? [compactResult]
+    : await tx.$queryRaw<{ counts: CatalogCounts }[]>`
     WITH searched AS MATERIALIZED (
       SELECT ${reasons} AS reasons,${ready} AS ready,${selected} AS selected,
         r."missingPhotos",
         ${
           searchedPage
             ? Prisma.sql`r."productId",r."sortName",r."sortSku",
-            ${activeStore ? Prisma.sql`NOT p.available` : Prisma.sql`false`} AS unavailable,`
+            ${activeStore ? Prisma.sql`NOT (${available})` : Prisma.sql`false`} AS unavailable,`
             : Prisma.empty
         }
         ${
           activeStore
-            ? Prisma.sql`1 AS pairs,p.available::int AS available,
-            CASE WHEN p.available AND NOT p.selected THEN ARRAY[p."storeId"] ELSE ARRAY[]::text[] END AS "toAddStores"`
+            ? Prisma.sql`1 AS pairs,(${available})::int AS available,
+            CASE WHEN (${available}) AND NOT (${branchSelected}) THEN ARRAY[${activeStore}]::text[] ELSE ARRAY[]::text[] END AS "toAddStores"`
             : Prisma.sql`r."pairCount" AS pairs,r."availableCount" AS available,r."toAddStores"`
         }
       ${from} WHERE ${searched}
@@ -1129,6 +1259,19 @@ async function projectionFilter(
     ${input.status === "ready" ? Prisma.sql`AND (${ready})` : Prisma.empty}
     ${input.status === "needsData" ? Prisma.sql`AND NOT (${ready})` : Prisma.empty}
     ${input.status === "selected" ? Prisma.sql`AND (${selected})` : Prisma.empty}`;
+  if (useFacts && pageRequest) {
+    const page = Math.min(
+      pageRequest.page,
+      Math.max(1, Math.ceil(counts.total / pageRequest.pageSize)),
+    );
+    const broadPage = counts.total >= (metadata.total ?? 1) / 8 && page <= 20;
+    const candidates = await tx.$queryRaw<{ productId: string; unavailable: boolean }[]>`
+      SELECT r."productId",${activeStore ? Prisma.sql`NOT (${available})` : Prisma.sql`false`} AS unavailable
+      ${broadPage ? Prisma.sql`FROM (SELECT * FROM "MMarketCatalogSearchFact" r WHERE r."generationId"=${generationId} ORDER BY ${ordering(input.sort)} OFFSET 0) r` : from}
+      WHERE ${filtered} ORDER BY ${ordering(input.sort)} LIMIT ${pageRequest.pageSize} OFFSET ${(page - 1) * pageRequest.pageSize}
+    `;
+    counts.pageCandidates = candidates;
+  }
   return {
     from,
     filtered,
@@ -1506,19 +1649,36 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
   const selection = await getProjectionSelection(scope, input.selection.selectionId);
   const selectedStore = selection.filter.storeId;
   const missingStore = selectedStore && !metadata.stores.some((s) => s.id === selectedStore);
-  const branchJoin = selectedStore
+  let branchJoin = selectedStore
     ? Prisma.sql`JOIN "MMarketCatalogReadPair" p
     ON p."generationId"=r."generationId" AND p."productId"=r."productId" AND p."storeId"=${selectedStore}`
     : Prisma.empty;
   const entries = supplierEntries(input.supplier);
   const term = input.search.trim().toLowerCase();
+  const useFacts =
+    !("action" in input) &&
+    !entries.length &&
+    !input.checkpoint.length &&
+    !input.failures.length &&
+    !!term &&
+    metadata.total !== undefined &&
+    (await hasCompleteCatalogSearchFacts(prisma, generation.id, metadata.total));
+  const relation = useFacts
+    ? Prisma.sql`"MMarketCatalogSearchFact"`
+    : Prisma.sql`"MMarketCatalogReadRow"`;
+  const available =
+    useFacts && selectedStore
+      ? Prisma.sql`${selectedStore}=ANY(r."availableStoreIds")`
+      : Prisma.sql`p.available`;
+  if (useFacts) branchJoin = Prisma.empty;
+
   const chosenRows = (indexedMembership = false) => Prisma.sql`
     SELECT r."productId",r."sortName",r."sortSku",r."workspaceSearchText",r."draftRevision",r."draftStale",
       r."canPrepare",r."canMatch",r."canConfirmMaker",r."hasReference",r."hasCategoryGroup",r."canFill",
       r."aiEligible",r."supplierEligible",r."reviewKeys",
       ${entries.length ? Prisma.sql`r."matchRecord",r."matchRecordMakerKey",r."matchTitleKey",r."matchModelKey",r."matchBrandKey",r.barcodes,` : Prisma.empty}
-      ${selectedStore ? Prisma.sql`NOT p.available` : Prisma.sql`false`} AS unavailable
-    FROM "MMarketCatalogReadRow" r
+      ${selectedStore ? Prisma.sql`NOT (${available})` : Prisma.sql`false`} AS unavailable
+    FROM ${relation} r
       ${
         indexedMembership
           ? Prisma.sql`JOIN LATERAL (
@@ -1529,8 +1689,9 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
         ON s."selectionId"=${selection.id} AND s."productId"=r."productId"`
       }
     ${branchJoin} WHERE r."generationId"=${generation.id} ${missingStore ? Prisma.sql`AND false` : Prisma.empty}
+      ${useFacts && selectedStore ? Prisma.sql`AND ${selectedStore}=ANY(r."pairStoreIds")` : Prisma.empty}
   `;
-  const chosen = chosenRows(selection.count <= 10_000 || !!term);
+  const chosen = chosenRows(selection.count <= 10_000 || (!useFacts && !!term));
   const overlay = entries.length
     ? Prisma.sql`
     supplier_rows AS (
@@ -1654,7 +1815,68 @@ async function workspaceCte(scope: Scope, id: string, input: WorkspaceInput) {
     `;
         return result.stats;
       };
-  return { generation, selection, cte, directPage, directStats };
+  const complementStats =
+    useFacts && directPage && input.filter === "all" && selection.count >= 10_000
+      ? async (all: WorkspaceStats) => {
+          // Estimate only which exact query to run. Selective searches should
+          // use the positive index rather than enumerate excluded rows.
+          const [sample] = await prisma.$queryRaw<{ matches: bigint }[]>`
+            SELECT count(*) FILTER (WHERE strpos("workspaceSearchText",${term})>0) AS matches
+            FROM (
+              SELECT "workspaceSearchText" FROM "MMarketCatalogSearchFact" f
+              WHERE f."generationId"=${generation.id}
+              ORDER BY f."sortName",f."sortSku",f."productId" LIMIT 64
+            ) sample
+          `;
+          if (sample.matches < 48n) return undefined;
+          const [record] = await prisma.$queryRaw<
+            { removed: WorkspaceStats & { productIds: string[] } }[]
+          >`
+          WITH excluded AS MATERIALIZED (
+            SELECT c.* FROM (${chosenRows(true)}) c
+            WHERE NOT (${Prisma.sql`c."workspaceSearchText" LIKE ${"%" + term.replace(/[\\%_]/g, (character) => "\\" + character) + "%"} ESCAPE ${"\\"}`})
+            LIMIT 4097
+          ), metrics AS (
+            SELECT count(*) AS total,jsonb_build_object(
+              'match',count(*) FILTER(WHERE "canMatch"),'create',count(*) FILTER(WHERE "draftRevision" IS NULL),
+              'fill',count(*) FILTER(WHERE "aiEligible"),'brands',count(*) FILTER(WHERE "canConfirmMaker"),
+              'references',count(*) FILTER(WHERE "canConfirmMaker" AND "hasReference"),
+              'categories',count(*) FILTER(WHERE "hasCategoryGroup"),'supplier',count(*) FILTER(WHERE "supplierEligible")
+            ) AS actions FROM excluded
+          ) SELECT to_jsonb(m) || jsonb_build_object('counts',CASE WHEN m.total<=4096 THEN coalesce((
+            SELECT jsonb_object_agg(key,n) FROM (SELECT key,count(*) n FROM excluded
+            CROSS JOIN LATERAL unnest("reviewKeys") AS key GROUP BY key) facets),'{}'::jsonb) END,
+            'productIds',CASE WHEN m.total<=4096 THEN coalesce((SELECT jsonb_agg("productId") FROM excluded),'[]'::jsonb) END) AS removed FROM metrics m
+        `;
+          const removed = record.removed;
+          if (removed.total > 4096 || removed.total > all.total) return undefined;
+          const difference = (values: Record<string, number>, deductions: Record<string, number>) =>
+            Object.fromEntries(
+              Object.entries(values).map(([key, value]) => [key, value - (deductions[key] ?? 0)]),
+            );
+          const counts = Object.fromEntries(
+            Object.entries(difference(all.counts, removed.counts)).filter(([, n]) => n > 0),
+          );
+          const actions = difference(all.actions, removed.actions) as WorkspaceStats["actions"];
+          if (Object.values(actions).some((n) => n < 0)) return undefined;
+          const stats = {
+            ...all,
+            total: all.total - removed.total,
+            searchedCount: all.searchedCount - removed.total,
+            counts,
+            actions,
+          };
+          const pageQuery = Prisma.sql`
+          SELECT r."productId",r."sortName",r."sortSku",null::jsonb AS "effectiveMatch",${selectedStore ? Prisma.sql`NOT (${available})` : Prisma.sql`false`} AS unavailable,null::text AS issue
+          FROM (SELECT * FROM "MMarketCatalogSearchFact" r WHERE r."generationId"=${generation.id} ORDER BY ${ordering()} OFFSET 0) r
+          JOIN LATERAL (SELECT 1 FROM "MMarketCatalogReadSelectionRow" s WHERE s."selectionId"=${selection.id} AND s."productId"=r."productId" LIMIT 1) s ON true
+          WHERE NOT r."productId"=ANY(${removed.productIds}::text[]) ${missingStore ? Prisma.sql`AND false` : Prisma.empty}
+          ${selectedStore ? Prisma.sql`AND ${selectedStore}=ANY(r."pairStoreIds")` : Prisma.empty}
+        `;
+          return { stats, pageQuery };
+        }
+      : undefined;
+  return { generation, selection, cte, directPage, directStats, complementStats };
 }
 const viewProduct = (payload: MarketRow, unavailable: boolean) => ({
   productId: payload.productId,
@@ -1708,12 +1930,10 @@ export async function readProjectionWorkspacePage(
   generationId: string,
   input: WorkspacePageInput,
 ) {
-  const { generation, selection, cte, directPage, directStats } = await workspaceCte(
-    scope,
-    generationId,
-    input,
-  );
+  const { generation, selection, cte, directPage, directStats, complementStats } =
+    await workspaceCte(scope, generationId, input);
   let stats: WorkspaceStats;
+  let complementPage: Prisma.Sql | undefined;
   if (directStats) {
     let allStats =
       selection.statsGenerationId === snapshotIdOf(generation) ? selection.stats : null;
@@ -1728,8 +1948,10 @@ export async function readProjectionWorkspacePage(
     }
     if (!input.search.trim() && input.filter === "all") stats = allStats;
     else {
+      const complement = await complementStats?.(allStats);
+      complementPage = complement?.pageQuery;
       stats = {
-        ...(await directStats()),
+        ...(complement?.stats ?? (await directStats())),
         catalogCount: allStats.catalogCount,
         draftCount: allStats.draftCount,
         prepareCount: allStats.prepareCount,
@@ -1769,7 +1991,7 @@ export async function readProjectionWorkspacePage(
   }
   const total = Number(stats.total);
   const page = Math.min(input.page, Math.max(1, Math.ceil(total / input.pageSize)));
-  const boundedSearch = directPage && input.search.trim();
+  const boundedSearch = directPage && !complementPage && input.search.trim();
   const rows = await prisma.$queryRaw<WorkspaceRender[]>`
     ${
       boundedSearch
@@ -1778,7 +2000,7 @@ export async function readProjectionWorkspacePage(
           ? Prisma.sql`WITH`
           : Prisma.sql`${cte},`
     } page_rows AS MATERIALIZED (
-      ${boundedSearch ? Prisma.sql`SELECT * FROM candidates` : (directPage ?? Prisma.sql`SELECT "productId","sortName","sortSku","effectiveMatch",unavailable,issue FROM visible`)}
+      ${boundedSearch ? Prisma.sql`SELECT * FROM candidates` : (complementPage ?? directPage ?? Prisma.sql`SELECT "productId","sortName","sortSku","effectiveMatch",unavailable,issue FROM visible`)}
       ORDER BY ${workspaceOrder} LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}
     )
     SELECT d.payload,coalesce(v."effectiveMatch",d."matchRecord") AS "effectiveMatch",v.unavailable,v.issue

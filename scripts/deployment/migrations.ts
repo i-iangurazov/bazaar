@@ -8,6 +8,14 @@ import { resolveMigrationDatabaseUrl } from "../../src/server/db/connection";
 
 // Review each additive migration before adding it to the production rollout.
 export const approvedProductionMigrations = {
+  "20261220235500_mmarket_catalog_read_model": "8ebb5e8b8cb2264aaa078b78dc280decf9c2a62938a6aafc1fb79737f777dc2f",
+  "20261221000500_mmarket_catalog_local_job": "764c497422efe0085b124f4a1bcac3d098b9f537531e6a86dc698384a1b8f00b",
+  "20261221000600_mmarket_catalog_workspace_index": "a8f801306183d99d949b287d203e76d5748e04c18cbad91d752de4652a5f8152",
+  "20261221000700_mmarket_catalog_pair_counts": "b5f2b1bd07715ba40649302dfbb12ba0cba4378b988c8f85362cf825cf3a2e53",
+  "20261221000800_mmarket_catalog_scoped_search": "404b710ab4536e89ccc43ba3ef400c4ee70656f05941380f9b304cb7ba45e3e0",
+  "20261221001000_mmarket_catalog_unicode_search": "2a70f24c9ba10e5fdba24c5f6e17b6211f2feb8650a41942a4ce57874d969ef8",
+  "20261221001100_mmarket_catalog_delta_refresh": "89d9a362df42fb330c4c80fa70ae89163cf16b1ee050590344938cde150f82ec",
+  "20261221001300_mmarket_catalog_search_facts": "ef805d198c4216210adf8d26c430f747d6e5567f09f8395c8f3cc6754f022178",
   "20261217173000_mmarket_drafts": "915fc5204b2a23ad9a6a4485e932f87b59cd223a7e03b01d398610b72f9489bd",
   "20261217183000_mmarket_draft_review": "e1ee1ce33d7cfbb941b2bd97ca31ff2ea081571d6553df48fc1fec2f41273860",
   "20261217184500_mmarket_draft_catalog": "af11ba488fc0f29527249dbf74e764035ee08d57c945132e3e6c6ee01105f25c",
