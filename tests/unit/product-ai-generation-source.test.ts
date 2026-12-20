@@ -23,7 +23,9 @@ describe("product AI generation source contract", () => {
     );
     const bakaiSource = readSource("src/app/(app)/operations/integrations/bakai-store/page.tsx");
 
-    expect(mMarketSource).toContain("trpc.mMarket.drafts.fill.useMutation");
+    expect(mMarketSource).toContain("trpc.mMarket.drafts.startPhotoJob.useMutation");
+    expect(mMarketSource).toContain("startPhotoJob.mutateAsync");
+    expect(mMarketSource).toContain("allowProvider: true");
     expect(mMarketSource).toContain("setConfirmation(eligible)");
     expect(mMarketSource).not.toContain("overwriteExisting");
     expect(bakaiSource).toContain("confirmBulkGenerateDescriptions");
