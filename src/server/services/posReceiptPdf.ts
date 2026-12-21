@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { formatKgsMoney } from "@/lib/currencyDisplay";
+import { defaultTimeZone } from "@/lib/timezone";
 import type { ReceiptPrintJob, ReceiptTemplateSettings } from "@/server/printing/types";
 
 export type PosReceiptPdfLabels = {
@@ -133,6 +134,7 @@ const formatDateTime = (value: Date, locale: string) =>
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: defaultTimeZone,
   }).format(value);
 
 const amountsEqual = (left: number, right: number) => Math.abs(left - right) < 0.0001;

@@ -113,6 +113,35 @@ describe("pos receipt pdf", () => {
     return Number(match![1]);
   };
 
+  it.each(["ru-RU", "ky-KG", "en-US"])(
+    "prints the Bishkek local date and time at midnight for sales and returns (%s)",
+    (locale) => {
+      const createdAt = new Date("2026-02-28T18:05:00.000Z");
+      const expected = new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Asia/Bishkek",
+      }).format(createdAt);
+      const sale = { ...job, locale, createdAt };
+      const returned = {
+        ...sale,
+        number: "R-000001",
+        returnDocument: { id: "return-1", originalSaleNumber: sale.number, manualRefundRequired: false },
+      };
+      for (const receipt of [sale, returned]) {
+        const { saleLines } = __buildReceiptMetaLinesForTests({
+          job: receipt,
+          labels,
+          settings: defaultReceiptTemplateSettings,
+        });
+        expect(saleLines).toContain(`Date: ${expected}`);
+      }
+    },
+  );
+
   it("includes return identity, original sale and pending confirmation in one receipt", async () => {
     const returnedJob: ReceiptPrintJob = {
       ...job,
