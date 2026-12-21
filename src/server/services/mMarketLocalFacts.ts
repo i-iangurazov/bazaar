@@ -811,7 +811,7 @@ function titleModel(name: string) {
 
 const variantPrefix = "Размер ";
 export const isDraftVariantDesignation = (value: string) =>
-  value.trim().toLowerCase().startsWith(variantPrefix.toLowerCase());
+  /^(?:размер|вариант|мощность|вес) /iu.test(value.trim());
 
 // The marketplace also accepts an explicit variant in its model field.
 // Capture the literal designation, including the angle on an angled fitting.
@@ -835,6 +835,68 @@ function titleVariant(title: string) {
     const size = pattern.exec(core)?.[1];
     if (size) return variantPrefix + size;
   }
+}
+
+// A photo-checked listing can use the explicit commercial variant from its
+// title in the marketplace's model field. Keep the literal value and its kind;
+// never promote a size or power rating to an invented manufacturer code.
+export function verifiedTitleDesignation(
+  name: string,
+  current: DraftContent,
+  categoryId?: number | null,
+) {
+  if (current.model.trim() || !current.type.trim() || !current.manufacturer.trim()) return "";
+  const leaf = catalogCategory(current.category, categoryId);
+  if (!leaf) return "";
+  const brand = current.manufacturer.trim();
+  const title = name.trim().replace(/\s+/gu, " ");
+  const paddedTitle = " " + title + " ";
+  const brandToken = " " + brand + " ";
+  const brandPosition = paddedTitle
+    .toLocaleLowerCase("ru")
+    .indexOf(brandToken.toLocaleLowerCase("ru"));
+  const core =
+    brandPosition < 0
+      ? title
+      : (
+          paddedTitle.slice(0, brandPosition) +
+          " " +
+          paddedTitle.slice(brandPosition + brandToken.length)
+        ).trim();
+  const patterns: Array<[string, RegExp, string]> = [
+    ["Лейки для душа", /^лейка ((?:(?:стандарт|люкс) )?\d{2,5})$/iu, "Вариант"],
+    ["Сифоны, трапы, донные клапаны", /^трап металлический (\d{1,3}\s*см)$/iu, "Размер"],
+    [
+      "Кисти",
+      /^кисть(?: макловица| для радиатора)? (\d{1,3}[xх×]\d{1,3}(?:\s*мм)?|(?:\d{1,2}(?:[.,]\d+)? )?\d{1,3}\s*мм)$/iu,
+      "Размер",
+    ],
+    ["Плоскогубцы и пассатижи", /^плоскогубцы (\d{1,2}(?:[.,]\d+)?\s*["”″’']{1,2})$/iu, "Размер"],
+    ["Коронки", /^коронка алмазная по керамике (\d{1,3}\s*мм)$/iu, "Размер"],
+    [
+      "Сверла",
+      /^сверло по (?:бетону|кафелю и стеклу|металлу|дереву) ([фø]\s*\d{1,3}|\d{1,3}(?:[.,]\d+)?\s*мм)$/iu,
+      "Размер",
+    ],
+    [
+      "Отрезные диски",
+      /^отрезной диск по металлу(?: для болгарки)? (\d{1,3}[xх×]\d{1,2}(?:[.,]\d+)?[xх×]\d{1,3}(?:\s*мм)?)$/iu,
+      "Размер",
+    ],
+    ["Прожекторы", /^(?:светодиодный )?прожектор (\d{1,4}\s*(?:w|вт))$/iu, "Мощность"],
+    [
+      "Аксессуары и расходники для водонагревателей",
+      /^тэн для водонагревателя (\d{1,5}\s*(?:w|вт))$/iu,
+      "Мощность",
+    ],
+    ["Молотки и кувалды", /^молоток-гвоздод[её]р (\d{1,3}\s*(?:oz|г|гр|кг))$/iu, "Вес"],
+  ];
+  for (const [category, pattern, label] of patterns) {
+    if (leaf.name !== category) continue;
+    const match = pattern.exec(core);
+    if (match) return label + " " + match[1];
+  }
+  return "";
 }
 
 type LocalFacts = Partial<Omit<DraftContent, "manufacturer">>;

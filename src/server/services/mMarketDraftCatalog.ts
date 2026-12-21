@@ -15,9 +15,12 @@ export const draftCategories = [...all.values()]
   .sort((a, b) => a.path.localeCompare(b.path, "ru"));
 const byId = new Map(draftCategories.map((r) => [r.id, r]));
 const byName = new Map<string, DraftCategory[]>();
+const byPath = new Map<string, DraftCategory>();
+const pathKey = (path: string) => path.split(/[›>]/u).map(normalizeSpecLabel).join("›");
 for (const row of draftCategories) {
   const key = normalizeSpecLabel(row.name);
   byName.set(key, [...(byName.get(key) ?? []), row]);
+  byPath.set(pathKey(row.path), row);
 }
 export const catalogCategory = (name: string, id?: number | null) => {
   const candidates = byName.get(normalizeSpecLabel(name));
@@ -46,9 +49,35 @@ const ambiguous = new Set(
     "Горелки",
     "Кабели и переходники",
     "Вилки",
+    "Гильзы",
+    "Кабели провода",
+    "Распределительные коробки",
   ].map(normalizeSpecLabel),
 );
 export const requiresCategoryContext = (name: string) => ambiguous.has(normalizeSpecLabel(name));
+
+/** Resolve recognition hints separately from the canonical name stored on a listing. */
+export function catalogCategoryHint(hint: string) {
+  if (/[›>]/u.test(hint)) return byPath.get(pathKey(hint)) ?? null;
+  const names = byName.get(normalizeSpecLabel(hint));
+  return names?.length === 1 ? names[0] : null;
+}
+
+// A recognised product type (e.g. a floor drain) can support a canonical leaf
+// even when the model has not spelled out the entire marketplace category.
+function compatibleHint(leaf: DraftCategory, title: string, type: string, hint: string) {
+  if (!hint.trim()) return true;
+  const exact = catalogCategoryHint(hint);
+  if (exact) return exact.id === leaf.id;
+  const hintTerms = categoryTerms(hint);
+  if (!hintTerms.length) return false;
+  const productTerms = new Set(categoryTerms(title + " " + type));
+  const knownTerms = new Set([...productTerms, ...categoryTerms(leaf.path)]);
+  return (
+    hintTerms.some((term) => productTerms.has(term)) &&
+    hintTerms.every((term) => knownTerms.has(term))
+  );
+}
 
 // Require both an independent type and an unambiguous product title.
 // Leaf IDs and names must still agree with the bundled tree.
@@ -79,6 +108,42 @@ type CatalogFamily = [RegExp, RegExp, number, string];
 // A precise product name can identify a leaf even before a type has been
 // entered. An existing type must still agree. Accessories need their own leaf.
 const explicitFamilies: CatalogFamily[] = [
+  [
+    /^(?:(?:силовой|электрический|установочный|монтажный) (?:кабель|провод)|(?:кабель|провод) (?:силовой|электрический|установочный|монтажный|ввг(?:[- ]?нг)?|апунп|пвс|шввп|нум|nym))(?: |$)(?!.*(?:удлинител|наконечник|гильз|скоб|крепеж|переходник))/u,
+    /^(?:(?:силовой|электрический|установочный|монтажный) )?(?:кабель|провод)(?: (?:силовой|электрический|установочный|монтажный))?$/u,
+    4555,
+    "Кабели провода",
+  ],
+  [
+    /^(?:крепеж|скоба|клипса|зажим|держатель) (?:для )?(?:электрического кабеля|кабеля|электропроводки)(?: |$)/u,
+    /^(?:крепеж|скоба|клипса|зажим|держатель)(?: (?:для )?(?:электрического кабеля|кабеля|электропроводки))?$/u,
+    4556,
+    "Крепёж для кабеля",
+  ],
+  [
+    /^подрозетник(?: |$)/u,
+    /^(?:подрозетник|установочная коробка|коробка для розетки)$/u,
+    4557,
+    "Подрозетники",
+  ],
+  [
+    /^(?:(?:электрическая распределительная коробка|распределительная электрическая коробка)|(?:коробка распределительная|распределительная коробка) (?:для электропроводки|электрическая))(?: |$)/u,
+    /^(?:электрическая )?распределительная коробка(?: для электропроводки)?$/u,
+    4558,
+    "Распределительные коробки",
+  ],
+  [
+    /^(?:гильза (?:для соединения )?(?:электропроводов|проводов|электрического кабеля|кабеля)|(?:кабельная|электромонтажная) гильза)(?: |$)/u,
+    /^(?:(?:соединительная|кабельная|электромонтажная) )?гильза(?: (?:для )?(?:проводов|электропроводов|кабеля))?$/u,
+    4559,
+    "Гильзы",
+  ],
+  [
+    /^(?:лазерный нивелир|нивелир лазерный)(?: |$)/u,
+    /^(?:лазерный (?:уровень|нивелир)|нивелир лазерный)$/u,
+    3927,
+    "Строительные уровни",
+  ],
   [
     /^унитаз (?:литой|напольный|подвесной|компакт|\d{3,})(?: |$)/u,
     /^(?:(?:напольный|подвесной) )?унитаз$/u,
@@ -134,6 +199,12 @@ const explicitFamilies: CatalogFamily[] = [
     "Радиаторы отопления",
   ],
   [
+    /^(?:электрический обогреватель|обогреватель электрический|электрообогреватель)(?: |$)(?!.*(?:газов|керосин|дров))/u,
+    /^(?:электрический обогреватель|обогреватель электрический|электрообогреватель|обогреватель)$/u,
+    3031,
+    "Электрообогреватели",
+  ],
+  [
     /^трап (?:металлический квадрат \d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2} (?:скрытый клик-клак|пластик|с обратным клапаном)|(?:горизонтальный )?т[ао][- ]\d{4} (?:пластик )?(?:орио|orio|ани ?пласт))(?: |$)/u,
     /^(?:(?:душевой|напольный|канализационный|горизонтальный|вертикальный) )?трап$/u,
     3946,
@@ -160,6 +231,46 @@ function explicitCategory(title: string, type: string) {
   const normalizedType = type.trim().toLowerCase();
   if (normalizedType && !match[1].test(normalizedType)) return null;
   return catalogCategory(match[3], match[2]);
+}
+
+const sewerContext = /(?:^|[^а-я])(?:канал\.|канализац[а-я]+)(?![а-я])/u;
+function sewerPart(value: string) {
+  const part = value.match(
+    /^(?:канал\.\s*|канализационн[а-я]+\s+)?(?:(?:радиальный|универсальный|наружный|внутренний|редукционный|трубный) )?(труба|тройник|крестовина|муфта|заглушка|ревизия|переходник|переход|полуотвод|отвод)(?![а-я])/u,
+  )?.[1];
+  if (part === "переходник") return "переход";
+  return part === "полуотвод" ? "отвод" : part;
+}
+
+// The public storefront uses leaf 3946 for explicitly sewer-system fittings
+// and pipes, including real drain couplers, crosses, plugs and elbows:
+// https://mmarket.kg/product/mufta-kanalizatsionnaia-remontnaia-tebo-110/
+// https://mmarket.kg/product/truba-kanalizatsionnaia-tebo-40-x-750-mm/
+// https://mmarket.kg/product/krestovina-kanalizatsionnaia-tebo-50-50-50-x-875/
+// https://mmarket.kg/product/otvod-kanalizatsionnyi-universalnyi-s-vykhodom-tebo-110-50-x-875-tyl/
+// No general pipe fittings rule: published PPR tees appear under multiple leaves.
+function sewerCategory(title: string, type: string, hint = "") {
+  const part = sewerPart(title);
+  if (!part || !sewerContext.test(title)) return undefined;
+  const kind = type.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  if (
+    sewerPart(kind) !== part ||
+    (!sewerContext.test(kind) && title.startsWith("канал.")) ||
+    /(?:вентиляц|воздуховод|электрическ|кабел|музыкальн|газов)/u.test(title + " " + kind) ||
+    /[<>]|https?:|(?:^| )(?:или|аналог|совместим)(?: |$)/u.test(title)
+  )
+    return null;
+  const leaf = catalogCategory("Сифоны, трапы, донные клапаны", 3946);
+  const evidence = hint.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  const exact = catalogCategoryHint(hint);
+  if (exact) return exact.id === leaf?.id ? leaf : null;
+  return !evidence ||
+    sewerPart(evidence) === part ||
+    /^(?:сантехника|(?:канализационн[а-я]+|трубн[а-я]+|пластиков[а-я]+) фитинг[иа]?|фитинг[иа]?(?: для труб)?|трубы и фитинги|(?:трубопроводная|сантехническая) арматура)$/u.test(
+      evidence,
+    )
+    ? leaf
+    : null;
 }
 
 // Local template names are often shared between industries. Require the title
@@ -232,6 +343,8 @@ const catalogFamilies: CatalogFamily[] = [
 
 export function localCatalogCategory(title: string, type: string) {
   const normalized = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  const sewer = sewerCategory(normalized, type);
+  if (sewer !== undefined) return sewer;
   const explicit = explicitCategory(normalized, type);
   if (explicit !== undefined) return explicit;
   const match = catalogFamilies.find(
@@ -244,7 +357,8 @@ export function localCatalogCategory(title: string, type: string) {
 // A broad family word (e.g. a cosmetic mask) must not match unrelated protective equipment.
 const indexed = new Map<string, Array<{ c: DraftCategory; terms: string[] }>>();
 for (const c of draftCategories) {
-  if (requiresCategoryContext(c.name)) continue;
+  // The new electrical leaves require the precise contextual rules above.
+  if (requiresCategoryContext(c.name) || [4555, 4556, 4557, 4558, 4559].includes(c.id)) continue;
   const terms = categoryTerms(c.name);
   if (!terms.length) continue;
   const group = indexed.get(terms[0]) ?? [];
@@ -253,18 +367,39 @@ for (const c of draftCategories) {
 }
 export function proposeCatalogCategory(title: string, type: string, hint: string) {
   const titleKeys = new Set(categoryTerms(title));
-  const seen = new Set(categoryTerms(type + " " + hint));
-  const text = title.toLowerCase().replace(/ё/g, "е");
-  const explicit = explicitCategory(text.trim().replace(/\s+/gu, " "), type);
-  if (explicit !== undefined) return !hint || hint === explicit?.name ? explicit : null;
+  const exactHint = catalogCategoryHint(hint);
+  const hintName = exactHint?.name ?? hint;
+  const seen = new Set(categoryTerms(type + " " + hintName));
+  const text = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  const supported = (leaf: DraftCategory | null) =>
+    leaf && compatibleHint(leaf, title, type, hint) ? leaf : null;
+  const sewer = sewerCategory(text, type, hint);
+  if (sewer !== undefined) return sewer;
+  const explicit = explicitCategory(text, type);
+  if (explicit !== undefined) return supported(explicit);
+  // Published mounting foam in this channel uses the insulation-material leaf.
+  // Examples: Strong Fix A1 and Maximum 2в1 (public MMarket product pages).
+  if (
+    /^(?:пена монтажная|монтажная пена)(?: |$)/u.test(text) &&
+    !/(?:очистител|пистолет|насадк|клей)/u.test(text) &&
+    /^(?:монтажная пена|пена монтажная)$/iu.test(type.trim()) &&
+    (/^(?:монтажная пена|пена монтажная)$/iu.test(hint.trim()) || exactHint?.id === 3940)
+  )
+    return catalogCategory("Изоляционные материалы", 3940);
+  if (
+    /^нож (?:выдвижной|канцелярский)(?: |$)/u.test(text) &&
+    /^(?:нож выдвижной|выдвижной нож|канцелярский нож)$/iu.test(type.trim()) &&
+    (/^канцелярский нож$/iu.test(hint.trim()) || exactHint?.id === 3211)
+  )
+    return catalogCategory("Канцелярские ножницы и ножи", 3211);
   // The public storefront classifies electrical insulating tape in this leaf.
   // The name and independent type/hint must agree; ordinary adhesive tape is excluded.
   if (
-    /^(?:изолента|изоляционная лента|лента изоляционная|изолированная (?:черная|белая|синяя|красная|зеленая) лента)(?: |$)/u.test(
+    /^(?:изолента|тканевая изолента|электрическая лента пвх|изоляционная лента|лента изоляционная|изолированная (?:черная|белая|синяя|красная|зеленая) лента)(?: |$)/u.test(
       text.trim(),
     ) &&
-    /^(?:изолента|изоляционная лента)$/iu.test(type.trim()) &&
-    /^(?:изолента|изоляционная лента)$/iu.test(hint.trim())
+    /^(?:(?:тканевая )?изолента(?: пвх)?|изоляционная лента)$/iu.test(type.trim()) &&
+    (/^(?:изолента|изоляционная лента)$/iu.test(hint.trim()) || exactHint?.id === 3940)
   )
     return catalogCategory("Изоляционные материалы", 3940);
   // A numbered generic leika may be for a shower or a garden. The photo
@@ -272,13 +407,18 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   if (
     /^лейка (?:\d+|(?:люкс|стандарт) \d+|hs-\d+)$/u.test(text.trim().replace(/\s+/gu, " ")) &&
     /^(?:лейка|душевая лейка|(?:ручная )?лейка для душа)$/iu.test(type.trim()) &&
-    /^(?:душевая лейка|душевые лейки|лейка для душа)$/iu.test(hint.trim())
+    (/^(?:душевая лейка|душевые лейки|лейка для душа)$/iu.test(hint.trim()) ||
+      exactHint?.id === 3948)
   )
     return catalogCategory("Лейки для душа", 3948);
   for (const [kind, pattern, id, leaf] of families) {
     if (normalizeSpecLabel(type) === normalizeSpecLabel(kind) && pattern.test(text.trim()))
-      return catalogCategory(leaf, id);
+      return supported(catalogCategory(leaf, id));
   }
+  // These are the same title-and-type rules used during initial local preparation.
+  // Unlike a generic accessory name, a precise local family identifies its own leaf.
+  const local = localCatalogCategory(title, type);
+  if (local) return supported(local);
   // An accessory often names the parent device more precisely than itself.
   if (/^(?:креплени|подставк|антивибрационн|чехол|запчаст|ремкомплект|насадк)/u.test(text.trim()))
     return null;
@@ -288,30 +428,32 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
     /водонагревател/u.test(text) &&
     /т[еэ]н|нагревательн/u.test(evidence)
   ) {
-    return catalogCategory("Аксессуары и расходники для водонагревателей");
+    return supported(catalogCategory("Аксессуары и расходники для водонагревателей"));
   }
   if (titleKeys.has("маск") && !/космет|кожи лица|для лица/u.test(text)) return null;
   const typeKeys = categoryTerms(type);
-  const primary = [type, hint]
+  const primary = [type, hintName]
     .map((s) => categoryTerms(s.split(/\s+для\s+/iu)[0])[0])
     .filter(Boolean);
   // Every accepted leaf must have all of its terms in `seen`. Its first
   // term therefore identifies a complete, much smaller candidate set.
   const candidates = [...seen].flatMap((term) => indexed.get(term) ?? []);
   const matches = candidates.filter(({ terms, c }) => {
+    if (exactHint && exactHint.id !== c.id) return false;
     if (/^(?:аксессуары|расходники|комплектующие|запчасти) /iu.test(c.name)) return false;
     if (c.id === 3903 || (c.id === 3904 && !/бур по (?:бетону|камню|кирпичу)/u.test(text)))
       return false;
     if (!terms.length || !terms.every((t) => seen.has(t)) || !terms.some((t) => titleKeys.has(t)))
       return false;
+    if (typeKeys.length && !terms.some((t) => typeKeys.includes(t))) return false;
     if (terms.length === 1 && !primary.includes(terms[0])) return false;
     if (terms.every((t) => titleKeys.has(t))) return true;
-    // A more specific type may supply the missing modifier, never a shared adjective alone.
+    // A more specific independent type may supply the missing modifier.
+    // An exact category hint alone cannot turn a ball valve into a water-heating tap.
     return (
       terms.length > 1 &&
       titleKeys.has(terms[terms.length - 1]) &&
-      (normalizeSpecLabel(c.name) === normalizeSpecLabel(hint) ||
-        terms.every((t) => typeKeys.includes(t)))
+      terms.every((t) => typeKeys.includes(t))
     );
   });
   return matches.length === 1 ? matches[0].c : null;

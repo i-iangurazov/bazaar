@@ -15,6 +15,7 @@ import {
   manufacturerInput,
   draftFields,
   draftReview,
+  MMARKET_PHOTO_ANALYSIS_VERSION,
   type DraftReview,
   missingDraftFields,
   type DraftContent,
@@ -37,9 +38,13 @@ import {
   requiresCategoryContext,
 } from "./mMarketDraftCatalog";
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
-import { isDraftVariantDesignation, localDraftFacts } from "./mMarketLocalFacts";
+import {
+  isDraftVariantDesignation,
+  localDraftFacts,
+  verifiedTitleDesignation,
+} from "./mMarketLocalFacts";
 import { publicDraftReference } from "./mMarketPublicReferences";
-import { possibleBrand, sameTransliteratedBrand } from "./mMarketDraftEvidence";
+import { possibleBrand, reconcileDraft, sameTransliteratedBrand } from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
 import { normalizeProductImageUrl } from "./productImageStorage";
 import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
@@ -109,6 +114,42 @@ async function sources(
       (row) => [row.productId, row],
     ),
   );
+  // Older AI jobs stored only the review summary. Establish that their exact
+  // saved revision is still current before recovering facts from that summary.
+  const legacyIds = lookup
+    ? [...drafts.values()]
+        .filter((draft) => {
+          if (!draft.aiAt || !draft.review) return false;
+          const parsed = draftReview.safeParse(draft.review);
+          return parsed.success && parsed.data.aiRevision === undefined && !!parsed.data.filled;
+        })
+        .map((draft) => draft.productId)
+    : [];
+  const legacyAi = new Set<string>();
+  if (legacyIds.length) {
+    const items = await db.mMarketDraftJobItem.findMany({
+      where: { productId: { in: legacyIds }, status: "SUCCEEDED", job: { organizationId } },
+      select: {
+        productId: true,
+        revision: true,
+        completedAt: true,
+        job: { select: { createdById: true, startedAt: true } },
+      },
+    });
+    for (const item of items) {
+      const draft = drafts.get(item.productId)!;
+      if (
+        draft.revision === item.revision + 1 &&
+        draft.updatedById === item.job.createdById &&
+        draft.aiAt &&
+        item.job.startedAt &&
+        item.completedAt &&
+        draft.aiAt >= item.job.startedAt &&
+        draft.aiAt <= item.completedAt
+      )
+        legacyAi.add(item.productId);
+    }
+  }
   return products.map(({ barcodes, variants, ...source }) => {
     const stored = drafts.get(source.id) ?? null;
     // Legacy creation inferred a leaf ID from the source name alone. A real selection
@@ -132,7 +173,15 @@ async function sources(
       !!draft &&
       draft.sourceHash !== hash &&
       (!!draft.aiAt || !!draft.review || draft.sourceHash !== digest(text));
-    return { source, draft, hash, stale, barcodes, variants };
+    return {
+      source,
+      draft,
+      hash,
+      stale,
+      barcodes,
+      variants,
+      legacyAiRevision: legacyAi.has(source.id),
+    };
   });
 }
 
@@ -250,7 +299,7 @@ function proposeFromDraft(draft: MMarketDraft, source: Source, options: DraftTem
   )
     return null;
   const proposed = proposeCatalogCategory(listingName(draft, source), draft.type, hint);
-  return proposed && !requiresCategoryContext(proposed.name) ? proposed : null;
+  return proposed;
 }
 
 const categoryGroupText = (value: string) =>
@@ -338,6 +387,7 @@ function workspaceSummary(item: CatalogItem, options: DraftTemplates): DraftSumm
   const image = draft.photoUrls[0] ?? mMarketPhotoSources(source).find(directMMarketPhoto) ?? null;
   return {
     ...summary(draft, stale, options, source),
+    ...(canReanalyzePhoto(item) ? { photoReanalysis: true } : {}),
     canPrepare: localContent(item, options) !== null,
     ...(lead ? { ...lead, canConfirmMaker: true } : {}),
     thumbnail: resolveProductMediaUrls(image).thumbnailUrl ?? image,
@@ -432,7 +482,7 @@ export async function readDraft(scope: Scope, id: string) {
     review:
       draft.review === null
         ? null
-        : draftReview.omit({ verified: true }).strip().parse(draft.review),
+        : draftReview.omit({ verified: true, photoObservation: true }).strip().parse(draft.review),
   };
 }
 
@@ -526,16 +576,33 @@ export async function createDrafts(
 
 type CatalogItem = Awaited<ReturnType<typeof sources>>[number];
 
+function canReanalyzePhoto(item: CatalogItem) {
+  const { draft, source, stale, legacyAiRevision } = item;
+  if (!draft?.aiAt || stale || draft.makerConfirmation || !draft.review) return false;
+  const review = draftReview.parse(draft.review);
+  return (
+    !review.verified &&
+    !review.photoObservation &&
+    (review.aiRevision === draft.revision || legacyAiRevision) &&
+    !!(draft.photoUrls.length || mMarketPhotoSources(source).some(directMMarketPhoto))
+  );
+}
+
 // Local preparation and the paid photo pass are deliberately separate. This path
 // has no provider and can only create or fill marketplace listings.
 function localContent(item: CatalogItem, options: DraftTemplates) {
-  const { source, draft, stale, barcodes, variants } = item;
+  const { source, draft, stale, barcodes, variants, legacyAiRevision } = item;
+  const previous = draft?.review ? draftReview.parse(draft.review) : null;
+  const automaticAi =
+    !!draft?.aiAt && !!previous && (previous.aiRevision === draft.revision || legacyAiRevision);
+  const automaticLocal =
+    !draft?.aiAt &&
+    (!previous ? draft?.revision === 1 : previous.localRevision === draft?.revision);
   if (
     draft &&
     (stale ||
-      draft.revision !== 1 ||
-      draft.aiAt ||
-      draft.review ||
+      (!automaticAi && !automaticLocal) ||
+      previous?.verified ||
       draft.makerConfirmation ||
       !available(draft) ||
       draft.listingTitle ||
@@ -546,37 +613,115 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     ? contentOf(draft)
     : getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
   const categoryId = draft ? draft.categoryId : (draftCategory(initial.category)?.id ?? null);
-  if (variants?.length) return draft ? null : { ...initial, categoryId };
+  if (variants?.length) return draft ? null : { content: initial, categoryId, review: null };
   const canClassify =
     !initial.category ||
     (draft
-      ? inheritedCategory(draft, source, options)
+      ? inheritedCategory(draft, source, options) ||
+        (automaticAi &&
+          !categoryId &&
+          initial.category === source.category?.trim() &&
+          !draftCategory(initial.category))
       : !categoryId && !options.labels.has(initial.category));
-  const facts = localDraftFacts(source.name, canClassify ? { ...initial, category: "" } : initial);
-  const ref = publicDraftReference(source.name, initial, barcodes?.map((b) => b.value) ?? []);
   const content = { ...initial };
+  let review = previous;
+  let photoType = "";
+  if (automaticAi && previous && previous.analysisVersion !== MMARKET_PHOTO_ANALYSIS_VERSION) {
+    if (previous.photoObservation) {
+      const result = reconcileDraft(
+        source.name,
+        options.localCategories,
+        previous.photoObservation,
+        true,
+      );
+      photoType = result.content.type;
+      for (const key of draftFields) {
+        if (!content[key] && result.content[key]) content[key] = result.content[key];
+      }
+      review = { ...previous, ...result.review, photoObservation: previous.photoObservation };
+      if (initial.manufacturer) {
+        review.brand = previous.brand;
+        review.makerSource = previous.makerSource;
+        review.makerKind = previous.makerKind;
+      }
+    } else {
+      // Legacy summaries have the original title and independent recognized
+      // product kind, but not the full label. Recheck only that saved identity
+      // assertion. Technical/brand/model checks and unknown fields still stand.
+      const identity = previous.checks.find(
+        (check) => check.kind === "identity" && check.title === source.name && check.photo,
+      );
+      if (identity) {
+        const observation = {
+          category: previous.categoryHint,
+          type: identity.photo,
+          color: "",
+          description: "",
+          manufacturer: "",
+          model: "",
+          label: "",
+          brand: "",
+          makerSource: "",
+          rating: "",
+        };
+        const result = reconcileDraft(source.name, [], observation, true);
+        if (!result.review.checks.some((check) => check.kind === "identity")) {
+          photoType = identity.photo;
+          review = { ...previous, checks: previous.checks.filter((check) => check !== identity) };
+        }
+      }
+    }
+  }
+  const facts = localDraftFacts(source.name, canClassify ? { ...content, category: "" } : content);
+  const ref = publicDraftReference(source.name, initial, barcodes?.map((b) => b.value) ?? []);
   for (const field of ["type", "model", "description", "color"] as const) {
     if (content[field]) continue;
+    if (review?.checks.length && !review.verified) continue;
     // Retailer colors are offered alongside their sources for explicit review.
     const exact = field === "color" && ref?.colorSources ? "" : ref?.[field];
-    const value = exact || facts[field];
+    const value = exact || facts[field] || (field === "type" ? photoType : "");
     if (value && draftContent.shape[field].safeParse(value).success) content[field] = value;
   }
   let leaf = null;
   if (canClassify) {
-    leaf = facts.category
-      ? draftCategory(facts.category)
-      : localCatalogCategory(source.name, content.type);
+    leaf =
+      draftCategory(facts.category ?? "") ||
+      draftCategory(content.category) ||
+      localCatalogCategory(source.name, content.type);
     if (!leaf && ref?.type.endsWith("шланг для стиральной машины"))
       leaf = catalogCategory("Аксессуары и расходники для стиральных и сушильных машин", 3087);
-    if (!leaf && content.type) {
-      const suggestion = proposeCatalogCategory(source.name, content.type, "");
-      if (suggestion && !requiresCategoryContext(suggestion.name)) leaf = suggestion;
+    if (!leaf && (content.type || photoType || review?.categoryHint)) {
+      const suggestion = proposeCatalogCategory(
+        source.name,
+        photoType || content.type,
+        review?.categoryHint ?? "",
+      );
+      if (suggestion) leaf = suggestion;
     }
     if (leaf) content.category = leaf.name;
   }
-  if (draft && !draftFields.some((key) => content[key] !== draft[key]) && !leaf) return null;
-  return { ...content, categoryId: leaf?.id ?? categoryId };
+  const resolvedCategoryId = leaf?.id ?? categoryId;
+  if (automaticAi && review && !review.checks.length && !content.model) {
+    content.model = verifiedTitleDesignation(source.name, content, resolvedCategoryId);
+  }
+  const filled = draftFields.filter((key) => content[key] !== initial[key]);
+  if (
+    draft &&
+    !filled.length &&
+    resolvedCategoryId === categoryId &&
+    JSON.stringify(review) === JSON.stringify(previous)
+  )
+    return null;
+  if (review || draft) {
+    review = {
+      ...(review ?? { brand: "", makerSource: "", categoryHint: "", checks: [] }),
+      filled: [...new Set([...(previous?.filled ?? []), ...filled])],
+      ...(automaticAi && draft
+        ? { aiRevision: draft.revision + 1, analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION }
+        : { localRevision: (draft?.revision ?? 0) + 1 }),
+    };
+  }
+  return { content, categoryId: resolvedCategoryId, review };
 }
 
 export async function prepareDrafts(
@@ -604,8 +749,14 @@ export async function prepareDrafts(
       if (!result) continue;
       const before =
         draft ?? getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
-      if (draftFields.some((k) => result[k] !== before[k])) filled++;
-      const data = { ...result, sourceHash: hash, updatedById: userId };
+      if (draftFields.some((k) => result.content[k] !== before[k])) filled++;
+      const data = {
+        ...result.content,
+        categoryId: result.categoryId,
+        sourceHash: hash,
+        updatedById: userId,
+        ...(result.review ? { review: result.review } : {}),
+      };
       if (!draft) {
         creates.push({ ...data, organizationId, productId: source.id });
         continue;
@@ -621,13 +772,6 @@ export async function prepareDrafts(
         data: {
           ...data,
           revision: { increment: 1 },
-          review: {
-            localRevision: draft.revision + 1,
-            brand: "",
-            makerSource: "",
-            categoryHint: "",
-            checks: [],
-          },
         },
       });
       if (!saved.count) throw conflict();
@@ -871,10 +1015,23 @@ export async function editDraft(
 }
 
 export async function fillDraft(scope: Scope, target: Target) {
-  const [{ source, draft, hash, stale }] = await sources(scope, [target.productId]);
-  if (!draft || draft.revision !== target.revision || stale || draft.aiAt || pendingCheck(draft))
+  const [item] = await sources(
+    scope,
+    [target.productId],
+    prisma,
+    await mappedProducts(scope, prisma),
+  );
+  const { source, draft, hash, stale } = item;
+  const reanalysis = canReanalyzePhoto(item);
+  if (
+    !draft ||
+    draft.revision !== target.revision ||
+    stale ||
+    ((draft.aiAt || pendingCheck(draft)) && !reanalysis)
+  )
     throw conflict();
   const content = contentOf(draft);
+  const previousReview = draft.review ? draftReview.parse(draft.review) : null;
   const missing = missingDraftFields(content);
   if (!missing.length) throw conflict();
   // Built-in templates use strict public-tree matching, not the local template synonym heuristic.
@@ -889,7 +1046,7 @@ export async function fillDraft(scope: Scope, target: Target) {
   const claimed = await prisma.mMarketDraft.updateMany({
     where: {
       ...where,
-      aiAt: null,
+      aiAt: draft.aiAt,
       OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }],
     },
     data: { aiLeaseUntil: lease },
@@ -905,15 +1062,35 @@ export async function fillDraft(scope: Scope, target: Target) {
       imageUrl: draft.photoUrls[0] ?? mMarketPhotoSources(source)[0],
       categories: options.localCategories.filter((name) => !requiresCategoryContext(name)),
     });
+    if (reanalysis && previousReview) {
+      // A new provider attempt can clarify a previously unreadable mark. Keep
+      // explicit contradictory observations until the merchant resolves them.
+      for (const check of previousReview.checks) {
+        if (
+          check.kind === "unreadable" ||
+          proposal.review.checks.some(
+            (current) =>
+              current.kind === check.kind &&
+              current.title === check.title &&
+              current.photo === check.photo,
+          )
+        )
+          continue;
+        if (proposal.review.checks.length < 12) proposal.review.checks.push(check);
+      }
+    }
     const inheritedLabel = inheritedCategory(draft, source, options);
-    if (inheritedLabel && proposal.content.category) content.category = proposal.content.category;
+    const local = localDraftFacts(name, inheritedLabel ? { ...content, category: "" } : content);
     for (const key of missing) {
       // Even an incomplete manual description belongs to the editor.
       if (
         !content[key] ||
         (key === "description" && untouched(draft) && content[key] === source.description?.trim())
       ) {
-        if (proposal.content[key]) content[key] = proposal.content[key];
+        const value =
+          proposal.content[key] ||
+          (!proposal.review.checks.length && key !== "manufacturer" && local[key]);
+        if (value) content[key] = value;
       }
     }
     if (
@@ -925,13 +1102,42 @@ export async function fillDraft(scope: Scope, target: Target) {
     ) {
       content.model = proposal.content.model;
     }
-    if (!content.category || (inheritedLabel && !proposal.content.category)) {
-      const matched = proposeCatalogCategory(name, content.type, proposal.review.categoryHint);
-      if (matched && !requiresCategoryContext(matched.name)) content.category = matched.name;
+    let categoryId = draft.categoryId;
+    if (!draft.category || inheritedLabel) {
+      const hint = proposal.review.categoryHint;
+      const matched =
+        draftCategory(proposal.content.category) ||
+        draftCategory(local.category ?? "") ||
+        proposeCatalogCategory(name, proposal.content.type || content.type, hint);
+      if (matched) {
+        content.category = matched.name;
+        categoryId = matched.id;
+      }
+    }
+    if (!proposal.review.checks.length && !content.model) {
+      content.model = verifiedTitleDesignation(name, content, categoryId);
     }
     const filled = draftFields.filter((key) => content[key] !== draft[key]);
     const { makerKind, ...proposalReview } = proposal.review;
-    const verified = draft.review ? draftReview.parse(draft.review).verified : undefined;
+    const verified = previousReview?.verified;
+    const keptMaker =
+      !!draft.manufacturer && previousReview?.makerKind && !filled.includes("manufacturer");
+    if (
+      keptMaker &&
+      previousReview &&
+      makerKind === previousReview.makerKind &&
+      proposal.content.manufacturer &&
+      draftBrandKey(proposal.content.manufacturer) !== draftBrandKey(draft.manufacturer) &&
+      !sameTransliteratedBrand(proposal.content.manufacturer, draft.manufacturer) &&
+      !proposalReview.checks.some((check) => check.kind === "brand" || check.kind === "maker") &&
+      proposalReview.checks.length < 12
+    ) {
+      proposalReview.checks.push({
+        kind: makerKind === "label-brand" ? "brand" : "maker",
+        title: draft.manufacturer,
+        photo: proposal.content.manufacturer,
+      });
+    }
     const reset =
       !!(draft.makerConfirmation || verified) &&
       filled.some((key) => key !== "description" && key !== "manufacturer");
@@ -947,11 +1153,20 @@ export async function fillDraft(scope: Scope, target: Target) {
         ? freshIdentityReview(content, proposal.review.checks, filled)
         : {
             ...proposalReview,
-            ...(filled.includes("manufacturer") && makerKind ? { makerKind } : {}),
-            filled,
+            aiRevision: target.revision + 1,
+            ...(keptMaker && previousReview
+              ? {
+                  makerKind: previousReview.makerKind,
+                  makerSource: previousReview.makerSource,
+                  brand: previousReview.brand,
+                }
+              : filled.includes("manufacturer") && makerKind
+                ? { makerKind }
+                : {}),
+            filled: [...new Set([...(previousReview?.filled ?? []), ...filled])],
             ...(verified && !proposal.review.checks.length ? { verified } : {}),
           },
-      content.category === draft.category ? draft.categoryId : null,
+      categoryId,
       reset,
     );
   } catch (error) {

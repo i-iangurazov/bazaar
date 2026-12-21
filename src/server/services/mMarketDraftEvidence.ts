@@ -1,21 +1,16 @@
-import { z } from "zod";
+import type { z } from "zod";
 import {
   MMARKET_MIN_DESCRIPTION_LEN,
   draftContent,
+  draftPhotoObservation,
   draftReview,
   manufacturerInput,
   type DraftReview,
 } from "@/lib/mMarketDraft";
 import { normalizeSpecLabel } from "./mMarketCatalogFields";
+import { matchPhotoProductKind } from "./mMarketPhotoIdentity";
 
-export const draftObservation = draftContent
-  .extend({
-    label: z.string().trim().max(1800),
-    brand: z.string().trim().max(250),
-    makerSource: z.string().trim().max(500),
-    rating: z.string().trim().max(250),
-  })
-  .strict();
+export const draftObservation = draftPhotoObservation;
 
 type Observation = z.infer<typeof draftObservation>;
 const normalize = (text: string) =>
@@ -255,12 +250,30 @@ const makerFrom = (text: string) => {
         /(?:^|[^\p{L}])(?:изготовитель|производитель|manufacturer|manufactured by)(?:\s*[:：-]\s*|\s+)([^\n;,|]{2,150})/iu,
       )?.[1]
       ?.trim() ?? "";
-  return /^(?:китай|россия|турция|кыргызстан|неизвестен|нет|бренд|страна|без бренда|china|russia|unknown|none|n\/a)$/iu.test(
-    candidate,
-  )
+  return !manufacturerInput.safeParse(candidate).success ||
+    /^(?:китай|россия|турция|кыргызстан|неизвестен|нет|бренд|страна|без бренда|china|russia|unknown|none|n\/a)$/iu.test(
+      candidate,
+    )
     ? ""
     : candidate;
 };
+
+// Require the complete quoted line. Matching normalized tokens alone would
+// also accept an invented shorter legal name or a negated maker declaration.
+function hasLiteralMakerCitation(label: string, citation: string) {
+  if (
+    !citation ||
+    !/^(?:изготовитель|производитель|manufacturer|manufactured by)(?:\s|[:：-])/iu.test(citation)
+  )
+    return false;
+  const text = normalize(label).replace(/[\t ]+/gu, " ");
+  const quote = normalize(citation).replace(/[\t ]+/gu, " ");
+  const start = text.indexOf(quote);
+  if (start < 0 || /(?:[\p{L}\d]|(?:^|\s)не |(?:^|\s)not )$/iu.test(text.slice(0, start)))
+    return false;
+  const rest = text.slice(start + quote.length);
+  return !rest || /^[\n\r,.;|]/u.test(rest);
+}
 
 export function possibleBrand(name: string) {
   // An uppercase suffix is a review hint only. Country names and standards are not manufacturers.
@@ -273,27 +286,80 @@ export function possibleBrand(name: string) {
 
 // MMarket accepts a readable trade brand in its free-form producer field.
 // A country, generic packaging phrase, standard or product type is not a brand.
-function verifiedPhotoBrand(observation: Observation, label: string) {
-  const { brand, manufacturer, makerSource, model, type, category } = observation;
+export function validTradeBrand(
+  brand: string,
+  observation: Pick<Observation, "model" | "type" | "category" | "color">,
+) {
+  const { model, type, category, color } = observation;
   const key = normalize(brand)
     .replace(/[^\p{L}\d]+/gu, " ")
     .trim();
   if (
     !manufacturerInput.safeParse(brand).success ||
-    !supported(label, brand) ||
-    makerSource ||
-    (manufacturer &&
-      normalizeSpecLabel(manufacturer) !== normalizeSpecLabel(brand) &&
-      !sameTransliteratedBrand(manufacturer, brand)) ||
     (model && modelKey(brand) === modelKey(model)) ||
     supported(type, brand) ||
     supported(category, brand) ||
+    supported(color, brand) ||
     /^(?:made in .+|(?:p r c|prc|китай|china|россия|russia|турция|turkey|türkiye|кыргызстан|kyrgyzstan|казахстан|kazakhstan|узбекистан|uzbekistan|германия|germany|италия|italy|rf|рф|eu|сша|usa)|без бренда|no brand|unbranded|none|unknown|not specified|неизвестен|неизвестно|производитель|изготовитель|марка|бренд|brand|manufacturer|товар|изделие|factory|завод|original|оригинал|professional(?: tools)?|industrial(?: tools)?|tools|quality|top quality|super quality|standard|pro|universal|универсальный|модель|model|s2|cr v|crv|hss|abs|pp|pvc|пвх|ппр|[a-zа-я] \d+)$/iu.test(
       key,
     ) ||
-    /^(?:ip|гост|din|iso|iec|en|eac|ce|ul|ccc|rohs|tuv|tüv|usb|led|smd|mpa|pn|dn)(?:\s*\d+.*)?$/iu.test(
+    /^(?:поли(?:пропилен|этилен)(?:ов[а-я]+)?|пластик(?:ов[а-я]+)?|металл(?:ическ[а-я]+)?|латунь|латунн[а-я]+|нержавейка|нержавеющ[а-я]+|сталь|стальн[а-я]+|чугун(?:н[а-я]+)?|резин(?:а|ов[а-я]+)|силикон(?:ов[а-я]+)?|комплект|набор|бел[а-я]+|черн[а-я]+|красн[а-я]+|син[а-я]+|сер[а-я]+|зелен[а-я]+|желт[а-я]+|оранжев[а-я]+|прозрачн[а-я]+)$/iu.test(
+      key,
+    ) ||
+    /^(?:ip|гост|din|iso|iec|en|eac|еас|ce|се|ul|ccc|rohs|tuv|tüv|usb|led|smd|mpa|pn|dn)(?:\s*\d+.*)?$/iu.test(
       key,
     )
+  )
+    return false;
+  return true;
+}
+
+// The uppercase suffix is a possible brand, often also the title's material,
+// color or type. Independent product facts distinguish those cases.
+function sourceBrandHint(name: string, observation: Observation) {
+  const hint = possibleBrand(name);
+  const descriptive = new Set(
+    categoryTerms([observation.type, observation.category, observation.color].join(" ")),
+  );
+  const words = hint.split(/\s+/u).filter(Boolean);
+  const descriptiveWord = (word: string) =>
+    categoryTerms(word).every((term) => descriptive.has(term));
+  if (words.every((word) => descriptiveWord(word) || !validTradeBrand(word, observation)))
+    return "";
+  while (words.length > 1 && descriptiveWord(words[0])) words.shift();
+  const value = words.join(" ");
+  return validTradeBrand(value, observation) ? value : "";
+}
+
+function declaredTradeBrand(label: string) {
+  return (
+    label
+      .match(
+        /(?:^|[\n\r;,|])\s*(?:торговая марка|бренд|trademark|trade mark|brand)\s*[:：-]\s*([^\n\r;,|]{2,150})/iu,
+      )?.[1]
+      ?.trim() ?? ""
+  );
+}
+
+function verifiedPhotoBrand(observation: Observation, label: string, title: string) {
+  const declared = declaredTradeBrand(label);
+  const observed = observation.brand;
+  const brand = [declared, observed].find(
+    (value) => validTradeBrand(value, observation) && supported(label, value),
+  );
+  if (!brand) return "";
+  // An unsupported AI claim about the maker must not erase a separately
+  // declared trade brand. A logo without its own citation can likewise be
+  // retained when the independent transcription and source title agree.
+  const { manufacturer, makerSource } = observation;
+  if (
+    brand !== declared &&
+    (makerSource ||
+      (manufacturer &&
+        normalizeSpecLabel(manufacturer) !== normalizeSpecLabel(brand) &&
+        !sameTransliteratedBrand(manufacturer, brand))) &&
+    !supported(title, brand) &&
+    !sameTransliteratedBrand(sourceBrandHint(title, observation), brand)
   )
     return "";
   return brand;
@@ -318,14 +384,15 @@ export function reconcileDraft(
   const claim = hasPhoto ? manufacturingClaim(label, o.makerSource) : "";
   const makerLine = claim || makerFrom(o.makerSource);
   const maker =
-    makerLine &&
-    (claim || supported(label, o.makerSource)) &&
-    normalizeSpecLabel(makerLine) === normalizeSpecLabel(o.manufacturer)
-      ? claim || o.manufacturer
+    hasPhoto && makerLine && (claim || hasLiteralMakerCitation(label, o.makerSource))
+      ? makerLine
       : "";
   const titleMaker = redact(makerFrom(name));
-  const markedBrand = supported(label, o.brand) ? o.brand : "";
-  const brandInName = possibleBrand(name);
+  const photoBrand = hasPhoto ? verifiedPhotoBrand(o, label, name) : "";
+  const markedBrand =
+    photoBrand ||
+    (hasPhoto && validTradeBrand(o.brand, o) && supported(label, o.brand) ? o.brand : "");
+  const brandInName = sourceBrandHint(name, o);
   const brand = brandInName || markedBrand;
   const titleCodes = [...new Set(codeIn(name))].filter((c) => c.length <= 250);
   const titleModel = titleCodes.length === 1 ? titleCodes[0] : "";
@@ -344,14 +411,16 @@ export function reconcileDraft(
     if (
       markedBrand &&
       brandInName &&
+      !supported(name, markedBrand) &&
       !supported(brandInName, markedBrand) &&
       !supported(markedBrand, brandInName) &&
       !sameTransliteratedBrand(brandInName, markedBrand)
     )
       add("brand", brandInName, markedBrand);
     const sameFamily =
-      sameType(name, o.type) ||
-      (sameType(name, o.category) && categoryTerms(o.category).length === 1);
+      matchPhotoProductKind(name, o.type, o.category) ??
+      (sameType(name, o.type) ||
+        (sameType(name, o.category) && categoryTerms(o.category).length === 1));
     if (
       !o.type ||
       !sameFamily ||
@@ -409,8 +478,12 @@ export function reconcileDraft(
   }
   const blocked = checks.some((check) => check.kind !== "brand");
   const category = matchDraftCategory(name, o.type, o.category, categories);
-  const photoBrand = hasPhoto && !checks.length ? verifiedPhotoBrand(o, label) : "";
-  const producer = checks.length ? "" : maker || titleMaker || photoBrand;
+  // An unreadable variant marking remains reviewable but does not disprove
+  // other independently verified facts. Actual identity conflicts block the
+  // inferred maker until the photo/model is corrected.
+  const producer = checks.some((check) => check.kind !== "unreadable")
+    ? ""
+    : maker || titleMaker || photoBrand;
   const makerKind = !producer
     ? undefined
     : maker

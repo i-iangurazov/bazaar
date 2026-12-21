@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 2;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
@@ -15,6 +16,14 @@ export const draftContent = z
   .strict();
 
 export type DraftContent = z.infer<typeof draftContent>;
+export const draftPhotoObservation = draftContent
+  .extend({
+    label: z.string().trim().max(1800),
+    brand: z.string().trim().max(250),
+    makerSource: z.string().trim().max(500),
+    rating: z.string().trim().max(250),
+  })
+  .strict();
 export const draftFields = Object.keys(draftContent.shape) as (keyof DraftContent)[];
 export const missingDraftFields = (draft: DraftContent) =>
   draftFields.filter(
@@ -36,6 +45,7 @@ export type DraftSummary = {
   missing: (keyof DraftContent)[];
   stale: boolean;
   aiUsed: boolean;
+  photoReanalysis?: boolean;
   photoCheck: boolean;
   photoMissing?: boolean;
   thumbnail?: string | null;
@@ -52,6 +62,11 @@ export type DraftSummary = {
 export const draftReview = z
   .object({
     localRevision: z.number().int().positive().optional(),
+    aiRevision: z.number().int().positive().optional(),
+    analysisVersion: z.number().int().positive().optional(),
+    // Keep the scoped recognition facts on this listing so rule improvements can
+    // reuse the already paid observation without calling the provider again.
+    photoObservation: draftPhotoObservation.optional(),
     filled: z.array(draftContent.keyof()).max(draftFields.length).optional(),
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),
     brand: z.string().max(250),

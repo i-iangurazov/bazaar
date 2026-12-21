@@ -107,6 +107,210 @@ describeDb("MMarket private drafts", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("recovers a proven legacy AI revision locally and keeps real photo conflicts and manual edits", async () => {
+    const { api, product, org, ids, adminUser } = await setup();
+    const productId = product.id;
+    const name = "Канал. Тройник 110 серый ACME";
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name, photoUrl: "https://example.invalid/photo.jpg", basePriceKgs: 103 },
+    });
+    await api.create(ids);
+    const aiAt = new Date(Date.now() - 1000);
+    const review = {
+      brand: "ACME",
+      makerSource: "",
+      categoryHint: "канализационный фитинг",
+      filled: [],
+      checks: [{ kind: "identity", title: name, photo: "тройник трубный" }],
+    };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId, organizationId: org.id },
+      data: {
+        revision: 2,
+        aiAt,
+        review,
+        manufacturer: "ACME",
+        model: "110",
+        color: "Серый",
+        description: "Канализационный тройник для соединения труб и устройства ответвления.",
+      },
+    });
+    await prisma.mMarketDraftJob.create({
+      data: {
+        organizationId: org.id,
+        createdById: adminUser.id,
+        requestId: randomUUID(),
+        targetDigest: "legacy-test",
+        status: "COMPLETED",
+        startedAt: new Date(aiAt.getTime() - 1000),
+        completedAt: new Date(),
+        items: {
+          create: {
+            productId,
+            revision: 1,
+            position: 0,
+            status: "SUCCEEDED",
+            completedAt: new Date(),
+          },
+        },
+      },
+    });
+    const before = await snapshot();
+    expect((await api.summaries(ids))[0]).toMatchObject({ canPrepare: true, photoCheck: true });
+    expect(await api.prepare({ targets: [{ productId, revision: 2 }] })).toMatchObject({
+      updated: 1,
+    });
+    const result = await api.get({ productId });
+    expect(result).toMatchObject({
+      categoryCheck: false,
+      photoCheck: false,
+      content: { category: "Сифоны, трапы, донные клапаны", manufacturer: "ACME" },
+    });
+    expect((await api.preview()).passed).toBe(1);
+    expect(await api.prepare({ targets: [{ productId, revision: result.revision }] })).toEqual({
+      created: 0,
+      updated: 0,
+      filled: 0,
+    });
+    await api.edit({
+      productId,
+      revision: result.revision,
+      hash: result.hash,
+      content: { ...result.content, description: "" },
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: result.revision + 1 }] })).toEqual({
+      created: 0,
+      updated: 0,
+      filled: 0,
+    });
+    expect((await api.get({ productId })).content.description).toBe("");
+    expect(provider).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("saves an independent AI observation and produces a ready draft without changing goods", async () => {
+    const { api, ids, product, org } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Сифон А-5007 ОРИО",
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    await api.create(ids);
+    const before = await snapshot();
+    provider.mockResolvedValueOnce(
+      responseFor({
+        category: "Сифон",
+        type: "Сифон",
+        description: "Сифон для отвода воды и подключения сантехнического оборудования.",
+        color: "Белый",
+        manufacturer: "",
+        model: "A-5007",
+        label: "ORIO A-5007",
+        brand: "ORIO",
+        makerSource: "",
+        rating: "",
+      }),
+    );
+    await api.fill({ productId, revision: 1, allowProvider: true });
+    const result = await api.get({ productId });
+    expect(result).toMatchObject({
+      categoryCheck: false,
+      photoCheck: false,
+      content: { category: "Сифоны, трапы, донные клапаны", color: "Белый", manufacturer: "ORIO" },
+    });
+    expect(result.review).not.toHaveProperty("photoObservation");
+    const stored = await prisma.mMarketDraft.findUniqueOrThrow({
+      where: { productId_organizationId: { productId, organizationId: org.id } },
+    });
+    expect(stored.review).toMatchObject({
+      aiRevision: 2,
+      analysisVersion: 2,
+      photoObservation: { brand: "ORIO", label: "ORIO A-5007" },
+    });
+    expect((await api.preview()).passed).toBe(1);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
+  it("allows one explicitly approved reanalysis of a legacy photo while retaining positive discrepancies", async () => {
+    const { api, ids, org, product, adminUser } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Сифон А-5007 ОРИО",
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    await api.create(ids);
+    const aiAt = new Date(Date.now() - 1000);
+    const check = { kind: "brand", title: "ОРИО", photo: "OTHER" };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId, organizationId: org.id },
+      data: {
+        revision: 2,
+        aiAt,
+        review: {
+          brand: "ОРИО",
+          makerSource: "",
+          categoryHint: "Сифон",
+          filled: [],
+          checks: [check],
+        },
+      },
+    });
+    await prisma.mMarketDraftJob.create({
+      data: {
+        organizationId: org.id,
+        createdById: adminUser.id,
+        requestId: randomUUID(),
+        targetDigest: "legacy-paid-test",
+        status: "COMPLETED",
+        startedAt: new Date(aiAt.getTime() - 1000),
+        completedAt: new Date(),
+        items: {
+          create: {
+            productId,
+            revision: 1,
+            position: 0,
+            status: "SUCCEEDED",
+            completedAt: new Date(),
+          },
+        },
+      },
+    });
+    const before = await snapshot();
+    expect((await api.summaries(ids))[0]).toMatchObject({ photoReanalysis: true });
+    expect(provider).not.toHaveBeenCalled();
+    provider.mockResolvedValueOnce(
+      responseFor({
+        category: "Сифон",
+        type: "Сифон",
+        description: "Сифон для отвода воды и подключения сантехнического оборудования.",
+        color: "Белый",
+        manufacturer: "",
+        model: "A-5007",
+        label: "ORIO A-5007",
+        brand: "ORIO",
+        makerSource: "",
+        rating: "",
+      }),
+    );
+    await api.fill({ productId, revision: 2, allowProvider: true });
+    const result = await api.get({ productId });
+    expect(result.review?.checks).toContainEqual(check);
+    expect(result.photoCheck).toBe(true);
+    expect((await api.preview()).passed).toBe(0);
+    expect((await api.summaries(ids))[0].photoReanalysis).toBeUndefined();
+    await expect(api.fill({ productId, revision: 3, allowProvider: true })).rejects.toThrow();
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
   it("prepares existing and new listings locally, without losing edits or silently attesting a maker", async () => {
     const { api, product, org, store, ids, adminUser } = await setup();
     const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };

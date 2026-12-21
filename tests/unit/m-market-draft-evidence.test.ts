@@ -68,7 +68,12 @@ describe("MMarket evidence before draft fill", () => {
     expect(titleOnly.review.makerKind).toBeUndefined();
     expect(check("Клапан VX-42 ACME", { label: "VX-42" }).content.manufacturer).toBe("");
     expect(check("Клапан VX-42 ACME", { brand: "" }).content.manufacturer).toBe("");
-    expect(check("Клапан VX-42 ACME", { manufacturer: "Different" }).content.manufacturer).toBe("");
+    // The model's unsupported manufacturer field does not contradict the
+    // independently read brand corroborated by the product title.
+    expect(check("Клапан VX-42 ACME", { manufacturer: "Different" }).content.manufacturer).toBe(
+      "ACME",
+    );
+    expect(check("Клапан VX-42", { manufacturer: "Different" }).content.manufacturer).toBe("");
     expect(check("Клапан VX-42 ALPHA").content.manufacturer).toBe("");
     expect(check("Клапан VX-27 ACME").content.manufacturer).toBe("");
     expect(check("Клапан VX-42 10 W ACME", { label: "ACME VX-42 20W" }).content.manufacturer).toBe(
@@ -78,6 +83,69 @@ describe("MMarket evidence before draft fill", () => {
     expect(check("Клапан VX-42", { manufacturer: "", label: "ACME" }).content.manufacturer).toBe(
       "ACME",
     );
+  });
+  it("recovers the actual trade brand from a literal declaration with omitted AI fields", () => {
+    const item = check("Клапан VX-42", {
+      label: "VX-42\nТорговая марка: ACME",
+      brand: "",
+      manufacturer: "Не подтверждённая фабрика",
+      makerSource: "Изготовитель: Не подтверждённая фабрика",
+    });
+    expect(item.content.manufacturer).toBe("ACME");
+    expect(item.review).toMatchObject({
+      brand: "ACME",
+      makerKind: "label-brand",
+      makerSource: "",
+      checks: [],
+    });
+    expect(
+      check("Клапан VX-42 ALPHA", {
+        label: "VX-42\nТорговая марка: ACME",
+        brand: "",
+        manufacturer: "",
+      }).content.manufacturer,
+    ).toBe("");
+    expect(
+      check("Клапан VX-42", {
+        label: "VX-42\nТорговая марка: ПОЛИПРОПИЛЕНОВАЯ",
+        brand: "",
+        manufacturer: "",
+      }).content.manufacturer,
+    ).toBe("");
+  });
+  it("does not assign a generic uppercase product suffix to a competing brand", () => {
+    for (const name of ["Клапан СИНИЙ", "КЛАПАН ЛАТУННЫЙ", "Клапан ACME для воды СИНИЙ"]) {
+      const item = check(name, { manufacturer: "" });
+      expect(item.review.checks).toEqual([]);
+      expect(item.content.manufacturer).toBe("ACME");
+    }
+  });
+  it("retains independent manufacturer facts while an unreadable marking awaits review", () => {
+    const item = check("Клапан VX-42 10 W ACME", { manufacturer: "" });
+    expect(item.review.checks).toEqual([{ kind: "unreadable", title: "10 W", photo: "" }]);
+    expect(item.content.manufacturer).toBe("ACME");
+    expect(item.review.makerKind).toBe("label-brand");
+    expect(
+      check("Клапан VX-42 10 W ACME", { manufacturer: "", label: "ACME VX-42 20W" }).content
+        .manufacturer,
+    ).toBe("");
+  });
+  it("derives a full printed maker claim without trusting an omitted or shortened model value", () => {
+    const makerSource = "Изготовитель: ООО Пример Плюс";
+    const item = check("Клапан VX-42", {
+      label: "ACME VX-42\n" + makerSource,
+      makerSource,
+      manufacturer: "",
+    });
+    expect(item.content.manufacturer).toBe("ООО Пример Плюс");
+    expect(item.review).toMatchObject({ makerKind: "label-manufacturer", makerSource });
+    expect(
+      check("Клапан VX-42", {
+        label: "ACME VX-42\n" + makerSource,
+        makerSource: "Изготовитель: ООО Пример",
+        manufacturer: "ООО Пример",
+      }).content.manufacturer,
+    ).toBe("");
   });
   it.each([
     "China",
@@ -131,7 +199,7 @@ describe("MMarket evidence before draft fill", () => {
     expect(
       reconcileDraft(title, [], { ...observation, manufacturer: "Уклад" }, true).content
         .manufacturer,
-    ).toBe("");
+    ).toBe("АО «Уклад»");
   });
   it.each([
     "Изготовлено и упаковано в РФ",
@@ -167,7 +235,7 @@ describe("MMarket evidence before draft fill", () => {
     expect(
       check("Клапан VX-42", { makerSource, manufacturer: "АО «Другое»", label: makerSource })
         .content.manufacturer,
-    ).toBe("");
+    ).toBe("ООО «Пример»");
   });
   it("checks current independently of differential and breaking currents", () => {
     const values = { label: "ACME VX-42 32A IΔn 0.03A 6000A 100A", rating: "32А 0,03A 100A" };

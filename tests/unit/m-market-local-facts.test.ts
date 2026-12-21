@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { draftContent, MMARKET_MIN_DESCRIPTION_LEN, type DraftContent } from "@/lib/mMarketDraft";
-import { isDraftVariantDesignation, localDraftFacts } from "@/server/services/mMarketLocalFacts";
+import {
+  isDraftVariantDesignation,
+  localDraftFacts,
+  verifiedTitleDesignation,
+} from "@/server/services/mMarketLocalFacts";
 import { catalogCategory } from "@/server/services/mMarketDraftCatalog";
 
 const blank: DraftContent = Object.freeze({
@@ -13,6 +17,42 @@ const blank: DraftContent = Object.freeze({
 });
 
 describe("MMarket local draft facts", () => {
+  it.each([
+    ["Прожектор 200w FAN", "Прожекторы", "Прожектор", "FAN", "Мощность 200w"],
+    [
+      "Трап металлический Villagio 70см",
+      "Сифоны, трапы, донные клапаны",
+      "Трап",
+      "VILLAGIO",
+      "Размер 70см",
+    ],
+    ["Кисть макловица 150х50 BIBBER", "Кисти", "Макловица", "BiBBER", "Размер 150х50"],
+    ["Лейка стандарт 838", "Лейки для душа", "Лейка", "ACME", "Вариант стандарт 838"],
+    [
+      "Отрезной диск по металлу для болгарки 230x1.6x22 RODEX",
+      "Отрезные диски",
+      "Отрезной диск по металлу",
+      "RODEX",
+      "Размер 230x1.6x22",
+    ],
+  ])(
+    "keeps an explicit verified variant designation for %s",
+    (title, category, type, manufacturer, expected) => {
+      const content = { ...blank, category, type, manufacturer };
+      expect(verifiedTitleDesignation(title, content)).toBe(expected);
+      expect(isDraftVariantDesignation(expected)).toBe(true);
+      expect(verifiedTitleDesignation(title, { ...content, model: "REAL-42" })).toBe("");
+      expect(verifiedTitleDesignation(title, { ...content, manufacturer: "" })).toBe("");
+    },
+  );
+  it("does not assign variants from ambiguous, unrelated or accessory titles", () => {
+    const content = { ...blank, category: "Прожекторы", type: "Прожектор", manufacturer: "FAN" };
+    expect(verifiedTitleDesignation("Прожектор 200W или 150W FAN", content)).toBe("");
+    expect(verifiedTitleDesignation("Крепление для прожектора 200W FAN", content)).toBe("");
+    expect(
+      verifiedTitleDesignation("Прожектор 200W FAN", { ...content, category: "Лейки для душа" }),
+    ).toBe("");
+  });
   it.each([
     ["Канал. Муфта 80 (сер)", "Канализационная муфта"],
     ["Канал. Полуотвод 60 (оранж)", "Канализационный полуотвод"],

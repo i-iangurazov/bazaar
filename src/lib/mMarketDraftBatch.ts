@@ -31,7 +31,9 @@ export const draftCheckpointKey = (organizationId: string, actorId: string) =>
   organizationId && actorId ? "mmarket:drafts:1:" + JSON.stringify([organizationId, actorId]) : "";
 
 export const canFillDraft = (row: DraftSummary) =>
-  !!row.missing.length && !row.stale && !row.photoCheck && !row.aiUsed;
+  !!row.missing.length &&
+  !row.stale &&
+  ((!row.photoCheck && !row.aiUsed) || row.photoReanalysis === true);
 
 // The trial and the recommended selection use the SAME selection snapshot as
 // Prepare. Never let a photo pass silently broaden an operator's consent.

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DraftSummary } from "@/lib/mMarketDraft";
 import {
   draftAiOptions,
+  canFillDraft,
   draftCheckpointKey,
   readDraftCheckpoint,
   resumeDrafts,
@@ -31,6 +32,13 @@ describe("MMarket draft batch recovery", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+  it("offers a proven legacy photo revision only through a fresh paid selection", () => {
+    const row = { ...summary("legacy"), aiUsed: true, photoCheck: true };
+    expect(canFillDraft(row)).toBe(false);
+    expect(canFillDraft({ ...row, photoReanalysis: true })).toBe(true);
+    expect(canFillDraft({ ...row, photoReanalysis: true, stale: true })).toBe(false);
+    expect(canFillDraft({ ...row, photoReanalysis: true, missing: [] })).toBe(false);
   });
 
   it("prioritizes eligible photo drafts without broadening a selection or resuming a changed draft", () => {
