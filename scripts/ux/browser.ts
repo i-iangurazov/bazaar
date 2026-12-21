@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium, type BrowserContext, type Page, type Locator } from "playwright";
-import { verifyProductTable } from "./product-table-check";
+import { verifyProductTable, waitForReadyProductList } from "./product-table-check";
 import { verifyProductEditor } from "./product-editor-check";
 import { verifyPosPaymentChoices } from "./pos-payment-check";
 import { verifyPosCatalogImages, verifyPosCheckoutLayout } from "./pos-checkout-layout-check";
@@ -91,14 +91,7 @@ async function open(context: BrowserContext, path: string) {
   return page;
 }
 async function readyList(page: Page) {
-  // The streaming route can briefly keep the busy skeleton alongside the real
-  // toolbar. Require exactly one visible, settled toolbar before interacting.
-  await until(
-    () => page.locator("[data-list-toolbar]:visible").evaluateAll((toolbars) =>
-      toolbars.length === 1 && toolbars[0].getAttribute("aria-busy") !== "true",
-    ),
-    "List did not finish loading",
-  );
+  await waitForReadyProductList(page);
 }
 async function searchProducts(page: Page, value: string) {
   await page.locator("#products-search").fill(value);

@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import type { Page } from "playwright";
 
+export async function waitForReadyProductList(page: Page) {
+  // Streaming may briefly render a busy skeleton beside the resolved toolbar.
+  // Wait for exactly one visible nonbusy toolbar, without masking real duplicates.
+  await page.waitForFunction(() => {
+    const toolbars = [...document.querySelectorAll("[data-list-toolbar]")].filter(
+      (element) => element.getClientRects().length > 0,
+    );
+    return toolbars.length === 1 && toolbars[0].getAttribute("aria-busy") !== "true";
+  });
+}
+
 /** Read-only UI checks: keep the product card's single contour and portalled controls. */
 export async function verifyProductTable(
   page: Page,
@@ -14,16 +25,11 @@ export async function verifyProductTable(
   for (const width of [1440, 768, 390, 360]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(`${base}/products?storeId=${storeId}`);
-    await page.locator("[data-list-toolbar]").waitFor();
-    await page.waitForFunction(
-      () => document.querySelector("[data-list-toolbar]")?.getAttribute("aria-busy") !== "true",
-    );
+    await waitForReadyProductList(page);
     const size = page.getByRole("combobox", { name: "Строк на странице", exact: true });
     await size.click();
     await page.getByRole("option", { name: "10", exact: true }).click();
-    await page.waitForFunction(
-      () => document.querySelector("[data-list-toolbar]")?.getAttribute("aria-busy") !== "true",
-    );
+    await waitForReadyProductList(page);
     const table = page.locator('[data-component="data-table"]');
     if (width >= 768) {
       const surface = table.locator(":scope > div");
@@ -75,9 +81,7 @@ export async function verifyProductTable(
     assert(await next.isEnabled());
     await next.click();
     await page.waitForURL((url) => url.searchParams.get("page") === "2");
-    await page.waitForFunction(
-      () => document.querySelector("[data-list-toolbar]")?.getAttribute("aria-busy") !== "true",
-    );
+    await waitForReadyProductList(page);
     await page.getByRole("button", { name: "Предыдущая страница", exact: true }).click();
     await page.waitForURL((url) => url.searchParams.get("page") === "1");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
