@@ -59,6 +59,37 @@ const sanitizeBody = (value: unknown, token: string, depth = 0): unknown => {
   );
 };
 
+const nonnegativeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+// The newer import API returns a receipt and advisory characteristic warnings.
+// A receipt acknowledges submission; moderation takes place separately.
+function isImportReceipt(result: Record<string, unknown>) {
+  const id = result.import_log_id;
+  if (
+    result.success !== true ||
+    !nonnegativeInteger(id) || id === 0 ||
+    result.import_status_url !== `/api/crm/products/import-logs/${id}/`
+  ) return false;
+
+  if (result.characteristics === undefined) return true;
+  const value = result.characteristics;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const diagnostics = value as Record<string, unknown>;
+  return (
+    Object.keys(diagnostics).every((key) =>
+      ["summary", "warnings_count", "products_with_warnings"].includes(key),
+    ) &&
+    nonnegativeInteger(diagnostics.warnings_count) &&
+    nonnegativeInteger(diagnostics.products_with_warnings) &&
+    Array.isArray(diagnostics.summary) &&
+    diagnostics.summary.every((warning) =>
+      warning && typeof warning === "object" && !Array.isArray(warning) &&
+      typeof warning.code === "string" && nonnegativeInteger(warning.products),
+    )
+  );
+}
+
 // A successful HTTP exchange is not proof of acceptance. Unknown and partial
 // responses require checking the seller portal, never a blind retry.
 export function isMMarketAcceptance(value: unknown) {
@@ -84,6 +115,10 @@ export function isMMarketAcceptance(value: unknown) {
     "rejected",
     "partial",
   ]);
+  if (["import_log_id", "import_status_url", "characteristics"].some((key) => key in result)) {
+    if (!isImportReceipt(result)) return false;
+    for (const key of ["import_log_id", "import_status_url", "characteristics"]) supported.add(key);
+  }
   if (Object.keys(result).some((k) => !supported.has(k))) return false;
   return [result.error, result.errors, result.failed, result.rejected, result.partial].every(
     (v) => !v || (typeof v === "object" && !Object.keys(v).length),

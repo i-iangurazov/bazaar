@@ -41,6 +41,7 @@ import { assertExternalProviderCallAllowed } from "@/server/config/runtime";
 import { AppError } from "@/server/services/errors";
 import { getRedisPublisher } from "@/server/redis";
 import { runJob, type JobPayload } from "@/server/jobs";
+import { keepBackgroundTaskAlive } from "@/server/jobs/background";
 import { toJson } from "@/server/services/json";
 import { writeAuditLog } from "@/server/services/audit";
 import { normalizeProductImageUrl } from "@/server/services/productImageStorage";
@@ -2269,13 +2270,15 @@ export const requestMMarketExport = async (input: {
   });
 
   if (process.env.NODE_ENV !== "test") {
-    void runJob(MMARKET_EXPORT_JOB_NAME, {
-      jobId: queuedJob.id,
-      organizationId: input.organizationId,
-      requestId: input.requestId,
-      storeId,
-      mode: exportMode,
-    }).catch(() => null);
+    keepBackgroundTaskAlive(
+      runJob(MMARKET_EXPORT_JOB_NAME, {
+        jobId: queuedJob.id,
+        organizationId: input.organizationId,
+        requestId: input.requestId,
+        storeId,
+        mode: exportMode,
+      }).catch(() => null),
+    );
   }
 
   return {

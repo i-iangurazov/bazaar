@@ -32,6 +32,19 @@ const payload = {
   ],
 };
 const request = { environment: "DEV" as const, token, payload };
+const importReceipt = {
+  success: true,
+  import_log_id: 12345,
+  import_status_url: "/api/crm/products/import-logs/12345/",
+  characteristics: {
+    summary: [
+      { code: "NO_CATEGORY_V2", products: 1, merchant_category: "Инструменты" },
+      { code: "VALUE_NOT_FOUND", products: 1, characteristic: "Цвет", value: "Чёрный" },
+    ],
+    warnings_count: 2,
+    products_with_warnings: 1,
+  },
+};
 
 const mockResponse = (response: Response) => {
   const fetchMock = vi.fn().mockResolvedValue(response);
@@ -77,6 +90,31 @@ describe("MMarket import transport", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(MMARKET_IMPORT_ENDPOINTS.DEV);
+  });
+
+  it("accepts the new import receipt and preserves characteristic warnings", async () => {
+    const fetchMock = mockResponse(Response.json(importReceipt));
+    await expect(sendMMarketPayload(request)).resolves.toEqual({ status: 200, body: importReceipt });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { ...importReceipt, import_log_id: 0 },
+    { ...importReceipt, import_status_url: "/api/crm/products/import-logs/42/" },
+    { ...importReceipt, import_status_url: "https://example.com/import/12345/" },
+    { success: true, characteristics: importReceipt.characteristics },
+    { ...importReceipt, characteristics: { ...importReceipt.characteristics, warnings_count: -1 } },
+    { ...importReceipt, characteristics: { ...importReceipt.characteristics, errors: ["failed"] } },
+    { ...importReceipt, partial: true },
+    { ...importReceipt, failed: 1 },
+    { ...importReceipt, unrecognized: true },
+  ])("keeps malformed or mixed receipts uncertain without retrying", async (body) => {
+    const fetchMock = mockResponse(Response.json(body));
+    await expect(sendMMarketPayload(request)).rejects.toMatchObject({
+      status: 200,
+      reason: "UNEXPECTED_RESPONSE",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([

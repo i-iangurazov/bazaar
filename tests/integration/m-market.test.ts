@@ -892,11 +892,21 @@ describeDb("m-market integration", () => {
   });
 
   it("claims a queued export once under concurrent worker dispatch", async () => {
-    const { org, adminUser } = await prepareReadyMMarketData();
+    const { org, adminUser, product } = await prepareReadyMMarketData();
     const previousSpecsEndpoint = process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV;
     delete process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV;
+    const acknowledgement = {
+      success: true,
+      import_log_id: 12345,
+      import_status_url: "/api/crm/products/import-logs/12345/",
+      characteristics: {
+        summary: [{ code: "VALUE_NOT_FOUND", products: 1, value: "Чёрный" }],
+        warnings_count: 1,
+        products_with_warnings: 1,
+      },
+    };
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ ok: true }), {
+      new Response(JSON.stringify(acknowledgement), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }),
@@ -904,6 +914,11 @@ describeDb("m-market integration", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     try {
+      const before = await Promise.all([
+        prisma.product.findUniqueOrThrow({ where: { id: product.id } }),
+        prisma.inventorySnapshot.findMany({ where: { productId: product.id } }),
+        prisma.storePrice.findMany({ where: { productId: product.id } }),
+      ]);
       const requested = await requestMMarketExport({
         organizationId: org.id,
         actorId: adminUser.id,
@@ -920,6 +935,18 @@ describeDb("m-market integration", () => {
       expect(results.filter((result) => result.status === "ok")).toHaveLength(1);
       expect(results.filter((result) => result.status === "skipped")).toHaveLength(1);
       expect(refreshed.status).toBe(MMarketExportJobStatus.DONE);
+      expect(refreshed.responseJson).toMatchObject({ httpStatus: 200, body: acknowledgement });
+      expect(refreshed.errorReportJson).toBeNull();
+      expect(await prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } }))
+        .toMatchObject({ lastSyncStatus: MMarketLastSyncStatus.SUCCESS });
+      expect(await prisma.mMarketIncludedProduct.count({
+        where: { orgId: org.id, productId: product.id, sentSku: product.sku, lastExportedAt: { not: null } },
+      })).toBe(1);
+      expect(await Promise.all([
+        prisma.product.findUniqueOrThrow({ where: { id: product.id } }),
+        prisma.inventorySnapshot.findMany({ where: { productId: product.id } }),
+        prisma.storePrice.findMany({ where: { productId: product.id } }),
+      ])).toEqual(before);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       if (previousSpecsEndpoint === undefined) {
