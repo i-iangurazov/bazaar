@@ -218,6 +218,54 @@ describeDb("MMarket shared listing and six independent offers", () => {
     expect(receiver).not.toHaveBeenCalled();
   });
 
+  it("exports a previously published branch with its own price while other branches lack prices", async () => {
+    const { action, scope, stores, productId, sku, source } = await fixture();
+    const { organizationId, storeId } = action;
+    const published = stores[2];
+    for (const store of stores.filter(({ id }) => id !== published.id)) {
+      await updateMMarketProductSelection({
+        ...action,
+        storeId: store.id,
+        productIds: [productId],
+        included: false,
+      });
+    }
+    await prisma.mMarketIncludedProduct.updateMany({
+      where: { orgId: organizationId, storeId: published.id, productId },
+      data: {
+        lastExportedAt: new Date(Date.now() - 10000),
+        sentSku: sku,
+        sentBranchId: branches[2],
+      },
+    });
+    await prisma.product.update({ where: { id: productId }, data: { basePriceKgs: null } });
+    await prisma.storePrice.create({
+      data: { organizationId, storeId: published.id, productId, priceKgs: price },
+    });
+    const before = await source();
+    const full = await previewDraftCatalog(scope, false, true);
+    expect(full.report.rows[0].reasons).toContain("missingPrice");
+    const snapshot = seller([{ sku, branch_id: branches[2], quantity: quantities[2], price: 150 }]);
+    const review = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(review).toMatchObject({
+      omitted: 0,
+      canExport: true,
+      coverage: { status: "matched", changed: 1 },
+      listings: [{ sku, price, stock: [{ branch_id: branches[2], quantity: quantities[2] }] }],
+    });
+    await updateMMarketProductSelection({
+      ...action,
+      storeId: stores[0].id,
+      productIds: [productId],
+      included: true,
+    });
+    const blocked = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(blocked).toMatchObject({ canExport: false, canExportReady: false, omitted: 1 });
+    expect(blocked.failedProducts[0].issues).toContain("MISSING_PRICE");
+    expect(await source()).toEqual(before);
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
   it("keeps unexported selections visible and requires an explicit decision when a branch loses stock", async () => {
     const { scope, action, stores, productId, sku, source } = await fixture();
     const { organizationId, storeId } = action;

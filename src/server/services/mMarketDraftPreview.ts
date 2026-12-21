@@ -147,6 +147,29 @@ export function previewDraftCatalog(
         const offer = offers.get(productId)!;
         const draft = drafts.get(productId);
         const reasons = new Set<CatalogReason>(row.issues);
+        let price = offer.price;
+        if (selectedOnly) {
+          // The channel has one price per SKU. Only the explicitly selected offers
+          // participate in this export, while the catalog still reports issues for all stores.
+          const selectedPrices = offer.branches
+            .filter((branch) => storeIds.includes(branch.storeId))
+            .map((branch) => branch.price);
+          const positivePrices = new Set(
+            selectedPrices.filter((value): value is number => value !== null && value > 0),
+          );
+          reasons.delete("missingPrice");
+          reasons.delete("priceConflict");
+          if (
+            selectedPrices.length !== storeIds.length ||
+            selectedPrices.some((value) => value === null || value <= 0)
+          )
+            reasons.add("missingPrice");
+          if (positivePrices.size > 1) reasons.add("priceConflict");
+          price =
+            reasons.has("missingPrice") || reasons.has("priceConflict")
+              ? null
+              : (selectedPrices[0] ?? null);
+        }
         if (!storeIds.length) reasons.add("unavailable");
         const name = draft?.listing.listingTitle || row.name;
         if (name.length >= 7 && name.length <= 250) reasons.delete("invalidName");
@@ -180,13 +203,13 @@ export function previewDraftCatalog(
           )
             reasons.add("incomplete");
           if (status.missing.includes("description")) reasons.add("shortDescription");
-          if (!reasons.size && offer.price !== null && !source.hasDuplicateBranches && !limited) {
+          if (!reasons.size && price !== null && !source.hasDuplicateBranches && !limited) {
             covered.set(productId, new Set(storeIds));
             if (!reportOnly) {
               products.push({
                 sku,
                 name,
-                price: offer.price,
+                price,
                 category: content.category,
                 description: content.description,
                 stock,
@@ -222,7 +245,7 @@ export function previewDraftCatalog(
           revision: draft?.status.revision ?? null,
           draftSummary: includeWorkspaceSummaries ? (draft?.status ?? null) : undefined,
           branchOffers: offer.branches,
-          price: offer.price,
+          price,
           stock,
         };
       });

@@ -2190,7 +2190,7 @@
       "review": "Review all branches · {count} listings",
       "unavailable": "Out of stock",
       "limited": "Export requires access to every connected branch.",
-      "omitted": "Missing previous branch listings · {count}. Export blocked.",
+      "omitted": "Previously submitted branch listings to review · {count}.",
       "include": "Include in export · {name}",
       "selection": "Selected",
       "prepare": "Prepare for M‑market · {count}",

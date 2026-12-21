@@ -792,13 +792,7 @@ const PreparationResults = ({
           !live && allowReview && selectedTotal > 0 ? (
             <Button
               variant="secondary"
-              disabled={
-                busy ||
-                data.duplicate ||
-                data.limited ||
-                !!data.omitted ||
-                data.unavailableCount > 0
-              }
+              disabled={busy || data.duplicate || data.limited || data.unavailableCount > 0}
               onClick={() => setReview(true)}
             >
               {c("review", { count: selectedTotal })}
