@@ -11,6 +11,17 @@ import type { ReceiptPrintJob } from "@/server/printing/types";
 
 const labels: PosReceiptPdfLabels = {
   title: "RECEIPT",
+  returnTitle: "Return receipt",
+  returnNonFiscal: "Non-fiscal document",
+  returnNumber: "Return number",
+  originalSaleNumber: "Original sale",
+  returnFull: "Full return",
+  returnPartial: "Partial return",
+  returnTotal: "Return total",
+  returnPayments: "Refund methods",
+  returnPaymentOffset: "Offset",
+  returnPaymentPending: "Payment pending",
+  returnPaymentUnconfirmed: "Refund requires confirmation",
   precheckTitle: "PRECHECK",
   precheckHint: "Non-fiscal",
   fiscalBlockTitle: "Fiscal block",
@@ -102,6 +113,33 @@ describe("pos receipt pdf", () => {
     return Number(match![1]);
   };
 
+  it("includes return identity, original sale and pending confirmation in one receipt", async () => {
+    const returnedJob: ReceiptPrintJob = {
+      ...job,
+      number: "R-000001",
+      returnDocument: {
+        id: "return-1",
+        originalSaleNumber: "S-000001",
+        manualRefundRequired: true,
+      },
+    };
+    const lines = __buildReceiptMetaLinesForTests({
+      job: returnedJob,
+      labels,
+      settings: { ...defaultReceiptTemplateSettings, receiptShowSaleNumber: false },
+    }).saleLines;
+    expect(lines).toContain("Non-fiscal document");
+    expect(lines).toContain("Return number: R-000001");
+    expect(lines).toContain("Original sale: S-000001");
+    expect(lines).toContain("Refund requires confirmation");
+    const pdf = await buildPosReceiptPdf({
+      job: returnedJob,
+      labels,
+      settings: { receiptShowProductName: false, receiptShowTotal: false },
+    });
+    expect(pageCount(pdf)).toBe(1);
+  });
+
   it("keeps discounted receipts, change and a multiline footer on one continuous page", async () => {
     const pdf = await buildPosReceiptPdf({
       job: {
@@ -124,16 +162,17 @@ describe("pos receipt pdf", () => {
   });
 
   it("includes the configured bottom margin in the paper length", async () => {
-    const build = (receiptMarginBottomMm: number) => buildPosReceiptPdf({
-      job: { ...job, items: Array.from({ length: 5 }, () => job.items[0]) },
-      labels,
-      settings: { receiptMarginTopMm: 0, receiptMarginBottomMm },
-    });
+    const build = (receiptMarginBottomMm: number) =>
+      buildPosReceiptPdf({
+        job: { ...job, items: Array.from({ length: 5 }, () => job.items[0]) },
+        labels,
+        settings: { receiptMarginTopMm: 0, receiptMarginBottomMm },
+      });
     const [smallMargin, largeMargin] = await Promise.all([build(2), build(12)]);
 
     expect(pageCount(smallMargin)).toBe(1);
     expect(pageCount(largeMargin)).toBe(1);
-    expect(pageHeight(largeMargin) - pageHeight(smallMargin)).toBeCloseTo(10 * 72 / 25.4, 3);
+    expect(pageHeight(largeMargin) - pageHeight(smallMargin)).toBeCloseTo((10 * 72) / 25.4, 3);
   });
 
   it("formats receipt totals with the selected store currency", () => {

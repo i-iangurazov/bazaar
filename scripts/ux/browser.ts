@@ -91,9 +91,12 @@ async function open(context: BrowserContext, path: string) {
   return page;
 }
 async function readyList(page: Page) {
-  await page.locator("[data-list-toolbar]").waitFor();
+  // The streaming route can briefly keep the busy skeleton alongside the real
+  // toolbar. Require exactly one visible, settled toolbar before interacting.
   await until(
-    async () => (await page.locator("[data-list-toolbar]").getAttribute("aria-busy")) !== "true",
+    () => page.locator("[data-list-toolbar]:visible").evaluateAll((toolbars) =>
+      toolbars.length === 1 && toolbars[0].getAttribute("aria-busy") !== "true",
+    ),
     "List did not finish loading",
   );
 }

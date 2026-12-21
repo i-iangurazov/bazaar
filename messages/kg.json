@@ -3624,11 +3624,13 @@
       "saleDiscount": "Чекке арзандатуу",
       "addDiscount": "Арзандатуу кошуу",
       "discountAmountMode": "Сумма",
-      "discountAmountOnlyHint": "Арзандатуу азыр пайыз эмес, сумма катары колдонулат.",
+      "discountPercentageMode": "Пайыз",
+      "discountAmountOnlyHint": "Сумманы же чектин аралык жыйынтыгынын пайызын тандаңыз.",
       "discountPlaceholder": "0.00",
       "applyDiscount": "Арзандатууну колдонуу",
       "discountInvalid": "Туура арзандатуу киргизиңиз.",
       "discountTooLarge": "Арзандатуу аралык жыйынтыктан чоң боло албайт.",
+      "discountPercentageTooLarge": "Арзандатуу 100%дан ашпашы керек.",
       "orderTotal": "Чек жыйынтыгы",
       "amountDue": "Төлөнө турган сумма",
       "invalidAmount": "Туура сумманы киргизиңиз.",
@@ -3811,6 +3813,8 @@
       "cashOutExceedsExpectedCash": "Чыгаруу суммасы кассадагы жеткиликтүү накталайдан ашат."
     },
     "history": {
+      "printReturnReceipt": "Кайтаруу чегин басып чыгаруу",
+      "downloadReturnReceipt": "Кайтаруу чегин жүктөп алуу",
       "title": "Сатуу тарыхы",
       "subtitle": "Чектерди издөө жана кайтаруу түзүү.",
       "search": "Чек номери же кардар боюнча издөө",
@@ -3969,6 +3973,17 @@
       }
     },
     "receiptPdf": {
+      "returnTitle": "Кайтаруу чеги",
+      "returnNonFiscal": "Фискалдык эмес документ",
+      "returnNumber": "Кайтаруу номери",
+      "originalSaleNumber": "Баштапкы сатуу",
+      "returnFull": "Толук кайтаруу",
+      "returnPartial": "Жарым-жартылай кайтаруу",
+      "returnTotal": "Кайтаруу суммасы",
+      "returnPayments": "Кайтаруу ыкмалары",
+      "returnPaymentOffset": "Өз ара эсептешүү",
+      "returnPaymentPending": "Төлөм күтүлүүдө",
+      "returnPaymentUnconfirmed": "Төлөмдү ырастоо талап кылынат",
       "title": "Касса чеги",
       "precheckTitle": "АЛДЫН АЛА ЧЕК (ФИСКАЛДЫК ЭМЕС)",
       "precheckHint": "Төлөм кабыл алынды, бирок фискалдаштыруу ККМ тарабынан тастыктала элек.",
@@ -4027,6 +4042,7 @@
       "retrySameTransfer": "Кайра жөнөтүү ошол эле которууну аткарат. Натыйжа ырасталганга чейин талаалар жабык.",
       "manualPrice": "Кол менен коюлган баа",
       "chooseVariant": "Вариантты тандаңыз",
+      "variantOption": "{number}-вариант",
       "baseVariant": "Негизги товар"
     }
   },

@@ -3624,11 +3624,13 @@
       "saleDiscount": "Скидка на чек",
       "addDiscount": "Добавить скидку",
       "discountAmountMode": "Сумма",
-      "discountAmountOnlyHint": "Сейчас скидка применяется суммой, не процентом.",
+      "discountPercentageMode": "Процент",
+      "discountAmountOnlyHint": "Выберите сумму или процент от подытога чека.",
       "discountPlaceholder": "0.00",
       "applyDiscount": "Применить скидку",
       "discountInvalid": "Введите корректную скидку.",
       "discountTooLarge": "Скидка не может быть больше подытога.",
+      "discountPercentageTooLarge": "Скидка не может превышать 100%.",
       "orderTotal": "Итог по чеку",
       "amountDue": "Итого к оплате",
       "invalidAmount": "Введите корректную сумму.",
@@ -3811,6 +3813,8 @@
       "cashOutExceedsExpectedCash": "Изъятие превышает доступную наличность в кассе."
     },
     "history": {
+      "printReturnReceipt": "Печать чека возврата",
+      "downloadReturnReceipt": "Скачать чек возврата",
       "title": "История продаж",
       "subtitle": "Поиск чеков и оформление возвратов.",
       "search": "Поиск по номеру чека или клиенту",
@@ -3969,6 +3973,17 @@
       }
     },
     "receiptPdf": {
+      "returnTitle": "Чек возврата",
+      "returnNonFiscal": "Нефискальный документ",
+      "returnNumber": "Номер возврата",
+      "originalSaleNumber": "Исходная продажа",
+      "returnFull": "Полный возврат",
+      "returnPartial": "Частичный возврат",
+      "returnTotal": "Сумма возврата",
+      "returnPayments": "Способы возврата",
+      "returnPaymentOffset": "Взаимозачёт",
+      "returnPaymentPending": "Ожидает выплаты",
+      "returnPaymentUnconfirmed": "Выплата требует подтверждения",
       "title": "Кассовый чек",
       "precheckTitle": "ПРЕДЧЕК (НЕФИСКАЛЬНЫЙ)",
       "precheckHint": "Оплата принята, фискализация еще не подтверждена ККМ.",
@@ -4027,6 +4042,7 @@
       "retrySameTransfer": "Повтор отправит то же перемещение. Поля заблокированы до подтверждения результата.",
       "manualPrice": "Ручная цена",
       "chooseVariant": "Выберите вариант",
+      "variantOption": "Вариант {number}",
       "baseVariant": "Основной товар"
     }
   },

@@ -38,6 +38,29 @@ export type PosPaymentPayloadResult = {
 
 export const roundPosMoney = (value: number) => Math.round(value * 100) / 100;
 
+export type PosReceiptDiscountMode = "AMOUNT" | "PERCENTAGE";
+
+export const calculatePosReceiptDiscount = ({
+  raw,
+  mode,
+  subtotalKgs,
+  currencySource,
+}: {
+  raw: string;
+  mode: PosReceiptDiscountMode;
+  subtotalKgs: number;
+  currencySource: CurrencySource;
+}): { status: "ok"; discountKgs: number } | { status: "invalid" | "tooLarge" } => {
+  const compact = raw.replace(/\s+/g, "").replace(",", ".");
+  const amount = compact ? Number(compact) : 0;
+  if (!Number.isFinite(amount) || amount < 0) return { status: "invalid" };
+  if (mode === "PERCENTAGE" && amount > 100) return { status: "tooLarge" };
+  const discountKgs = roundPosMoney(
+    mode === "PERCENTAGE" ? (subtotalKgs * amount) / 100 : displayMoneyToKgs(amount, currencySource),
+  );
+  return discountKgs > subtotalKgs ? { status: "tooLarge" } : { status: "ok", discountKgs };
+};
+
 export const calculatePosLineTotalKgs = (qty: number, unitPriceKgs: number) =>
   roundPosMoney(unitPriceKgs * qty);
 

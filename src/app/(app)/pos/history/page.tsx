@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from "next-intl";
 
 import { PageHeader } from "@/components/page-header";
 import { PosReturnQuantityInput } from "@/components/pos/return-quantity-input";
+import { CompletedReturnReceiptDialog, ReturnReceiptActions, type CompletedReturnReceipt } from "@/components/pos/return-receipt-actions";
 import { QueryErrorState } from "@/components/query-error-state";
 import { CloseIcon, DownloadIcon, PrintIcon, ShareIcon, ViewIcon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
@@ -95,6 +96,7 @@ const PosHistoryPage = () => {
   const [detailSaleId, setDetailSaleId] = useState<string | null>(searchParams.get("saleId"));
   useEffect(() => { setDetailSaleId(searchParams.get("saleId")); }, [searchParams]);
   const [returnSaleId, setReturnSaleId] = useState<string | null>(null);
+  const [completedReturn, setCompletedReturn] = useState<CompletedReturnReceipt | null>(null);
   const [returnQtyByLine, setReturnQtyByLine] = useState<Record<string, string>>({});
   const [refundMethod, setRefundMethod] = useState<PosPaymentMethod>(PosPaymentMethod.CASH);
   const [receiptAction, setReceiptAction] = useState<{
@@ -605,6 +607,16 @@ const PosHistoryPage = () => {
         toast({ variant: "success", description: t("history.returnSuccess") });
       }
       setReturnSaleId(null);
+      if (completion.status === "COMPLETED") {
+        setCompletedReturn({
+          saleId: sale.id,
+          returnId: completion.id,
+          number: completion.number,
+          amount: formatKgsMoney(serverReturn.totalKgs, locale, currencySourceWithFallback(serverReturn, selectedSaleCurrencySource)),
+          manualRefundRequired: Boolean(completion.manualRequired),
+          refundRequestId: completion.refundRequestId ?? undefined,
+        });
+      }
       await Promise.all([salesQuery.refetch(), returnsQuery.refetch()]);
     } catch (error) {
       toast({ variant: "error", description: translateError(tErrors, error as never) });
@@ -1170,21 +1182,28 @@ const PosHistoryPage = () => {
                         : formatDateTime(item.createdAt, locale)}
                     </p>
                   </div>
-                  <span
-                    className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs font-semibold ${
-                      item.status === "COMPLETED"
-                        ? "border border-success/20 bg-success/10 text-success"
+                  <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center">
+                    <span
+                      className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs font-semibold ${
+                        item.status === "COMPLETED"
+                          ? "border border-success/20 bg-success/10 text-success"
+                          : item.status === "CANCELED"
+                            ? "border border-danger/20 bg-danger/10 text-danger"
+                            : "border border-warning/25 bg-warning/10 text-warning"
+                      }`}
+                    >
+                      {item.status === "COMPLETED"
+                        ? t("history.statusCompleted")
                         : item.status === "CANCELED"
-                          ? "border border-danger/20 bg-danger/10 text-danger"
-                          : "border border-warning/25 bg-warning/10 text-warning"
-                    }`}
-                  >
-                    {item.status === "COMPLETED"
-                      ? t("history.statusCompleted")
-                      : item.status === "CANCELED"
-                        ? t("history.statusCanceled")
-                        : t("history.statusDraft")}
-                  </span>
+                          ? t("history.statusCanceled")
+                          : t("history.statusDraft")}
+                    </span>
+                    {item.status === "COMPLETED" ? (
+                      <div className="flex items-center gap-1">
+                        <ReturnReceiptActions saleId={item.originalSale.id} returnId={item.id} number={item.number} />
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             ))}
@@ -1533,6 +1552,23 @@ const PosHistoryPage = () => {
                     )}
                   </div>
 
+                  {detailSale.saleReturns.some((item) => item.status === "COMPLETED") ? (
+                    <div className="space-y-2 border border-border bg-card p-3">
+                      <h3 className="text-sm font-semibold text-foreground">{t("history.returnsTitle")}</h3>
+                      {detailSale.saleReturns.filter((item) => item.status === "COMPLETED").map((item) => (
+                        <div key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium">{item.number}</p>
+                            <p className="text-xs text-muted-foreground">{formatKgsMoney(item.totalKgs, locale, currencySourceWithFallback(item, detailSaleCurrencySource))}</p>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <ReturnReceiptActions saleId={detailSale.id} returnId={item.id} number={item.number} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
                   <div className="space-y-2 border border-border bg-card p-3">
                     <h3 className="text-sm font-semibold text-foreground">
                       {t("history.receiptActions")}
@@ -1627,6 +1663,8 @@ const PosHistoryPage = () => {
           </section>
         </div>
       ) : null}
+
+      <CompletedReturnReceiptDialog receipt={completedReturn} onClose={() => setCompletedReturn(null)} />
 
       <Modal
         open={Boolean(returnSaleId)}

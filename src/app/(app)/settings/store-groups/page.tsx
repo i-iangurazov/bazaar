@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { QueryErrorState } from "@/components/query-error-state";
 import { trpc } from "@/lib/trpc";
 import { useSse } from "@/lib/useSse";
+import { liveQueryRefreshOptions } from "@/lib/live-query";
 import { translateError } from "@/lib/translateError";
 import { formatDateTime } from "@/lib/i18nFormat";
 
@@ -39,7 +40,18 @@ export default function StoreGroupsPage() {
     router.replace(`/settings/store-groups?storeId=${encodeURIComponent(id)}`, { scroll: false });
   const overview = trpc.stores.catalogSettings.useQuery({ storeId: selected, productId: requestedProductId });
   const priceAccess = trpc.billing.features.useQuery();
-  useSse({ "assortment.updated": () => overview.refetch() });
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useSse({
+    "assortment.updated": () => {
+      // One committed assortment edit publishes an event for each affected
+      // store. Refresh the organization-wide view once for the burst.
+      clearTimeout(refreshTimer.current);
+      refreshTimer.current = setTimeout(() => {
+        void overview.refetch(liveQueryRefreshOptions);
+      }, 150);
+    },
+  });
+  useEffect(() => () => clearTimeout(refreshTimer.current), []);
   const data = overview.data,
     store = data?.store;
   const [draft, setDraft] = useState<CatalogSettings | null>(null);
@@ -176,8 +188,10 @@ export default function StoreGroupsPage() {
         token: approval.preview.token,
         idempotencyKey: approval.idempotencyKey,
       });
+      // The save committed before publishing its events. Global invalidation
+      // already refreshes the active overview, so no second read is needed.
+      clearTimeout(refreshTimer.current);
       await utils.invalidate();
-      await overview.refetch();
       cancel();
       setNotice(t("saved"));
       if (switchAfter) {

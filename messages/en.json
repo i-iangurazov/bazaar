@@ -3634,11 +3634,13 @@
       "saleDiscount": "Sale discount",
       "addDiscount": "Add discount",
       "discountAmountMode": "Amount",
-      "discountAmountOnlyHint": "Discount is currently applied as an amount, not a percent.",
+      "discountPercentageMode": "Percentage",
+      "discountAmountOnlyHint": "Choose an amount or percentage of the receipt subtotal.",
       "discountPlaceholder": "0.00",
       "applyDiscount": "Apply discount",
       "discountInvalid": "Enter a valid discount.",
       "discountTooLarge": "Discount cannot exceed the subtotal.",
+      "discountPercentageTooLarge": "Discount cannot exceed 100%.",
       "orderTotal": "Order total",
       "amountDue": "Amount due",
       "invalidAmount": "Enter a valid amount.",
@@ -3821,6 +3823,8 @@
       "cashOutExceedsExpectedCash": "Cash out exceeds available drawer cash."
     },
     "history": {
+      "printReturnReceipt": "Print return receipt",
+      "downloadReturnReceipt": "Download return receipt",
       "title": "History",
       "subtitle": "History overview",
       "search": "Search",
@@ -3979,6 +3983,17 @@
       }
     },
     "receiptPdf": {
+      "returnTitle": "Return receipt",
+      "returnNonFiscal": "Non-fiscal document",
+      "returnNumber": "Return number",
+      "originalSaleNumber": "Original sale",
+      "returnFull": "Full return",
+      "returnPartial": "Partial return",
+      "returnTotal": "Return total",
+      "returnPayments": "Refund methods",
+      "returnPaymentOffset": "Offset",
+      "returnPaymentPending": "Payment pending",
+      "returnPaymentUnconfirmed": "Refund requires confirmation",
       "title": "Receipt PDF",
       "precheckTitle": "Precheck",
       "precheckHint": "Precheck hint",
@@ -4037,6 +4052,7 @@
       "retrySameTransfer": "Retry sends the same transfer. Fields stay locked until the result is confirmed.",
       "manualPrice": "Manual price",
       "chooseVariant": "Choose variant",
+      "variantOption": "Variant {number}",
       "baseVariant": "Base product"
     }
   },

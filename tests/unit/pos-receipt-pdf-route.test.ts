@@ -7,6 +7,7 @@ const { mockGetServerAuthToken, mockAssertUserCanAccessStore, prisma } = vi.hois
     customerOrder: {
       findFirst: vi.fn(),
     },
+    saleReturn: { findFirst: vi.fn() },
     storePrinterSettings: {
       findUnique: vi.fn(),
     },
@@ -142,6 +143,34 @@ describe("pos receipt pdf route", () => {
     expect(widthPoints).toBeLessThan(170);
     expect(heightPoints).toBeGreaterThan(120);
     expect(heightPoints).toBeLessThan(900);
+  });
+
+  it("serves an exact return document as PDF and rejects fiscal return URLs", async () => {
+    prisma.saleReturn.findFirst.mockResolvedValue({
+      ...saleFixture,
+      id: "return-1",
+      originalSaleId: "sale-1",
+      originalSale: { number: "S-000001" },
+      number: "R-000001",
+      completedBy: { name: "Cashier" },
+      shiftId: "shift-1",
+      refundRequests: [],
+      lines: [{ ...saleFixture.lines[0], qty: 1, lineTotalKgs: 12 }],
+      subtotalKgs: 12,
+      totalKgs: 12,
+      payments: [{ method: "CASH", amountKgs: 12, settlementStatus: "ACTUAL" }],
+    });
+    const response = await posReceiptPdfGet(new Request("http://localhost?returnId=return-1"), {
+      params: Promise.resolve({ id: "sale-1" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toContain("pos-return-R-000001.pdf");
+    expect(prisma.customerOrder.findFirst).not.toHaveBeenCalled();
+    const fiscal = await posReceiptPdfGet(
+      new Request("http://localhost?returnId=return-1&kind=fiscal"),
+      { params: Promise.resolve({ id: "sale-1" }) },
+    );
+    expect(fiscal.status).toBe(400);
   });
 
   it("returns conflict when fiscal receipt is requested but unavailable", async () => {

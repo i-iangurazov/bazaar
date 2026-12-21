@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildPosPaymentSubmitPayload,
   calculatePosCartSubtotalKgs,
+  calculatePosReceiptDiscount,
   calculatePosCartTotalKgs,
   calculatePosLineTotalKgs,
   recalculatePosCartLine,
@@ -11,6 +12,24 @@ import {
 import { minorUnitsToMoney, moneyToMinorUnits } from "@/lib/moneyInput";
 
 describe("POS sale math", () => {
+  it("converts a check-wide percentage to the persisted money amount and validates limits", () => {
+    const discount = (raw: string, subtotalKgs = 5500) => calculatePosReceiptDiscount({
+      raw, mode: "PERCENTAGE", subtotalKgs, currencySource: { currencyCode: "USD", currencyRateKgsPerUnit: 89.5 },
+    });
+    expect(discount("10")).toEqual({ status: "ok", discountKgs: 550 });
+    expect(discount("20")).toEqual({ status: "ok", discountKgs: 1100 });
+    expect(discount("12,5", 47.04)).toEqual({ status: "ok", discountKgs: 5.88 });
+    expect(discount("0")).toEqual({ status: "ok", discountKgs: 0 });
+    expect(discount("100")).toEqual({ status: "ok", discountKgs: 5500 });
+    expect(discount("100.01")).toEqual({ status: "tooLarge" });
+    expect(discount("-1")).toEqual({ status: "invalid" });
+    expect(discount("abc")).toEqual({ status: "invalid" });
+    expect(calculatePosReceiptDiscount({
+      raw: "10", mode: "AMOUNT", subtotalKgs: 5500,
+      currencySource: { currencyCode: "USD", currencyRateKgsPerUnit: 89.5 },
+    })).toEqual({ status: "ok", discountKgs: 895 });
+  });
+
   it("calculates line totals and cart totals in normalized money values", () => {
     expect(calculatePosLineTotalKgs(3, 12.345)).toBe(37.04);
 

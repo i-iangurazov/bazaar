@@ -103,11 +103,16 @@ export const GET = async (request: Request, { params: paramsPromise }: { params:
     return new Response(tErrors("invalidInput"), { status: 400 });
   }
   const receiptAction = resolveReceiptPdfAction(request);
+  const returnId = new URL(request.url).searchParams.get("returnId");
+  if (returnId !== null && (!returnId || returnId.length > 200 || variant !== "PRECHECK")) {
+    return new Response(tErrors("invalidInput"), { status: 400 });
+  }
 
   try {
     const job = await buildReceiptPrintPayload({
       organizationId: token.organizationId as string,
       saleId: params.id,
+      returnId: returnId ?? undefined,
       user,
       locale: toIntlLocale(locale),
       variant,
@@ -155,6 +160,17 @@ export const GET = async (request: Request, { params: paramsPromise }: { params:
       job,
       labels: {
         title: tPos("receiptPdf.title"),
+        returnTitle: tPos("receiptPdf.returnTitle"),
+        returnNonFiscal: tPos("receiptPdf.returnNonFiscal"),
+        returnNumber: tPos("receiptPdf.returnNumber"),
+        originalSaleNumber: tPos("receiptPdf.originalSaleNumber"),
+        returnFull: tPos("receiptPdf.returnFull"),
+        returnPartial: tPos("receiptPdf.returnPartial"),
+        returnTotal: tPos("receiptPdf.returnTotal"),
+        returnPayments: tPos("receiptPdf.returnPayments"),
+        returnPaymentOffset: tPos("receiptPdf.returnPaymentOffset"),
+        returnPaymentPending: tPos("receiptPdf.returnPaymentPending"),
+        returnPaymentUnconfirmed: tPos("receiptPdf.returnPaymentUnconfirmed"),
         precheckTitle: tPos("receiptPdf.precheckTitle"),
         precheckHint: tPos("receiptPdf.precheckHint"),
         fiscalBlockTitle: tPos("receiptPdf.fiscalBlockTitle"),
@@ -193,19 +209,21 @@ export const GET = async (request: Request, { params: paramsPromise }: { params:
       await writeAuditLog(prisma, {
         organizationId: token.organizationId as string,
         actorId: user.id,
-        action:
-          receiptAction === "auto_print"
+        action: job.returnDocument
+          ? receiptAction === "download" ? "POS_RETURN_RECEIPT_DOWNLOAD" : "POS_RETURN_RECEIPT_PRINT"
+          : receiptAction === "auto_print"
             ? "POS_RECEIPT_AUTO_PRINT"
             : receiptAction === "reprint"
               ? "POS_RECEIPT_REPRINT"
               : receiptAction === "print"
                 ? "POS_RECEIPT_PRINT"
                 : "POS_RECEIPT_DOWNLOAD",
-        entity: "CustomerOrder",
-        entityId: job.saleId,
+        entity: job.returnDocument ? "SaleReturn" : "CustomerOrder",
+        entityId: job.returnDocument?.id ?? job.saleId,
         before: null,
         after: toJson({
-          saleNumber: job.number,
+          saleNumber: job.returnDocument?.originalSaleNumber ?? job.number,
+          ...(job.returnDocument ? { returnNumber: job.number } : {}),
           variant,
           source: "pdf",
           action: receiptAction,
@@ -217,10 +235,13 @@ export const GET = async (request: Request, { params: paramsPromise }: { params:
     }
 
     const variantSuffix = variant === "FISCAL" ? "fiscal" : "precheck";
+    const filename = job.returnDocument
+      ? `pos-return-${job.number}.pdf`
+      : `pos-receipt-${job.number}-${variantSuffix}.pdf`;
     return new Response(pdf, {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `inline; filename=pos-receipt-${job.number}-${variantSuffix}.pdf`,
+        "Content-Disposition": `inline; filename=${filename}`,
         "X-Content-Type-Options": "nosniff",
       },
     });

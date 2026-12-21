@@ -800,7 +800,11 @@ export const posRouter = router({
       .input(
         z.object({
           saleId: z.string().min(1),
-          discountKgs: z.number().min(0),
+          discountKgs: z.number().min(0).optional(),
+          discountPercentage: z.number().min(0).max(100).optional(),
+          expectedSubtotalKgs: z.number().min(0).optional(),
+        }).refine((input) => (input.discountKgs !== undefined) !== (input.discountPercentage !== undefined), {
+          message: "invalidInput",
         }),
       )
       .mutation(async ({ ctx, input }) => {
@@ -809,6 +813,8 @@ export const posRouter = router({
             organizationId: ctx.user.organizationId,
             saleId: input.saleId,
             discountKgs: input.discountKgs,
+            discountPercentage: input.discountPercentage,
+            expectedSubtotalKgs: input.expectedSubtotalKgs,
             actorId: ctx.user.id,
             user: ctx.user,
             requestId: ctx.requestId,

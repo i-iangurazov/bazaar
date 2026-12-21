@@ -56,6 +56,7 @@ import { ProductPhotoSearchButton } from "@/components/products/product-photo-se
 import { MobileSaleProperty } from "@/components/pos/mobile-sale-property";
 import { PosPaymentMethodControl } from "@/components/pos/payment-method-control";
 import { PosReturnQuantityInput } from "@/components/pos/return-quantity-input";
+import { CompletedReturnReceiptDialog, ReturnReceiptActions, type CompletedReturnReceipt } from "@/components/pos/return-receipt-actions";
 import { QueryErrorState } from "@/components/query-error-state";
 import { PosProductPhotoButton, PosProductPhotoDialog, type PosProductPhoto } from "@/components/pos/product-photo-dialog";
 import { LoyaltyDialog } from "@/components/pos/loyalty-dialog";
@@ -119,11 +120,14 @@ import {
 } from "@/lib/posPaymentDrafts";
 import {
   buildPosPaymentSubmitPayload,
+  calculatePosReceiptDiscount,
+  type PosReceiptDiscountMode,
   calculatePosCartSubtotalKgs as calculateCartSubtotalKgs,
   recalculatePosCartLine as recalculateCartLine,
   roundPosMoney as roundMoney,
   type PosCartLinePatch,
 } from "@/lib/posSaleMath";
+import { canDirectlyAddPosBaseProduct, posCartVariantKey } from "@/lib/posProductSelection";
 import { normalizeScanValue } from "@/lib/scanning/normalize";
 import { usePosSaleChannel } from "@/lib/usePosSaleChannel";
 import { SaleChannelControl } from "@/components/pos/sale-channel-control";
@@ -264,6 +268,7 @@ const minimumCartQuantity = (line: PosCartLine) => line.product.baseUnit?.quanti
 type PosCartProduct = {
   baseUnit?: PosQuantityUnit;
   variantCount?: number;
+  inventorySnapshots?: Array<{ storeId?: string; variantId?: string | null; onHand: number }>;
   variantId?: string | null;
   variantName?: string | null;
   id: string;
@@ -333,7 +338,7 @@ const getCartLineProductId = (line: PosCartLine) => line.productId ?? line.produ
 const findCartLineForProduct = (lines: PosCartLine[], productId: string, variantKey = "BASE") =>
   lines.find(
     (line) =>
-      getCartLineProductId(line) === productId && (line.variantKey ?? "BASE") === variantKey,
+      getCartLineProductId(line) === productId && posCartVariantKey(line) === variantKey,
   );
 
 const parseDraftNumber = parseMoneyInput;
@@ -383,6 +388,8 @@ type PosProductButtonProps = {
   formatSaleMoney: (amountKgs: number) => string;
   stockMeta: (stockQty: number | null, unit?: PosQuantityUnit | null) => ProductStockMeta;
   onProductClick: (product: PosCatalogProduct) => void;
+  onChooseVariant: (product: PosCatalogProduct) => void;
+  chooseVariantLabel: string;
   onProductDecrement: (product: PosCatalogProduct) => void;
   onPhotoPreview: (photo: PosProductPhoto) => void;
 };
@@ -399,6 +406,8 @@ const PosProductButton = memo(function PosProductButton({
   formatSaleMoney,
   stockMeta,
   onProductClick,
+  onChooseVariant,
+  chooseVariantLabel,
   onProductDecrement,
   onPhotoPreview,
 }: PosProductButtonProps) {
@@ -456,12 +465,30 @@ const PosProductButton = memo(function PosProductButton({
             : "min-w-0"
         }
       >
-        <p
-          data-pos-product-name
-          className="break-words text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]"
-        >
-          {product.name}
-        </p>
+        <div className="flex min-w-0 items-center gap-1">
+          <p
+            data-pos-product-name
+            className="min-w-0 flex-1 break-words text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]"
+          >
+            {product.name}
+          </p>
+          {canDirectlyAddPosBaseProduct(product) ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9"
+              aria-label={chooseVariantLabel}
+              disabled={disabled}
+              onClick={(event) => {
+                event.stopPropagation();
+                onChooseVariant(product);
+              }}
+            >
+              <ChevronDownIcon className="h-4 w-4" aria-hidden />
+            </Button>
+          ) : null}
+        </div>
         <div
           className={
             variant === "desktop" ? "flex flex-col items-end gap-1 xl:contents" : "mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"
@@ -556,6 +583,7 @@ const PosSellPage = () => {
     createDefaultPosPaymentDraft(),
   ]);
   const [discountDraft, setDiscountDraft] = useState("");
+  const [discountMode, setDiscountMode] = useState<PosReceiptDiscountMode>("AMOUNT");
   const [discountEditorOpen, setDiscountEditorOpen] = useState(false);
   const [discountSaving, setDiscountSaving] = useState(false);
   const discountSavingRef = useRef(false);
@@ -604,6 +632,7 @@ const PosSellPage = () => {
   const [journalPage, setJournalPage] = useState(1);
   const [journalDetailSaleId, setJournalDetailSaleId] = useState<string | null>(null);
   const [journalReturnSaleId, setJournalReturnSaleId] = useState<string | null>(null);
+  const [completedReturn, setCompletedReturn] = useState<CompletedReturnReceipt | null>(null);
   const [journalEditSaleId, setJournalEditSaleId] = useState<string | null>(null);
   const [journalReturnQtyByLine, setJournalReturnQtyByLine] = useState<Record<string, string>>({});
   const [journalRefundMethod, setJournalRefundMethod] = useState<PosPaymentMethod>(
@@ -1067,6 +1096,7 @@ const PosSellPage = () => {
       setSaleId(null);
       setLineSearch("");
       setPayments([createDefaultPosPaymentDraft()]);
+      setDiscountMode("AMOUNT");
       setDiscountDraft("");
       setDiscountEditorOpen(false);
       setSellInDebt(false);
@@ -1112,6 +1142,7 @@ const PosSellPage = () => {
       setSaleId(null);
       setLineSearch("");
       setPayments([createDefaultPosPaymentDraft()]);
+      setDiscountMode("AMOUNT");
       setDiscountDraft("");
       setDiscountEditorOpen(false);
       setSellInDebt(false);
@@ -1362,6 +1393,7 @@ const PosSellPage = () => {
     setAutoReceiptStatus("idle");
     setSaleId(null);
     setPayments([createDefaultPosPaymentDraft()]);
+    setDiscountMode("AMOUNT");
     setDiscountDraft("");
     setDiscountEditorOpen(false);
     setSellInDebt(false);
@@ -1393,6 +1425,7 @@ const PosSellPage = () => {
     setSaleId(null);
     setLineSearch("");
     setPayments([createDefaultPosPaymentDraft()]);
+    setDiscountMode("AMOUNT");
     setDiscountDraft("");
     setDiscountEditorOpen(false);
     setSellInDebt(false);
@@ -1450,14 +1483,14 @@ const PosSellPage = () => {
   const cartSubtotalKgs = calculateCartSubtotalKgs(saleLines);
   const discountDraftActive = discountEditorOpen || discountDraft.trim().length > 0;
   const parsedDiscountDraft = discountDraftActive
-    ? discountDraft.trim().length > 0
-      ? parseDraftNumber(discountDraft)
-      : 0
+    ? discountDraft.trim().length > 0 ? parseDraftNumber(discountDraft) : 0
     : null;
-  const draftDiscountKgs =
-    parsedDiscountDraft === null
-      ? null
-      : roundMoney(displayMoneyToKgs(parsedDiscountDraft, currencySource));
+  const percentageDiscount = discountDraftActive && discountMode === "PERCENTAGE"
+    ? calculatePosReceiptDiscount({ raw: discountDraft, mode: discountMode, subtotalKgs: cartSubtotalKgs, currencySource })
+    : null;
+  const draftDiscountKgs = discountMode === "PERCENTAGE"
+    ? percentageDiscount?.status === "ok" ? percentageDiscount.discountKgs : null
+    : parsedDiscountDraft === null ? null : roundMoney(displayMoneyToKgs(parsedDiscountDraft, currencySource));
   const cartDiscountKgs = Math.min(
     cartSubtotalKgs,
     Math.max(0, draftDiscountKgs ?? sale?.discountKgs ?? 0),
@@ -1713,12 +1746,14 @@ const PosSellPage = () => {
     if (!sale) {
       if (!hasLocalCartLines) {
         setDiscountDraft("");
+        setDiscountMode("AMOUNT");
       }
       return;
     }
     if (discountEditorOpen) {
       return;
     }
+    setDiscountMode("AMOUNT");
     setDiscountDraft(String(displayMoneyFromKgs(sale.discountKgs ?? 0, currencySource)));
   }, [currencySource, discountEditorOpen, hasLocalCartLines, sale?.discountKgs, sale?.id, sale]);
 
@@ -1726,6 +1761,7 @@ const PosSellPage = () => {
     setSaleId(null);
     setLineSearch("");
     setPayments([createDefaultPosPaymentDraft()]);
+    setDiscountMode("AMOUNT");
     setDiscountDraft("");
     setDiscountEditorOpen(false);
     setSellInDebt(false);
@@ -2181,9 +2217,9 @@ const PosSellPage = () => {
     async (
       productId: string,
       product?: PosCartProduct,
-      options: { refocusSearch?: boolean; incrementExisting?: boolean; variantId?: string | null; variantName?: string | null } = {},
+      options: { refocusSearch?: boolean; incrementExisting?: boolean; variantId?: string | null; variantName?: string | null; forceVariantChoice?: boolean } = {},
     ): Promise<boolean> => {
-      if (!registerId || cartPriceSyncRef.current) {
+      if (!registerId || cartPriceSyncRef.current || discountSavingRef.current) {
         return false;
       }
 
@@ -2195,7 +2231,12 @@ const PosSellPage = () => {
       let productForCart =
         product ??
         visibleProductsRef.current.find((visibleProduct) => visibleProduct.id === productId);
-      if (options.variantId === undefined && productForCart?.variantCount) {
+      const selectedVariantId =
+        options.variantId === undefined && !options.forceVariantChoice && productForCart &&
+        canDirectlyAddPosBaseProduct(productForCart)
+          ? null
+          : options.variantId;
+      if (selectedVariantId === undefined && productForCart?.variantCount) {
         try {
           const detail = await trpcUtils.products.getById.fetch({ productId });
           setVariantChoice({ product: productForCart, variants: (detail?.variants ?? []).filter(variant => variant.isActive) });
@@ -2203,8 +2244,8 @@ const PosSellPage = () => {
         } catch (error) { toast({ variant: "error", description: error instanceof Error && tErrors.has(error.message) ? tErrors(error.message) : tErrors("unexpectedError") }); }
         return false;
       }
-      const variantKey = options.variantId ?? "BASE";
-      if (productForCart) productForCart = { ...productForCart, variantId: options.variantId, variantName: options.variantName };
+      const variantKey = selectedVariantId ?? "BASE";
+      if (productForCart) productForCart = { ...productForCart, variantId: selectedVariantId, variantName: options.variantName };
       const optimisticLineId = optimisticLineIdForProduct(productId, variantKey);
       const linesBeforeOptimisticAdd = getCurrentCartLines();
       const existingLineBeforeAdd = productForCart
@@ -2260,7 +2301,7 @@ const PosSellPage = () => {
           addLineMutation.mutateAsync({
             saleId: targetSaleId,
             productId,
-            variantId: options.variantId,
+            variantId: selectedVariantId,
             qty: 1,
           }),
         );
@@ -2384,11 +2425,27 @@ const PosSellPage = () => {
       if (result.kind === "multiple") {
         return true;
       }
+      const scannedProduct: PosCartProduct = result.item;
+      const visibleProduct = visibleProductsRef.current.find((product) => product.id === result.item.id);
+      // Barcode lookup returns total stock. Reuse only the already-loaded, same-store
+      // catalog row when it also matches the current scan's stock and variant count.
+      const canUseVisibleBase =
+        scannedProduct.variantId === undefined &&
+        Boolean(scannedProduct.variantCount) &&
+        activeStoreId !== undefined &&
+        visibleProduct !== undefined &&
+        visibleProduct.variantCount === scannedProduct.variantCount &&
+        visibleProduct.onHandQty === result.item.onHandQty &&
+        visibleProduct.inventorySnapshots?.every((snapshot) => snapshot.storeId === activeStoreId) &&
+        canDirectlyAddPosBaseProduct(visibleProduct);
       return trackCartSyncPromise(
-        handleAddLine(result.item.id, result.item, { refocusSearch: true }),
+        handleAddLine(result.item.id, result.item, {
+          refocusSearch: true,
+          variantId: canUseVisibleBase ? null : scannedProduct.variantId,
+        }),
       );
     },
-    [handleAddLine, t, toast, trackCartSyncPromise],
+    [activeStoreId, handleAddLine, t, toast, trackCartSyncPromise],
   );
 
   const handlePhotoProductSelect = async (productId: string) => {
@@ -2540,7 +2597,7 @@ const PosSellPage = () => {
   }, [hasOpenShift, loyaltyOpen, transferOpen, variantChoice, priceConfirmation, cartPriceSync, photoPreview, handleScanResolved, tErrors, toast, trpcUtils.products.lookupScan]);
 
   const handleUpdateQty = (lineId: string, raw: string) => {
-    if (cartPriceSyncRef.current) return;
+    if (cartPriceSyncRef.current || discountSavingRef.current) return;
     setLineInputDrafts((current) => ({
       ...current,
       [lineId]: { ...current[lineId], qty: raw },
@@ -2585,7 +2642,7 @@ const PosSellPage = () => {
   };
 
   const handleUpdateLinePrice = (lineId: string, raw: string) => {
-    if (cartPriceSyncRef.current) return;
+    if (cartPriceSyncRef.current || discountSavingRef.current) return;
     setLineInputDrafts((current) => ({
       ...current,
       [lineId]: { ...current[lineId], price: raw },
@@ -2603,7 +2660,7 @@ const PosSellPage = () => {
   };
 
   const handleLinePriceBlur = (line: PosCartLine) => {
-    if (cartPriceSyncRef.current) return;
+    if (cartPriceSyncRef.current || discountSavingRef.current) return;
     if (lineInputDrafts[line.id]?.price === undefined) return;
     const raw = lineInputDrafts[line.id]?.price ?? formatSaleMoneyDraft(line.unitPriceKgs);
     const amount = parseSaleMoneyDraft(raw);
@@ -2626,7 +2683,7 @@ const PosSellPage = () => {
   };
 
   const handleRemoveLine = async (lineId: string) => {
-    if (cartPriceSyncRef.current) return;
+    if (cartPriceSyncRef.current || discountSavingRef.current) return;
     const currentLines = getCurrentCartLines();
     const lineToRemove = currentLines.find((line) => line.id === lineId);
     if (!lineToRemove) {
@@ -2673,32 +2730,51 @@ const PosSellPage = () => {
     }
   };
 
+  const discountUpdateInput = (subtotalKgs: number, discountKgs: number, raw = discountDraft, mode = discountMode) => ({
+    expectedSubtotalKgs: subtotalKgs,
+    ...(mode === "PERCENTAGE"
+      ? { discountPercentage: Number(raw.replace(/\s+/g, "").replace(",", ".")) }
+      : { discountKgs }),
+  });
   const handleUpdateDiscount = async (rawOverride?: string) => {
     if (!saleId || cartPriceSyncRef.current || discountSavingRef.current) {
       return false;
     }
-    const raw = (rawOverride ?? discountDraft).trim();
-    const amount = raw.length ? Number(raw.replace(/\s+/g, "").replace(",", ".")) : 0;
-    if (!Number.isFinite(amount) || amount < 0) {
-      toast({ variant: "error", description: t("sell.discountInvalid") });
-      return false;
-    }
-    const discountKgs = roundMoney(displayMoneyToKgs(amount, currencySource));
-    if (discountKgs > cartSubtotalKgs) {
-      toast({ variant: "error", description: t("sell.discountTooLarge") });
-      return false;
-    }
-    if (rawOverride === undefined && Math.abs(discountKgs - (sale?.discountKgs ?? 0)) < 0.009) {
-      return true;
-    }
-    if (completedSaleEditIdRef.current) {
-      setDiscountDraft(String(displayMoneyFromKgs(discountKgs, currencySource)));
-      return true;
-    }
+    const raw = rawOverride ?? discountDraft;
+    const mode = rawOverride === undefined ? discountMode : "AMOUNT";
+    const cartSessionVersion = cartSessionVersionRef.current;
     discountSavingRef.current = true;
     setDiscountSaving(true);
     try {
-      const updatedDiscount = await updateDiscountMutation.mutateAsync({ saleId, discountKgs });
+      if (!completedSaleEditIdRef.current) {
+        try {
+          await flushAllPendingCartSync();
+        } catch {
+          toast({ variant: "error", description: tErrors("posDraftStale") });
+          return false;
+        }
+      }
+      if (cartSessionVersionRef.current !== cartSessionVersion) return false;
+      const subtotalKgs = calculateCartSubtotalKgs(getCurrentCartLines());
+      const calculation = calculatePosReceiptDiscount({ raw, mode, subtotalKgs, currencySource });
+      if (calculation.status !== "ok") {
+        toast({ variant: "error", description: t(calculation.status === "invalid" ? "sell.discountInvalid" : mode === "PERCENTAGE" ? "sell.discountPercentageTooLarge" : "sell.discountTooLarge") });
+        return false;
+      }
+      const { discountKgs } = calculation;
+      if (
+        completedSaleEditIdRef.current ||
+        (mode === "AMOUNT" && rawOverride === undefined && Math.abs(discountKgs - (sale?.discountKgs ?? 0)) < 0.009)
+      ) {
+        setDiscountMode("AMOUNT");
+        setDiscountDraft(String(displayMoneyFromKgs(discountKgs, currencySource)));
+        return true;
+      }
+      const updatedDiscount = await updateDiscountMutation.mutateAsync({
+        saleId,
+        ...discountUpdateInput(subtotalKgs, discountKgs, raw, mode),
+      });
+      if (cartSessionVersionRef.current !== cartSessionVersion) return false;
       trpcUtils.pos.sales.get.setData({ saleId }, (currentSale) =>
         currentSale
           ? {
@@ -2709,6 +2785,7 @@ const PosSellPage = () => {
             }
           : currentSale,
       );
+      setDiscountMode("AMOUNT");
       setDiscountDraft(String(displayMoneyFromKgs(updatedDiscount.discountKgs, currencySource)));
       await trpcUtils.pos.sales.get.invalidate({ saleId });
       return true;
@@ -2970,6 +3047,7 @@ const PosSellPage = () => {
 
   const flushAllPendingCartSync = useCallback(async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      await waitForCartSync();
       await flushPendingLineSyncs();
       await waitForCartSync();
       if (!Object.keys(lineSyncDraftsRef.current).length) {
@@ -2977,6 +3055,7 @@ const PosSellPage = () => {
       }
     }
 
+    await waitForCartSync();
     await flushPendingLineSyncs();
     await waitForCartSync();
     if (Object.keys(lineSyncDraftsRef.current).length) {
@@ -3055,6 +3134,16 @@ const PosSellPage = () => {
     return false;
   };
 
+  const checkoutDiscount = (subtotalKgs: number, savedDiscountKgs: number) => {
+    if (discountMode === "AMOUNT" || !discountDraftActive) {
+      return Math.min(subtotalKgs, Math.max(0, draftDiscountKgs ?? savedDiscountKgs));
+    }
+    const result = calculatePosReceiptDiscount({ raw: discountDraft, mode: discountMode, subtotalKgs, currencySource });
+    if (result.status === "ok") return result.discountKgs;
+    toast({ variant: "error", description: t(result.status === "invalid" ? "sell.discountInvalid" : discountMode === "PERCENTAGE" ? "sell.discountPercentageTooLarge" : "sell.discountTooLarge") });
+    return null;
+  };
+
   const handleComplete = async () => {
     const targetSaleId = saleId;
     if (
@@ -3098,10 +3187,8 @@ const PosSellPage = () => {
           return;
         }
         const currentSubtotalKgs = calculateCartSubtotalKgs(currentLines);
-        const currentDiscountKgs = Math.min(
-          currentSubtotalKgs,
-          Math.max(0, draftDiscountKgs ?? journalSelectedSale.discountKgs),
-        );
+        const currentDiscountKgs = checkoutDiscount(currentSubtotalKgs, journalSelectedSale.discountKgs);
+        if (currentDiscountKgs === null) return;
         const currentCartTotalKgs = roundMoney(
           Math.max(0, currentSubtotalKgs - currentDiscountKgs),
         );
@@ -3186,10 +3273,8 @@ const PosSellPage = () => {
       }
 
       const currentSubtotalKgs = calculateCartSubtotalKgs(currentLines);
-      const currentDiscountKgs = Math.min(
-        currentSubtotalKgs,
-        Math.max(0, draftDiscountKgs ?? sale?.discountKgs ?? 0),
-      );
+      const currentDiscountKgs = checkoutDiscount(currentSubtotalKgs, sale?.discountKgs ?? 0);
+      if (currentDiscountKgs === null) return;
       if (
         draftDiscountKgs !== null &&
         Math.abs(currentDiscountKgs - (sale?.discountKgs ?? 0)) > 0.009
@@ -3197,7 +3282,7 @@ const PosSellPage = () => {
         try {
           await updateDiscountMutation.mutateAsync({
             saleId: targetSaleId,
-            discountKgs: currentDiscountKgs,
+            ...discountUpdateInput(currentSubtotalKgs, currentDiscountKgs),
           });
         } catch {
           return;
@@ -3330,16 +3415,17 @@ const PosSellPage = () => {
 
     const currentLines = getCurrentCartLines();
     const currentSubtotalKgs = calculateCartSubtotalKgs(currentLines);
-    const currentDiscountKgs = Math.min(
-      currentSubtotalKgs,
-      Math.max(0, draftDiscountKgs ?? sale?.discountKgs ?? 0),
-    );
+    const currentDiscountKgs = checkoutDiscount(currentSubtotalKgs, sale?.discountKgs ?? 0);
+    if (currentDiscountKgs === null) return;
     if (
       draftDiscountKgs !== null &&
       Math.abs(currentDiscountKgs - (sale?.discountKgs ?? 0)) > 0.009
     ) {
       try {
-        await updateDiscountMutation.mutateAsync({ saleId, discountKgs: currentDiscountKgs });
+        await updateDiscountMutation.mutateAsync({
+          saleId,
+          ...discountUpdateInput(currentSubtotalKgs, currentDiscountKgs),
+        });
       } catch {
         return;
       }
@@ -3621,6 +3707,7 @@ const PosSellPage = () => {
     );
     clearCartRuntimeSyncState();
     setLineInputDrafts({});
+    setDiscountMode("AMOUNT");
     setDiscountDraft(
       String(
         displayMoneyFromKgs(journalSelectedSale.discountKgs, journalSelectedSaleCurrencySource),
@@ -3769,6 +3856,16 @@ const PosSellPage = () => {
       }
       setJournalReturnSaleId(null);
       setJournalReturnNotes("");
+      if (completion.status === "COMPLETED") {
+        setCompletedReturn({
+          saleId: saleForReturn.id,
+          returnId: completion.id,
+          number: completion.number,
+          amount: formatKgsMoney(refundTotal, locale, currencySourceWithFallback(serverReturn, journalSelectedSaleCurrencySource)),
+          manualRefundRequired: Boolean(completion.manualRequired),
+          refundRequestId: completion.refundRequestId ?? undefined,
+        });
+      }
       await Promise.all([
         journalSalesQuery.refetch(),
         journalSaleDetailQuery.refetch(),
@@ -4065,6 +4162,43 @@ const PosSellPage = () => {
   );
   const discountCurrencyCode = resolveCurrency(currencySource).currencyCode;
   const showDiscountEditor = discountEditorOpen || cartDiscountKgs > 0;
+  const changeDiscountMode = (mode: PosReceiptDiscountMode) => {
+    if (mode === discountMode || discountSavingRef.current) return;
+    setDiscountMode(mode);
+    const value = mode === "PERCENTAGE"
+      ? (cartSubtotalKgs > 0 ? roundMoney((cartDiscountKgs / cartSubtotalKgs) * 100) : 0)
+      : roundMoney(displayMoneyFromKgs(cartDiscountKgs, currencySource));
+    setDiscountDraft(String(value));
+  };
+  const renderDiscountMode = (className: string) => (
+    <div data-pos-discount-mode className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5">
+      <Button
+        type="button"
+        variant={discountMode === "AMOUNT" ? "primary" : "ghost"}
+        className={className}
+        aria-label={t("sell.discountAmountMode")}
+        aria-pressed={discountMode === "AMOUNT"}
+        disabled={isLineBusy || completeMutation.isLoading}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => changeDiscountMode("AMOUNT")}
+      >
+        {discountCurrencyCode}
+      </Button>
+      <Button
+        type="button"
+        variant={discountMode === "PERCENTAGE" ? "primary" : "ghost"}
+        className={className}
+        aria-label={t("sell.discountPercentageMode")}
+        aria-pressed={discountMode === "PERCENTAGE"}
+        disabled={isLineBusy || completeMutation.isLoading}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => changeDiscountMode("PERCENTAGE")}
+      >
+        %
+      </Button>
+    </div>
+  );
+
   const currentCustomer = selectedCustomer;
   const currentCustomerDetails = currentCustomer
     ? [currentCustomer.phone, currentCustomer.email].filter(Boolean).join(" · ")
@@ -4145,24 +4279,33 @@ const PosSellPage = () => {
     },
     [handleAddLine, trackCartSyncPromise],
   );
-  const handleProductDecrement = (product: PosCatalogProduct) => {
-    if (cartPriceSyncRef.current) return;
-    const variantLines = getCurrentCartLines().filter(line => getCartLineProductId(line) === product.id && line.variantId);
-    if (variantLines.length) {
-      setVariantChoice({ product, decrement: true, variants: variantLines.map(line => ({ id: line.variantId!, name: line.variant?.name ?? null, sku: line.product.sku ?? null })) });
-      return;
-    }
-    const line = findCartLineForProduct(getCurrentCartLines(), product.id);
-    if (!line) {
-      return;
-    }
-    if (line.qty <= 1) {
-      void trackCartSyncPromise(handleRemoveLine(line.id));
-      focusLineSearchInput();
-      return;
-    }
-    handleUpdateQty(line.id, String(roundQuantity(line.qty - cartQuantityStep(line))));
+  const handleChooseProductVariant = useCallback(
+    (product: PosCatalogProduct) => {
+      void trackCartSyncPromise(handleAddLine(product.id, product, { refocusSearch: true, forceVariantChoice: true }));
+    },
+    [handleAddLine, trackCartSyncPromise],
+  );
+  const decrementCartLine = (line: PosCartLine) => {
+    const nextQty = roundQuantity(line.qty - cartQuantityStep(line));
+    if (nextQty <= 0) void trackCartSyncPromise(handleRemoveLine(line.id));
+    else handleUpdateQty(line.id, String(nextQty));
     focusLineSearchInput();
+  };
+  const handleProductDecrement = (product: PosCatalogProduct) => {
+    if (cartPriceSyncRef.current || discountSavingRef.current) return;
+    const lines = getCurrentCartLines().filter((line) => getCartLineProductId(line) === product.id);
+    if (lines.length === 1) {
+      decrementCartLine(lines[0]);
+    } else if (lines.length > 1) {
+      setVariantChoice({
+        product,
+        decrement: true,
+        variants: lines.flatMap((line) => {
+          const key = posCartVariantKey(line);
+          return key === "BASE" ? [] : [{ id: key, name: line.variant?.name ?? null, sku: null }];
+        }),
+      });
+    }
   };
 
   const loyaltyStatus = trpc.loyalty.posStatus.useQuery({ storeId: activeStoreId }, {
@@ -4344,6 +4487,7 @@ const PosSellPage = () => {
                   clearCartRuntimeSyncState();
                   setLineInputDrafts({});
                   setPayments([createDefaultPosPaymentDraft()]);
+                  setDiscountMode("AMOUNT");
                   setDiscountDraft("");
                   setSelectedCustomer(null);
                   setMobileComment("");
@@ -4885,6 +5029,25 @@ const PosSellPage = () => {
             </div>
           </div>
 
+          {journalSelectedSale.saleReturns.some((item) => item.status === "COMPLETED") ? (
+            <div className="space-y-2 bazaar-admin-modal-card">
+              <p className="text-sm font-semibold text-foreground">{t("history.returnsTitle")}</p>
+              {journalSelectedSale.saleReturns.filter((item) => item.status === "COMPLETED").map((item) => (
+                <div key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium">{item.number}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatKgsMoney(item.totalKgs, locale, currencySourceWithFallback(item, journalSelectedSaleCurrencySource))}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <ReturnReceiptActions saleId={journalSelectedSale.id} returnId={item.id} number={item.number} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <ModalFooter>
             {isFromMovements ? (
               <Button asChild type="button" variant="secondary">
@@ -5225,19 +5388,45 @@ const PosSellPage = () => {
   ) : null;
   const PosToolsDialogs = () => <>
     <Modal open={Boolean(variantChoice)} onOpenChange={open => { if (!open) { setVariantChoice(null); focusLineSearchInput(); } }} title={t("tools.chooseVariant")}>
-      <div className="grid gap-2">
-        {variantChoice ? [{ id: null, name: t("tools.baseVariant"), sku: null }, ...variantChoice.variants].filter(variant => !variantChoice.decrement || findCartLineForProduct(getCurrentCartLines(), variantChoice.product.id, variant.id ?? "BASE")).map(variant => <Button key={variant.id ?? "BASE"} variant="secondary" onClick={async () => {
-          const product = variantChoice.product;
-          const decrement = variantChoice.decrement;
-          setVariantChoice(null);
-          if (decrement) {
-            const line = findCartLineForProduct(getCurrentCartLines(), product.id, variant.id ?? "BASE");
-            if (line && line.qty <= 1) await trackCartSyncPromise(handleRemoveLine(line.id));
-            else if (line) handleUpdateQty(line.id, String(roundQuantity(line.qty - cartQuantityStep(line))));
-            focusLineSearchInput(); return;
-          }
-          await handleAddLine(product.id, product, { variantId: variant.id, variantName: variant.name, refocusSearch: true });
-        }}>{variant.name ?? variant.sku ?? t("tools.baseVariant")}</Button>) : null}
+      <div className="grid min-w-0 grid-cols-1 gap-2">
+        {variantChoice ? [{ id: null, name: t("tools.baseVariant"), sku: null }, ...variantChoice.variants]
+          .filter(variant => !variantChoice.decrement || findCartLineForProduct(getCurrentCartLines(), variantChoice.product.id, variant.id ?? "BASE"))
+          .map((variant) => {
+            const baseName = t("tools.baseVariant");
+            const variantName = variant.name?.trim() || variant.sku?.trim();
+            const label = variant.id === null
+              ? baseName
+              : variantName && variantName !== baseName
+                ? variantName
+                : t("tools.variantOption", { number: variantChoice.variants.findIndex(item => item.id === variant.id) + 1 });
+            const stock = variantChoice.product.inventorySnapshots?.find(snapshot => snapshot.variantId === variant.id)?.onHand;
+            return (
+              <Button
+                key={variant.id ?? "BASE"}
+                variant="secondary"
+                className="h-auto min-h-11 min-w-0 w-full justify-between whitespace-normal py-2 text-left"
+                onClick={async () => {
+                  const product = variantChoice.product;
+                  const decrement = variantChoice.decrement;
+                  setVariantChoice(null);
+                  if (decrement) {
+                    const line = findCartLineForProduct(getCurrentCartLines(), product.id, variant.id ?? "BASE");
+                    if (line) decrementCartLine(line);
+                    else focusLineSearchInput();
+                    return;
+                  }
+                  await handleAddLine(product.id, product, { variantId: variant.id, variantName: variant.name, refocusSearch: true });
+                }}
+              >
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
+                {!variantChoice.decrement && stock != null ? (
+                  <span className={cn("shrink-0 text-xs tabular-nums", stockMeta(stock, variantChoice.product.baseUnit).className)}>
+                    {stockMeta(stock, variantChoice.product.baseUnit).label}
+                  </span>
+                ) : null}
+              </Button>
+            );
+          }) : null}
       </div>
     </Modal>
     {activeStoreId && posToolsQuery.data?.canTransfer ? <PosTransferDialog open={transferOpen} onOpenChange={open=>{setTransferOpen(open);if(!open)focusLineSearchInput();}} storeId={activeStoreId} registerId={registerId} stores={posToolsQuery.data.stores} onSuccess={()=>{void catalogProductsQuery.refetch();void trpcUtils.inventory.invalidate();}}/> : null}
@@ -5732,6 +5921,8 @@ const PosSellPage = () => {
                       formatSaleMoney={formatSaleMoney}
                       stockMeta={stockMeta}
                       onProductClick={handleProductClick}
+                      onChooseVariant={handleChooseProductVariant}
+                      chooseVariantLabel={t("tools.chooseVariant")}
                       onProductDecrement={handleProductDecrement}
                       onPhotoPreview={setPhotoPreview}
                     />
@@ -6186,19 +6377,20 @@ const PosSellPage = () => {
                         <div className="rounded-md border border-border/60 bg-muted/5 p-2">
                           <div className="flex items-center justify-between gap-3">
                             <p className="text-xs font-medium text-foreground">{t("sell.saleDiscount")}</p>
-                            <Badge variant="muted" className="h-6 shrink-0 px-2 text-[11px]">
-                              {t("sell.discountAmountMode")}
-                            </Badge>
+                            {renderDiscountMode("h-6 px-2 text-xs")}
                           </div>
-                          <div className="mt-1.5 grid gap-1.5 sm:grid-cols-[1fr_64px_auto]">
+                          <div className="mt-1.5 grid gap-1.5 sm:grid-cols-[minmax(0,1fr)_auto]">
                             <Input
                               value={discountDraft}
                               onChange={(event) => setDiscountDraft(event.target.value)}
-                              onBlur={() => void handleUpdateDiscount()}
+                              onBlur={(event) => {
+                                if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode]"))) void handleUpdateDiscount();
+                              }}
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
                                   event.preventDefault();
-                                  event.currentTarget.blur();
+                                  if (discountMode === "PERCENTAGE") void handleUpdateDiscount();
+                                  else event.currentTarget.blur();
                                 }
                               }}
                               aria-label={t("sell.saleDiscount")}
@@ -6207,9 +6399,6 @@ const PosSellPage = () => {
                               disabled={isLineBusy || completeMutation.isLoading}
                               className="h-6 px-2 py-0 text-xs"
                             />
-                            <div className="flex h-6 items-center justify-center rounded-md border border-input bg-muted/20 px-2 text-[11px] font-medium text-muted-foreground">
-                              {discountCurrencyCode}
-                            </div>
                             <Button
                               type="button"
                               variant="secondary"
@@ -6520,7 +6709,10 @@ const PosSellPage = () => {
       };
 
       const handleMobileProductSelect = (product: PosCatalogProduct) => {
-        if (product.variantCount) { void handleAddLine(product.id, product); return; }
+        if (product.variantCount && !canDirectlyAddPosBaseProduct(product)) {
+          void handleAddLine(product.id, product);
+          return;
+        }
         const now = Date.now();
         if (
           pendingAddProductIdsRef.current.has(product.id) ||
@@ -6571,12 +6763,14 @@ const PosSellPage = () => {
         if (!saleId || !hasCartLines || isLineBusy || completeMutation.isLoading) {
           return;
         }
+        setDiscountMode("AMOUNT");
         setDiscountDraft(String(displayMoneyFromKgs(cartDiscountKgs, currencySource)));
         setDiscountEditorOpen(true);
       };
 
       const closeMobileDiscountEditor = () => {
         setDiscountEditorOpen(false);
+        setDiscountMode("AMOUNT");
         setDiscountDraft(
           String(
             displayMoneyFromKgs(
@@ -7351,9 +7545,27 @@ const PosSellPage = () => {
                           className="grid h-14 w-14 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"
                           imageClassName="absolute inset-0 h-full w-full bg-card object-contain" />
                       ) : <span data-pos-product-image className="grid h-14 w-14 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><EmptyIcon className="h-5 w-5" aria-hidden /></span>}
-                      <span data-pos-product-name className="min-w-0 break-words text-[14px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
-                        {product.name}
-                      </span>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <span data-pos-product-name className="min-w-0 flex-1 break-words text-[14px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+                          {product.name}
+                        </span>
+                        {canDirectlyAddPosBaseProduct(product) ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-9 w-9"
+                            aria-label={t("tools.chooseVariant")}
+                            disabled={disabled}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleChooseProductVariant(product);
+                            }}
+                          >
+                            <ChevronDownIcon className="h-4 w-4" aria-hidden />
+                          </Button>
+                        ) : null}
+                      </div>
                       <span className="flex min-w-0 flex-col items-end gap-1 text-right tabular-nums">
                         <span data-pos-product-stock className={`text-xs ${stock.className}`}>
                           {stock.label}
@@ -7478,9 +7690,10 @@ const PosSellPage = () => {
                   </button>
                 </div>
 
-                <label className="block space-y-2">
-                  <span className="text-[13px] font-semibold text-secondary-foreground">
+                <div className="block space-y-2">
+                  <span className="flex items-center justify-between gap-2 text-[13px] font-semibold text-secondary-foreground">
                     {t("sell.discount")}
+                    {renderDiscountMode("h-9 px-2.5 text-xs")}
                   </span>
                   <div className="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
                     <Input
@@ -7495,10 +7708,10 @@ const PosSellPage = () => {
                       autoFocus
                     />
                     <span className="flex h-12 items-center justify-center rounded-md border border-border bg-muted px-2 text-xs font-semibold text-secondary-foreground">
-                      {discountCurrencyCode}
+                      {discountMode === "PERCENTAGE" ? "%" : discountCurrencyCode}
                     </span>
                   </div>
-                </label>
+                </div>
 
                 <div className="rounded-lg border border-border bg-muted/70 p-3">
                   <div className="flex justify-between gap-3 text-[13px] text-muted-foreground">
@@ -7965,6 +8178,8 @@ const PosSellPage = () => {
                     formatSaleMoney={formatSaleMoney}
                     stockMeta={stockMeta}
                     onProductClick={handleProductClick}
+                    onChooseVariant={handleChooseProductVariant}
+                    chooseVariantLabel={t("tools.chooseVariant")}
                     onProductDecrement={handleProductDecrement}
                     onPhotoPreview={setPhotoPreview}
                   />
@@ -8447,26 +8662,32 @@ const PosSellPage = () => {
                             </Button>
                           </div>
                           {showDiscountEditor ? (
-                            <div className="mt-3 grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
                               <Input
                                 value={discountDraft}
                                 onChange={(event) => setDiscountDraft(event.target.value)}
-                                onBlur={() => void handleUpdateDiscount()}
+                                onBlur={(event) => {
+                                  if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode]"))) void handleUpdateDiscount();
+                                }}
                                 onKeyDown={(event) => {
                                   if (event.key === "Enter") {
                                     event.preventDefault();
-                                    event.currentTarget.blur();
+                                    if (discountMode === "PERCENTAGE") void handleUpdateDiscount();
+                                    else event.currentTarget.blur();
                                   }
                                 }}
                                 aria-label={t("sell.saleDiscount")}
                                 placeholder={t("sell.discountPlaceholder")}
                                 inputMode="decimal"
                                 disabled={isLineBusy || completeMutation.isLoading}
-                                className="h-11 text-right"
+                                className="h-11 min-w-0 flex-1 text-right"
                               />
-                              <span className="flex h-11 items-center justify-center border border-input bg-muted/20 px-2 text-xs font-medium text-muted-foreground">
-                                {discountCurrencyCode}
-                              </span>
+                              {renderDiscountMode("h-10 px-2.5 text-xs")}
+                              {discountMode === "PERCENTAGE" ? (
+                                <Button size="sm" type="button" variant="secondary" disabled={isLineBusy || completeMutation.isLoading} onClick={() => void handleUpdateDiscount()}>
+                                  {t("sell.applyDiscount")}
+                                </Button>
+                              ) : null}
                             </div>
                           ) : null}
                           <div className="mt-3 flex items-end justify-between gap-3">
@@ -8726,6 +8947,7 @@ const PosSellPage = () => {
     {ReceiptJournalModal()}
     {JournalSaleDetailModal()}
     {JournalReturnModal()}
+    <CompletedReturnReceiptDialog receipt={completedReturn} onClose={() => setCompletedReturn(null)} />
     {CartPriceSyncDialog()}
     <PosProductPhotoDialog photo={photoPreview} onClose={() => setPhotoPreview(null)} />
   </>;

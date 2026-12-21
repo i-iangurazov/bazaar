@@ -26,7 +26,10 @@ describe("product AI generation source contract", () => {
     expect(mMarketSource).toContain("trpc.mMarket.drafts.startPhotoJob.useMutation");
     expect(mMarketSource).toContain("startPhotoJob.mutateAsync");
     expect(mMarketSource).toContain("allowProvider: true");
-    expect(mMarketSource).toContain("setConfirmation(eligible)");
+    expect(mMarketSource).toContain('openMembers("fill")');
+    expect(mMarketSource).toContain("setConfirmation(result.members)");
+    expect(mMarketSource).toContain("if (confirmation && approved.length) void startPhotos()");
+    expect(mMarketSource).toContain("targets: approved.map(asTarget)");
     expect(mMarketSource).not.toContain("overwriteExisting");
     expect(bakaiSource).toContain("confirmBulkGenerateDescriptions");
     expect(bakaiSource).toContain("overwriteExisting: true");

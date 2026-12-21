@@ -7,6 +7,17 @@ import type { ReceiptPrintJob, ReceiptTemplateSettings } from "@/server/printing
 
 export type PosReceiptPdfLabels = {
   title: string;
+  returnTitle: string;
+  returnNonFiscal: string;
+  returnNumber: string;
+  originalSaleNumber: string;
+  returnFull: string;
+  returnPartial: string;
+  returnTotal: string;
+  returnPayments: string;
+  returnPaymentOffset: string;
+  returnPaymentPending: string;
+  returnPaymentUnconfirmed: string;
   precheckTitle: string;
   precheckHint: string;
   fiscalBlockTitle: string;
@@ -141,8 +152,19 @@ const buildReceiptMetaLines = (input: {
   if (input.settings.receiptShowStorePhone && input.job.phone?.trim()) {
     businessLines.push(`${input.labels.phone}: ${input.job.phone}`);
   }
-  if (input.settings.receiptShowSaleNumber) {
+  if (input.job.returnDocument) {
+    saleLines.push(input.labels.returnNonFiscal);
+    saleLines.push(`${input.labels.returnNumber}: ${input.job.number}`);
+    saleLines.push(`${input.labels.originalSaleNumber}: ${input.job.returnDocument.originalSaleNumber}`);
+    if (input.job.returnDocument.manualRefundRequired) {
+      saleLines.push(input.labels.returnPaymentUnconfirmed);
+    }
+  } else if (input.settings.receiptShowSaleNumber) {
     saleLines.push(`${input.labels.saleNumber}: ${input.job.number}`);
+  }
+  if (input.job.returnSummary) {
+    const label = input.job.returnSummary.status === "FULL" ? input.labels.returnFull : input.labels.returnPartial;
+    saleLines.push(`${label}: ${formatReceiptCurrency(input.job.returnSummary.totalKgs, input.job)}`);
   }
   if (input.settings.receiptShowDateTime) {
     saleLines.push(
@@ -211,7 +233,7 @@ const estimateReceiptHeight = (input: {
     (sum, payment) => sum + payment.amountKgs,
     0,
   );
-  const change = Math.max(0, paymentsTotal - input.job.totals.totalKgs);
+  const change = input.job.returnDocument ? 0 : Math.max(0, paymentsTotal - input.job.totals.totalKgs);
   const metaLines = buildReceiptMetaLines({
     job: input.job,
     labels: input.labels,
@@ -293,6 +315,16 @@ export const buildPosReceiptPdf = async (input: {
   settings?: Partial<ReceiptTemplateSettings> | null;
 }) => {
   const settings = resolveReceiptTemplateSettings(input.settings);
+  if (input.job.returnDocument) {
+    // Essential return information remains visible even if a merchant chose
+    // to hide these fields on their ordinary sale receipt.
+    settings.receiptShowDateTime = true;
+    settings.receiptShowProductName = true;
+    settings.receiptShowProductQuantity = true;
+    settings.receiptShowProductUnitPrice = true;
+    settings.receiptShowTotal = true;
+    settings.receiptShowPaymentMethod = true;
+  }
   const receiptWidth = mmToPoints(resolveReceiptWidthMm(settings));
   const marginLeft = mmToPoints(settings.receiptMarginLeftMm);
   const marginRight = mmToPoints(settings.receiptMarginRightMm);
@@ -316,12 +348,12 @@ export const buildPosReceiptPdf = async (input: {
   const showDiscount =
     settings.receiptShowDiscount &&
     !amountsEqual(input.job.totals.subtotalKgs, input.job.totals.totalKgs);
-  const showLineTotalPerItem = input.job.items.length > 1;
+  const showLineTotalPerItem = Boolean(input.job.returnDocument) || input.job.items.length > 1;
   const paymentsTotal = input.job.totals.payments.reduce(
     (sum, payment) => sum + payment.amountKgs,
     0,
   );
-  const change = Math.max(0, paymentsTotal - input.job.totals.totalKgs);
+  const change = input.job.returnDocument ? 0 : Math.max(0, paymentsTotal - input.job.totals.totalKgs);
   const metaLines = buildReceiptMetaLines({
     job: input.job,
     labels: input.labels,
@@ -403,7 +435,7 @@ export const buildPosReceiptPdf = async (input: {
   doc
     .fontSize(baseFont + 1.6)
     .fillColor(PRINT_BLACK)
-    .text(input.labels.title, left, y, {
+    .text(input.job.returnDocument ? input.labels.returnTitle : input.labels.title, left, y, {
       width: contentWidth,
       align: "center",
       lineBreak: false,
@@ -500,7 +532,7 @@ export const buildPosReceiptPdf = async (input: {
   }
   if (settings.receiptShowTotal) {
     drawAmountRow(
-      input.labels.total,
+      input.job.returnDocument ? input.labels.returnTotal : input.labels.total,
       formatReceiptCurrency(input.job.totals.totalKgs, input.job),
       true,
     );
@@ -509,14 +541,17 @@ export const buildPosReceiptPdf = async (input: {
   if (settings.receiptShowPaymentMethod && input.job.totals.payments.length) {
     y += 2;
     drawSeparator();
-    doc.fontSize(8).fillColor(PRINT_BLACK).text(input.labels.payments, left, y, {
+    doc.fontSize(8).fillColor(PRINT_BLACK).text(input.job.returnDocument ? input.labels.returnPayments : input.labels.payments, left, y, {
       width: contentWidth,
       lineBreak: false,
     });
     y += 11;
     for (const payment of input.job.totals.payments) {
       doc.fontSize(7.5).fillColor(PRINT_BLACK);
-      doc.text(payment.methodLabel, left, y, {
+      const paymentLabel = payment.settlementStatus === "OFFSET"
+        ? input.labels.returnPaymentOffset
+        : payment.settlementStatus === "PENDING" ? input.labels.returnPaymentPending : payment.methodLabel;
+      doc.text(paymentLabel, left, y, {
         width: contentWidth - amountColumnWidth - 4,
         lineBreak: false,
       });

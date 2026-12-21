@@ -5,6 +5,7 @@ const { prisma, mockAssertUserCanAccessStore } = vi.hoisted(() => ({
     customerOrder: {
       findFirst: vi.fn(),
     },
+    saleReturn: { findFirst: vi.fn() },
   },
   mockAssertUserCanAccessStore: vi.fn(),
 }));
@@ -27,6 +28,167 @@ const receiptUser = {
 describe("receipt print payload", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  const input = {
+    organizationId: "org-1",
+    saleId: "sale-1",
+    user: receiptUser,
+    locale: "en-US",
+    paymentMethodLabels: { CASH: "Cash", CARD: "Card", TRANSFER: "Transfer", OTHER: "Other" },
+  };
+  const saleFixture = {
+    id: "sale-1",
+    storeId: "store-1",
+    number: "S-1",
+    kkmStatus: "SENT",
+    kkmReceiptId: "fiscal-1",
+    kkmRawJson: null,
+    createdAt: new Date(),
+    subtotalKgs: 300,
+    totalKgs: 270,
+    store: { id: "store-1", name: "Store", currencyCode: "KGS" },
+    lines: [
+      {
+        id: "a",
+        productId: "p1",
+        qty: 2,
+        unitPriceKgs: 100,
+        lineTotalKgs: 180,
+        product: { name: "Product 1", sku: "SKU-1" },
+      },
+      {
+        id: "b",
+        productId: "p2",
+        qty: 1,
+        unitPriceKgs: 100,
+        lineTotalKgs: 90,
+        product: { name: "Product 2", sku: "SKU-2" },
+      },
+    ],
+    payments: [{ method: "CASH", amountKgs: 270 }],
+    fiscalReceipts: [],
+    saleReturns: [],
+  };
+  const returnFixture = {
+    id: "r1",
+    originalSaleId: "sale-1",
+    storeId: "store-1",
+    number: "R-1",
+    originalSale: { number: "S-1", currencyCode: "KGS" },
+    completedAt: new Date(),
+    subtotalKgs: 180,
+    totalKgs: 180,
+    store: { id: "store-1", name: "Store" },
+    register: { name: "Front", code: "F1" },
+    shiftId: "shift-1",
+    completedBy: { name: "Cashier" },
+    createdBy: { name: "Other cashier" },
+    lines: [
+      {
+        productId: "p1",
+        qty: 2,
+        unitPriceKgs: 90,
+        lineTotalKgs: 180,
+        product: { name: "Product 1", sku: "SKU-1" },
+      },
+    ],
+    payments: [{ method: "CASH", amountKgs: 180, settlementStatus: "ACTUAL" }],
+    refundRequests: [],
+  };
+
+  it("marks current partial and full returns without replacing original sale totals and payments", async () => {
+    const firstReturn = { totalKgs: 180, lines: [{ customerOrderLineId: "a", qty: 2 }] };
+    prisma.customerOrder.findFirst.mockResolvedValue({
+      ...saleFixture,
+      saleReturns: [firstReturn],
+    });
+    const partial = await buildReceiptPrintPayload(input);
+    expect(partial.returnSummary).toEqual({ status: "PARTIAL", totalKgs: 180 });
+    expect(partial.totals.totalKgs).toBe(270);
+    expect(partial.items).toHaveLength(2);
+    expect(partial.totals.payments[0].amountKgs).toBe(270);
+    prisma.customerOrder.findFirst.mockResolvedValue({
+      ...saleFixture,
+      saleReturns: [firstReturn, { totalKgs: 90, lines: [{ customerOrderLineId: "b", qty: 1 }] }],
+    });
+    expect((await buildReceiptPrintPayload(input)).returnSummary).toEqual({
+      status: "FULL",
+      totalKgs: 270,
+    });
+    expect(
+      (await buildReceiptPrintPayload({ ...input, variant: "FISCAL" })).returnSummary,
+    ).toBeUndefined();
+  });
+
+  it("prints only the exact completed return, with no original fiscal identity or other sale lines", async () => {
+    prisma.saleReturn.findFirst.mockResolvedValue(returnFixture);
+    const first = await buildReceiptPrintPayload({ ...input, returnId: "r1" });
+    expect(prisma.customerOrder.findFirst).not.toHaveBeenCalled();
+    expect(prisma.saleReturn.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "r1",
+          originalSaleId: "sale-1",
+          organizationId: "org-1",
+          status: "COMPLETED",
+          originalSale: { organizationId: "org-1" },
+        },
+      }),
+    );
+    expect(mockAssertUserCanAccessStore).toHaveBeenCalledWith(prisma, input.user, "store-1");
+    expect(first.returnDocument).toEqual({
+      id: "r1",
+      originalSaleNumber: "S-1",
+      manualRefundRequired: false,
+    });
+    expect(first.items).toEqual([
+      {
+        productId: "p1",
+        name: "Product 1",
+        sku: "SKU-1",
+        barcode: null,
+        qty: 2,
+        unitPriceKgs: 90,
+        lineTotalKgs: 180,
+      },
+    ]);
+    expect(first.totals.totalKgs).toBe(180);
+    expect(first.fiscal.providerReceiptId).toBeNull();
+    expect(first.fiscal.modeStatus).toBe("NOT_SENT");
+    prisma.saleReturn.findFirst.mockResolvedValue({
+      ...returnFixture,
+      id: "r2",
+      number: "R-2",
+      subtotalKgs: 90,
+      totalKgs: 90,
+      lines: [
+        {
+          productId: "p2",
+          qty: 1,
+          unitPriceKgs: 90,
+          lineTotalKgs: 90,
+          product: { name: "Product 2", sku: "SKU-2" },
+        },
+      ],
+      payments: [{ method: "TRANSFER", amountKgs: 90, settlementStatus: "PENDING" }],
+      refundRequests: [{ status: "OPEN" }],
+    });
+    const second = await buildReceiptPrintPayload({ ...input, returnId: "r2" });
+    expect(second.number).toBe("R-2");
+    expect(second.items.map((line) => line.productId)).toEqual(["p2"]);
+    expect(second.totals.payments[0].settlementStatus).toBe("PENDING");
+    expect(second.returnDocument?.manualRefundRequired).toBe(true);
+  });
+
+  it("rejects missing, unrelated, draft and fiscal return documents", async () => {
+    prisma.saleReturn.findFirst.mockResolvedValue(null);
+    await expect(buildReceiptPrintPayload({ ...input, returnId: "r1" })).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(
+      buildReceiptPrintPayload({ ...input, returnId: "r1", variant: "FISCAL" }),
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it("includes legal name, INN and address from store data", async () => {

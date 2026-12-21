@@ -51,6 +51,12 @@ export type ReceiptPrintJob = {
   locale: string;
   variant: ReceiptPrintVariant;
   number: string;
+  returnDocument?: {
+    id: string;
+    originalSaleNumber: string;
+    manualRefundRequired: boolean;
+  };
+  returnSummary?: { status: "PARTIAL" | "FULL"; totalKgs: number };
   createdAt: Date;
   storeName: string;
   currencyCode: string | null;
@@ -78,6 +84,7 @@ export type ReceiptPrintJob = {
       method: PosPaymentMethod;
       methodLabel: string;
       amountKgs: number;
+      settlementStatus?: "ACTUAL" | "OFFSET" | "PENDING";
     }>;
   };
   fiscal: {

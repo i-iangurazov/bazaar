@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { DownloadIcon, PrintIcon } from "@/components/icons";
 import { SalesDocumentActions } from "@/components/sales-document-actions";
 import { Badge } from "@/components/ui/badge";
+import { ReturnReceiptActions } from "@/components/pos/return-receipt-actions";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalFooter } from "@/components/ui/modal";
 import { Spinner } from "@/components/ui/spinner";
@@ -330,9 +331,12 @@ export const ReceiptPreviewModal = ({ saleId, open, onOpenChange }: ReceiptPrevi
                           : formatDateTime(saleReturn.createdAt, locale)}
                       </p>
                     </div>
-                    <span className="font-semibold text-warning">
-                      {formatKgsMoney(saleReturn.totalKgs, locale, currencySource)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-warning">
+                        {formatKgsMoney(saleReturn.totalKgs, locale, currencySource)}
+                      </span>
+                      <ReturnReceiptActions saleId={sale.id} returnId={saleReturn.id} number={saleReturn.number} />
+                    </div>
                   </div>
                 ))}
               </div>

@@ -172,6 +172,11 @@ const page = await context.newPage();
 page.setDefaultTimeout(30_000);
 const errors: string[] = [],
   checks: string[] = [];
+let catalogSettingsReads = 0;
+page.on("request", (request) => {
+  const procedures = new URL(request.url()).pathname.split("/api/trpc/")[1]?.split(",") ?? [];
+  catalogSettingsReads += procedures.filter((procedure) => procedure === "stores.catalogSettings").length;
+});
 page.on("pageerror", (e) => errors.push(e.message));
 const until = async (fn: () => Promise<boolean>) => {
   const deadline = Date.now() + 30_000;
@@ -244,13 +249,16 @@ try {
   await toggle.press("Space");
   await until(() => save.isEnabled());
   await page.screenshot({ path: out + "/preview.png", fullPage: true });
+  const readsBeforeSave = catalogSettingsReads;
   await save.click();
   await page.getByText(m.catalogSources.saved, { exact: true }).waitFor();
+  await until(async () => (await page.getByTestId("assortment-total").innerText()).replace(/\D/g, "") === "3364");
   await page.reload();
   await until(
     async () =>
       (await page.getByTestId("assortment-total").innerText()).replace(/\D/g, "") === "3364",
   );
+  assert.ok(catalogSettingsReads - readsBeforeSave <= 4, "One assortment save and reload must not refetch once per branch event");
   const scanner = await api("products.searchQuick", { storeId: f.store.id, q: "R-983" });
   assert.ok(scanner.some((p: { id: string }) => p.id === ids[982]));
   await toggle.click();

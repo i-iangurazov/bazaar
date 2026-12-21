@@ -45,25 +45,30 @@ async function login(email, hasTouch = false) {
       callbackUrl: base,
     },
   });
+  const session = await (await context.request.get(`${base}/api/auth/session`)).json();
+  assert.equal(session.user?.email, email, "Inventory checks require the requested signed-in user");
   return context;
 }
 async function openProducts(context) {
   const page = await context.newPage();
   page.on("pageerror", (error) => evidence.errors.push(error.message));
-  // The isolated Next dev server compiles this route on the first request.
-  // Keep the same bounded budget as the readiness assertion below.
-  await page.goto(`${base}/products`, { timeout: 60_000 });
-  const store = page
-    .locator('[role="combobox"]:visible')
-    .filter({ hasText: /Audit Store B|Test Store/ })
-    .first();
-  await store.waitFor({ timeout: 60_000 });
-  if (!(await store.innerText()).includes("Test Store")) {
-    await store.click();
-    await page.getByRole("option", { name: "Test Store", exact: true }).click();
-  }
-  await page.locator('[data-tour="products-search"]:visible').fill("Test Product");
-  await page.locator("tr").filter({ hasText: "Test Product" }).waitFor({ timeout: 60_000 });
+  // These scenarios start on the exact product/store. The search and pagination
+  // interactions are exercised separately below; the deep link avoids typing
+  // into a toolbar before the streamed product workspace has hydrated.
+  const params = new URLSearchParams({
+    list: "1",
+    storeId: fixture.storeId,
+    q: "Test Product",
+    view: "table",
+  });
+  await page.goto(`${base}/products?${params}`, { timeout: 60_000 });
+  await page.waitForFunction(() => {
+    const toolbars = [...document.querySelectorAll("[data-list-toolbar]")].filter(
+      (toolbar) => toolbar.getClientRects().length > 0,
+    );
+    return toolbars.length === 1 && toolbars[0].getAttribute("aria-busy") !== "true";
+  }, undefined, { timeout: 60_000 });
+  await cell(page).waitFor({ timeout: 60_000 });
   return page;
 }
 const row = (page) => page.locator("tr").filter({ hasText: "Test Product" });

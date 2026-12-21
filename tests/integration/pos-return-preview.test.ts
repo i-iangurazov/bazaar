@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { prisma } from "@/server/db/prisma";
+import { buildReceiptPrintPayload } from "@/server/services/receiptPrintPayload";
 import { createTestCaller } from "../helpers/context";
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
@@ -73,6 +74,43 @@ describeDb("POS return preview uses authoritative refund allocation", () => {
         lines: [{ customerOrderLineId: f.line.id, qty: 3 }],
       }),
     ).rejects.toMatchObject({ message: "posReturnQtyExceeded" });
+  });
+
+  it("reads separate posted refund documents and preserves the original receipt", async () => {
+    const f = await fixture();
+    const input = {
+      organizationId: f.org.id,
+      saleId: f.sale.id,
+      user: { ...f.cashierUser, organizationId: f.org.id },
+      locale: "ru-RU",
+      paymentMethodLabels: { CASH: "Cash", CARD: "Card", TRANSFER: "Transfer", OTHER: "Other" },
+    };
+    const first = await f.caller.pos.returns.createDraft({ shiftId: f.shift.id, originalSaleId: f.sale.id });
+    await expect(buildReceiptPrintPayload({ ...input, returnId: first.id })).rejects.toMatchObject({ status: 404 });
+    await f.caller.pos.returns.addLine({ saleReturnId: first.id, customerOrderLineId: f.line.id, qty: 1 });
+    await f.caller.pos.returns.complete({ saleReturnId: first.id, idempotencyKey: "print-first", payments: [{ method: "CASH", amountKgs: 135 }] });
+    const partial = await buildReceiptPrintPayload(input);
+    expect(partial.returnSummary).toEqual({ status: "PARTIAL", totalKgs: 135 });
+    expect(partial.totals.totalKgs).toBe(270);
+    const second = await f.caller.pos.returns.createDraft({ shiftId: f.shift.id, originalSaleId: f.sale.id });
+    await f.caller.pos.returns.addLine({ saleReturnId: second.id, customerOrderLineId: f.line.id, qty: 1 });
+    await f.caller.pos.returns.complete({ saleReturnId: second.id, idempotencyKey: "print-second", payments: [{ method: "CASH", amountKgs: 135 }] });
+    const before = await Promise.all([prisma.stockMovement.count(), prisma.salePayment.count(), prisma.saleReturn.count()]);
+    const [full, printFirst, printSecond] = await Promise.all([
+      buildReceiptPrintPayload(input),
+      buildReceiptPrintPayload({ ...input, returnId: first.id }),
+      buildReceiptPrintPayload({ ...input, returnId: second.id }),
+    ]);
+    expect(full.returnSummary).toEqual({ status: "FULL", totalKgs: 270 });
+    for (const [receipt, refund] of [[printFirst, first], [printSecond, second]] as const) {
+      expect(receipt.number).toBe(refund.number);
+      expect(receipt.returnDocument?.id).toBe(refund.id);
+      expect(receipt.items).toHaveLength(1);
+      expect(receipt.items[0].qty).toBe(1);
+      expect(receipt.totals.totalKgs).toBe(135);
+    }
+    await expect(buildReceiptPrintPayload({ ...input, saleId: "foreign", returnId: first.id })).rejects.toMatchObject({ status: 404 });
+    expect(await Promise.all([prisma.stockMovement.count(), prisma.salePayment.count(), prisma.saleReturn.count()])).toEqual(before);
   });
 
   it("matches posting through cumulative cent rounding and a zero-value return", async () => {

@@ -1,10 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const {
-  prisma,
-  buildPosReceiptPdfMock,
-  buildPriceTagsPdfMock,
-} = vi.hoisted(() => ({
+const { prisma, buildPosReceiptPdfMock, buildPriceTagsPdfMock } = vi.hoisted(() => ({
   prisma: {
     storePrinterSettings: {
       findUnique: vi.fn(),
@@ -70,6 +66,17 @@ describe("printing adapter", () => {
       },
       labels: {
         title: "title",
+        returnTitle: "Return receipt",
+        returnNonFiscal: "Non-fiscal document",
+        returnNumber: "Return number",
+        originalSaleNumber: "Original sale",
+        returnFull: "Full return",
+        returnPartial: "Partial return",
+        returnTotal: "Return total",
+        returnPayments: "Refund methods",
+        returnPaymentOffset: "Offset",
+        returnPaymentPending: "Payment pending",
+        returnPaymentUnconfirmed: "Refund requires confirmation",
         precheckTitle: "precheck",
         precheckHint: "hint",
         fiscalBlockTitle: "fiscal",
@@ -149,6 +156,17 @@ describe("printing adapter", () => {
         },
         labels: {
           title: "title",
+          returnTitle: "Return receipt",
+          returnNonFiscal: "Non-fiscal document",
+          returnNumber: "Return number",
+          originalSaleNumber: "Original sale",
+          returnFull: "Full return",
+          returnPartial: "Partial return",
+          returnTotal: "Return total",
+          returnPayments: "Refund methods",
+          returnPaymentOffset: "Offset",
+          returnPaymentPending: "Payment pending",
+          returnPaymentUnconfirmed: "Refund requires confirmation",
           precheckTitle: "precheck",
           precheckHint: "hint",
           fiscalBlockTitle: "fiscal",

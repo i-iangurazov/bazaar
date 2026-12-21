@@ -4369,13 +4369,20 @@ export const removePosSaleLine = async (input: {
 export const updatePosSaleDiscount = async (input: {
   organizationId: string;
   saleId: string;
-  discountKgs: number;
+  discountKgs?: number;
+  discountPercentage?: number;
+  expectedSubtotalKgs?: number;
   actorId: string;
   user?: StoreAccessUser;
   requestId: string;
 }) => {
-  const discountKgs = roundMoney(input.discountKgs);
-  if (!Number.isFinite(discountKgs) || discountKgs < 0) {
+  const { discountKgs: requestedAmount, discountPercentage, expectedSubtotalKgs } = input;
+  if (
+    (requestedAmount === undefined) === (discountPercentage === undefined) ||
+    (requestedAmount !== undefined && (!Number.isFinite(requestedAmount) || requestedAmount < 0)) ||
+    (discountPercentage !== undefined && (!Number.isFinite(discountPercentage) || discountPercentage < 0 || discountPercentage > 100)) ||
+    (expectedSubtotalKgs !== undefined && (!Number.isFinite(expectedSubtotalKgs) || expectedSubtotalKgs < 0))
+  ) {
     throw new AppError("invalidInput", "BAD_REQUEST", 400);
   }
 
@@ -4390,6 +4397,12 @@ export const updatePosSaleDiscount = async (input: {
     await releaseLoyaltyForOrder(tx, { customerOrderId: sale.id });
     const restoredSale = await tx.customerOrder.findUniqueOrThrow({ where: { id: sale.id } });
     const subtotal = toMoney(restoredSale.subtotalKgs);
+    if (expectedSubtotalKgs !== undefined && roundMoney(expectedSubtotalKgs) !== subtotal) {
+      throw new AppError("posDraftStale", "CONFLICT", 409);
+    }
+    const discountKgs = roundMoney(discountPercentage !== undefined
+      ? (subtotal * discountPercentage) / 100
+      : requestedAmount ?? 0);
     if (discountKgs > subtotal) {
       throw new AppError("posDiscountExceedsSubtotal", "BAD_REQUEST", 400);
     }
