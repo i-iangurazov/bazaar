@@ -766,7 +766,18 @@ export async function editDraft(
   if (listing) {
     listing.photoUrls = listing.photoUrls.map((url) => {
       const direct = directMMarketPhoto(url);
-      if (!direct || !direct.startsWith("https://"))
+      // Local storage is usable in the development workspace. Production still
+      // requires public HTTPS media that the marketplace can retrieve.
+      const local =
+        direct &&
+        process.env.NODE_ENV === "development" &&
+        process.env.NEXTAUTH_URL &&
+        URL.canParse(process.env.NEXTAUTH_URL) &&
+        new URL(direct).origin === new URL(process.env.NEXTAUTH_URL).origin &&
+        new URL(direct).pathname.startsWith(
+          `/uploads/imported-products/${scope.organizationId}/products/`,
+        );
+      if (!direct || (!direct.startsWith("https://") && !local))
         throw new AppError("invalidInput", "BAD_REQUEST", 400);
       return direct;
     });

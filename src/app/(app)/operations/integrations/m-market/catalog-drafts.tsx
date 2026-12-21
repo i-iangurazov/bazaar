@@ -3,6 +3,7 @@
 import { useSession } from "next-auth/react";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AiPrivacyConsent } from "@/components/ai-privacy-consent";
 import { BackIcon, EditIcon, SparklesIcon } from "@/components/icons";
 import { ResponsiveDataList } from "@/components/responsive-data-list";
 import { InventoryProductThumbnail } from "@/components/inventory/inventory-line-presentation";
@@ -52,6 +53,14 @@ import {
 } from "@/lib/mMarketDraft";
 import { fromSupplier, referenceColumns, type MatchRecord } from "@/lib/mMarketMatches";
 import { downloadTableFile, parseCsvTextRows } from "@/lib/fileExport";
+import {
+  fetchProductImageDirectUploadTarget,
+  fetchProductImageUpload,
+  productPhotoAccept,
+  putProductImageDirectUpload,
+  resolveProductImageUploadMimeType,
+  type ProductImageDirectUploadTarget,
+} from "@/lib/productImageUpload";
 import { trpc } from "@/lib/trpc";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import {
@@ -94,12 +103,14 @@ const searchKey = (value: string) => value.toLocaleLowerCase("ru").replace(/ё/g
 function CategoryPicker({
   select,
   close,
+  initialTerm = "",
 }: {
   select: (row: CategoryOption) => void;
   close: () => void;
+  initialTerm?: string;
 }) {
   const t = useTranslations("mMarketDrafts");
-  const [term, setTerm] = useState("");
+  const [term, setTerm] = useState(initialTerm);
   const query = trpc.mMarket.drafts.categories.useQuery(undefined, {
     staleTime: 3600000,
     retry: false,
@@ -635,11 +646,68 @@ export function Editor({
   const [failedPhoto, setFailedPhoto] = useState("");
   const [observed, setObserved] = useState("");
   const [conflict, setConflict] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const photoInput = useRef<HTMLInputElement>(null);
+  const uploadErrors = useTranslations("errors");
   const query = trpc.mMarket.drafts.get.useQuery(
     { productId: product.productId },
     { retry: false, refetchOnWindowFocus: false, staleTime: 0 },
   );
   const edit = trpc.mMarket.drafts.edit.useMutation();
+  async function uploadPhoto(file: File) {
+    setUploading(true);
+    setUploadError("");
+    try {
+      let url: string | undefined;
+      if (resolveProductImageUploadMimeType(file)) {
+        const response = await fetchProductImageDirectUploadTarget({ file });
+        const target = (await response.json()) as Partial<ProductImageDirectUploadTarget> & {
+          message?: string;
+        };
+        if (!response.ok) throw new Error(target.message ?? "genericMessage");
+        if (target.method === "PUT" && target.uploadUrl && target.url) {
+          const result = await putProductImageDirectUpload({
+            target: target as ProductImageDirectUploadTarget,
+            file,
+          });
+          if (!result.ok) throw new Error("genericMessage");
+          url = target.url;
+        }
+      }
+      if (!url) {
+        const body = new FormData();
+        body.set("file", file);
+        const response = await fetchProductImageUpload({
+          url: "/api/product-images/upload",
+          formData: body,
+        });
+        const result = (await response.json()) as { url?: string; message?: string };
+        if (!response.ok || !result.url) throw new Error(result.message ?? "genericMessage");
+        url = result.url;
+      }
+      const uploaded = new URL(url, window.location.origin).href;
+      setVerified(false);
+      setDraft((current) => {
+        if (!current) return current;
+        const inherited = current.inheritedPhotos.filter((photo) => photo.startsWith("https://"));
+        const existing = current.listing.photoUrls.length ? current.listing.photoUrls : inherited;
+        const photoUrls = [...new Set([...existing, uploaded])];
+        return {
+          ...current,
+          photoUrl: photoUrls[0] ?? null,
+          listing: { ...current.listing, photoUrls },
+        };
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "genericMessage";
+      setUploadError(
+        uploadErrors.has(message) ? uploadErrors(message) : uploadErrors("genericMessage"),
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
   useEffect(() => {
     if (!draft && query.data && !query.isFetching) setDraft(query.data);
   }, [draft, query.data, query.isFetching]);
@@ -710,6 +778,7 @@ export function Editor({
   if (picking && draft)
     return (
       <CategoryPicker
+        initialTerm={draft.categoryOption ? "" : draft.content.category}
         close={() => setPicking(false)}
         select={(choice) => {
           setDraft({
@@ -725,7 +794,7 @@ export function Editor({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !edit.isLoading) close(false);
+        if (!open && !edit.isLoading && !uploading) close(false);
       }}
     >
       <DialogContent>
@@ -758,6 +827,42 @@ export function Editor({
                   }
                 />
               </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={photoInput}
+                  type="file"
+                  accept={productPhotoAccept}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-label={t("channel.uploadPhoto")}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void uploadPhoto(file);
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={
+                    uploading ||
+                    edit.isLoading ||
+                    (draft.listing.photoUrls.length ||
+                      draft.inheritedPhotos.filter((photo) => photo.startsWith("https://"))
+                        .length) >= 12
+                  }
+                  onClick={() => photoInput.current?.click()}
+                >
+                  {uploading ? <Spinner /> : null}
+                  {t("channel.uploadPhoto")}
+                </Button>
+                {uploadError ? (
+                  <p role="alert" className="text-sm text-destructive">
+                    {uploadError}
+                  </p>
+                ) : null}
+              </div>
               <details className="text-sm">
                 <summary className="cursor-pointer py-1 text-primary">
                   {draft.photoUrl && !draft.photoCheck ? (
@@ -959,7 +1064,7 @@ export function Editor({
                           disabled={edit.isLoading}
                           onClick={() => setPicking(true)}
                         >
-                          {draft.content.category || t("chooseCategory")}
+                          {draft.categoryOption?.name || t("chooseCategory")}
                           <EditIcon className="h-4 w-4 shrink-0" aria-hidden />
                         </Button>
                       ) : key === "description" ? (
@@ -994,8 +1099,13 @@ export function Editor({
                         <span className="mt-1 block break-words text-xs text-muted-foreground">
                           {draft.categoryOption
                             ? draft.categoryOption.path.split(" › ").slice(0, -1).join(" › ")
-                            : draft.review?.categoryHint && !draft.stale
-                              ? t("unmatched", { name: draft.review.categoryHint })
+                            : (draft.review?.categoryHint && !draft.stale) || draft.content.category
+                              ? t("unmatched", {
+                                  name:
+                                    draft.review?.categoryHint && !draft.stale
+                                      ? draft.review.categoryHint
+                                      : draft.content.category,
+                                })
                               : t("categoryCheck")}
                           {draft.categoryOption &&
                           !draft.categories.includes(draft.content.category) ? (
@@ -1172,14 +1282,16 @@ export function Editor({
           <Button
             type="button"
             variant="secondary"
-            disabled={edit.isLoading}
+            disabled={edit.isLoading || uploading}
             onClick={() => close(false)}
           >
             {t("cancel")}
           </Button>
           <Button
             type="button"
-            disabled={!draft || edit.isLoading || conflict || query.isError || !!invalidProof}
+            disabled={
+              !draft || edit.isLoading || uploading || conflict || query.isError || !!invalidProof
+            }
             onClick={() => void save()}
           >
             {edit.isLoading ? <Spinner /> : null}
@@ -1275,6 +1387,11 @@ function DraftWorkspace({
   const started = useRef(false);
   const running = useRef<AbortController | undefined>(undefined);
   const [confirmation, setConfirmation] = useState<Member[]>();
+  const consent = trpc.userSettings.aiConsent.useQuery(undefined, {
+    enabled: !!confirmation,
+    retry: false,
+  });
+  const { reset: resetStartPhotoJob } = startPhotoJob;
   const [slice, setSlice] = useState<"sample" | "priority" | "all">("all");
   const options = useMemo(
     () =>
@@ -1291,7 +1408,8 @@ function DraftWorkspace({
   const approved = options[slice];
   useEffect(() => {
     requestId.current = undefined;
-  }, [confirmation, slice]);
+    resetStartPhotoJob();
+  }, [confirmation, slice, resetStartPhotoJob]);
   const [retry, refresh] = useState(0);
   const mounted = useRef(false);
   const snapshotId = useRef(selection.snapshotId);
@@ -2273,26 +2391,33 @@ function DraftWorkspace({
             <DialogTitle>{t("fill", { count: approved.length })}</DialogTitle>
             <DialogDescription>{t("disclosure", { count: approved.length })}</DialogDescription>
           </DialogHeader>
-          {options.all.length > 1 ? (
+          {confirmation ? (
             <DialogBody className="py-4">
-              <Select value={slice} onValueChange={(value) => setSlice(value as typeof slice)}>
-                <SelectTrigger aria-label={t("aiScope")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {options.all.length > 10 ? (
-                    <SelectItem value="sample">
-                      {t("sample", { count: options.sample.length })}
-                    </SelectItem>
-                  ) : null}
-                  {options.priority.length > 0 && options.priority.length < options.all.length ? (
-                    <SelectItem value="priority">
-                      {t("priority", { count: options.priority.length })}
-                    </SelectItem>
-                  ) : null}
-                  <SelectItem value="all">{t("aiAll", { count: options.all.length })}</SelectItem>
-                </SelectContent>
-              </Select>
+              <AiPrivacyConsent>
+                {options.all.length > 1 ? (
+                  <Select value={slice} onValueChange={(value) => setSlice(value as typeof slice)}>
+                    <SelectTrigger aria-label={t("aiScope")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {options.all.length > 10 ? (
+                        <SelectItem value="sample">
+                          {t("sample", { count: options.sample.length })}
+                        </SelectItem>
+                      ) : null}
+                      {options.priority.length > 0 &&
+                      options.priority.length < options.all.length ? (
+                        <SelectItem value="priority">
+                          {t("priority", { count: options.priority.length })}
+                        </SelectItem>
+                      ) : null}
+                      <SelectItem value="all">
+                        {t("aiAll", { count: options.all.length })}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                ) : null}
+              </AiPrivacyConsent>
             </DialogBody>
           ) : null}
           {approved.length > 2000 ? (
@@ -2302,7 +2427,9 @@ function DraftWorkspace({
           ) : null}
           {startPhotoJob.isError ? (
             <p role="alert" className="px-5 pb-3 text-sm text-danger">
-              {translateError(errors, startPhotoJob.error)}
+              {startPhotoJob.error.message === "aiDescriptionNotConfigured"
+                ? t("aiUnavailable")
+                : translateError(errors, startPhotoJob.error)}
             </p>
           ) : null}
           <DialogFooter>
@@ -2319,6 +2446,7 @@ function DraftWorkspace({
               disabled={
                 startPhotoJob.isLoading ||
                 !photoJob.canStart ||
+                !consent.data?.granted ||
                 !approved.length ||
                 approved.length > 2000
               }

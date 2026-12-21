@@ -149,13 +149,13 @@ const MMarketSettingsPage = () => {
       toast({ variant: "error", description: translateError(tErrors, error) });
     },
   });
-  const [environment, setEnvironment] = useState<MMarketEnvironment>(MMarketEnvironment.DEV);
+  const [environment, setEnvironment] = useState<MMarketEnvironment>(MMarketEnvironment.PROD);
   const [apiToken, setApiToken] = useState<string>();
   const [editingToken, setEditingToken] = useState(false);
   const [showApiToken, setShowApiToken] = useState(false);
   const cancelTokenEdit = () => {
     setEditingToken(false);
-    setEnvironment(settingsQuery.data?.integration.environment ?? MMarketEnvironment.DEV);
+    setEnvironment(settingsQuery.data?.integration.environment ?? MMarketEnvironment.PROD);
     setShowApiToken(false);
     setApiToken(undefined);
   };
@@ -234,9 +234,7 @@ const MMarketSettingsPage = () => {
 
   const c = useTranslations("mMarketDrafts.channel");
   const [tab, setTab] = useState<string>();
-  const current =
-    tab ??
-    (settingsQuery.data?.stores.some((s) => s.mmarketBranchId?.trim()) ? "catalog" : "connection");
+  const current = tab ?? (settingsQuery.data?.integration.configured ? "catalog" : "connection");
   if (!canView) {
     return (
       <div className="space-y-6">
@@ -305,15 +303,25 @@ const MMarketSettingsPage = () => {
             </CardHeader>
             <CardContent className="space-y-4">
               {!hasToken ? (
-                <Button variant="link" asChild>
-                  <a
-                    href="https://crm.m-market.kg/register"
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    {b("register")} ↗
-                  </a>
-                </Button>
+                <div className="space-y-1.5">
+                  <p className="text-sm text-muted-foreground">{t("connection.setupHelp")}</p>
+                  <div className="flex flex-wrap gap-x-3">
+                    <Button variant="link" className="px-0" asChild>
+                      <a
+                        href="https://crm.m-market.kg/register"
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {b("register")} ↗
+                      </a>
+                    </Button>
+                    <Button variant="link" className="px-0" asChild>
+                      <a href="https://crm.m-market.kg/" target="_blank" rel="noreferrer noopener">
+                        {t("connection.sellerCabinet")} ↗
+                      </a>
+                    </Button>
+                  </div>
+                </div>
               ) : null}
               <FormGrid className="min-w-0 [&>*]:min-w-0">
                 <div className="space-y-1.5">
@@ -341,6 +349,9 @@ const MMarketSettingsPage = () => {
                       </SelectItem>
                     </SelectContent>
                   </Select>
+                  {!hasToken || editingToken ? (
+                    <p className="text-xs text-muted-foreground">{t("connection.modeHelp")}</p>
+                  ) : null}
                 </div>
 
                 <div className="space-y-1.5">
@@ -406,11 +417,14 @@ const MMarketSettingsPage = () => {
                 </div>
               </FormGrid>
 
-              <p className="bazaar-admin-notice min-w-0 break-words text-xs [overflow-wrap:anywhere]">
-                {t("connection.endpoint", {
-                  endpoint: settingsQuery.data?.endpoints[environment] ?? "",
-                })}
-              </p>
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">{t("connection.technicalDetails")}</summary>
+                <p className="mt-2 break-words [overflow-wrap:anywhere]">
+                  {t("connection.endpoint", {
+                    endpoint: settingsQuery.data?.endpoints[environment] ?? "",
+                  })}
+                </p>
+              </details>
 
               {hasToken &&
               environment !== settingsQuery.data?.integration.environment &&
@@ -424,18 +438,20 @@ const MMarketSettingsPage = () => {
               ) : null}
 
               <FormActions className="justify-start">
-                <Button
-                  type="button"
-                  onClick={handleSaveConnection}
-                  disabled={
-                    !canEdit ||
-                    !apiToken?.trim() ||
-                    saveConnectionMutation.isLoading ||
-                    hasActiveExportJob
-                  }
-                >
-                  {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
-                </Button>
+                {!hasToken || editingToken ? (
+                  <Button
+                    type="button"
+                    onClick={handleSaveConnection}
+                    disabled={
+                      !canEdit ||
+                      !apiToken?.trim() ||
+                      saveConnectionMutation.isLoading ||
+                      hasActiveExportJob
+                    }
+                  >
+                    {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="secondary"
@@ -446,14 +462,16 @@ const MMarketSettingsPage = () => {
                     ? tCommon("loading")
                     : t("connection.validateLocal")}
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleClearToken}
-                  disabled={!canEdit || !hasToken || saveConnectionMutation.isLoading}
-                >
-                  {t("connection.clearToken")}
-                </Button>
+                {hasToken ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleClearToken}
+                    disabled={!canEdit || !hasToken || saveConnectionMutation.isLoading}
+                  >
+                    {t("connection.clearToken")}
+                  </Button>
+                ) : null}
               </FormActions>
             </CardContent>
           </Card>
@@ -463,6 +481,9 @@ const MMarketSettingsPage = () => {
               <CardTitle>{t("branches.title")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {!settingsQuery.data?.integration.configured ? (
+                <p className="text-sm text-muted-foreground">{t("branches.subtitle")}</p>
+              ) : null}
               <p className="text-sm text-muted-foreground">
                 {b("mapped", { count: values.length, total: values.length + missing })}
               </p>
@@ -522,6 +543,11 @@ const MMarketSettingsPage = () => {
                 >
                   {saveMappingsMutation.isLoading ? tCommon("loading") : t("branches.save")}
                 </Button>
+                {settingsQuery.data?.integration.configured ? (
+                  <Button type="button" variant="secondary" onClick={() => setTab("catalog")}>
+                    {t("branches.openCatalog")}
+                  </Button>
+                ) : null}
               </FormActions>
             </CardContent>
           </Card>

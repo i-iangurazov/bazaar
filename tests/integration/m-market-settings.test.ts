@@ -21,6 +21,25 @@ const prepareSettings = async () => {
 describeDb("MMarket connection settings", () => {
   beforeEach(resetDatabase);
 
+  it("defaults new sellers to production and stays unconfigured until a token is saved", async () => {
+    const { admin, store } = await prepareSettings();
+    expect((await admin.settings()).integration).toMatchObject({
+      environment: MMarketEnvironment.PROD,
+      configured: false,
+    });
+    await admin.saveBranchMappings({ mappings: [{ storeId: store.id, mmarketBranchId: "10001" }] });
+    expect((await admin.settings()).integration).toMatchObject({
+      environment: MMarketEnvironment.PROD,
+      hasToken: false,
+      configured: false,
+    });
+    await admin.saveConnection({ environment: MMarketEnvironment.PROD, apiToken: "fixture-only" });
+    expect((await admin.settings()).integration).toMatchObject({
+      environment: MMarketEnvironment.PROD,
+      configured: true,
+    });
+  });
+
   it("returns only connection metadata and keeps an organization credential with its environment", async () => {
     const { org, admin } = await prepareSettings();
     const token = "fixture-dev-token";

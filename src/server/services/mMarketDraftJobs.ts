@@ -12,6 +12,7 @@ import { resolveCommerceAccessibleStoreIds } from "./commerceAccess";
 import { assertEffectivePermission } from "./permissions";
 import { AppError } from "./errors";
 import { fillDraft, listDrafts } from "./mMarketDrafts";
+import { resolveMMarketDraftAiConfig } from "./mMarketDraftAi";
 
 export const MMARKET_DRAFT_JOB_NAME = "mmarket-draft-ai";
 export const MMARKET_DRAFT_JOB_LIMIT = 2000;
@@ -175,6 +176,7 @@ export async function startDraftJob(scope: Scope, input: Start) {
     if (input.runImmediately !== false && isActive(existing)) kick(existing.id);
     return requireJob(scope, existing.id);
   }
+  if (!resolveMMarketDraftAiConfig()) throw new AppError("aiDescriptionNotConfigured");
 
   // Check current product/store membership and the existence of marketplace drafts
   // before persisting any private selection. Each revision is checked again at execution.

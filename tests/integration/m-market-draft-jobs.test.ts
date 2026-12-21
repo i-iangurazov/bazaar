@@ -16,9 +16,10 @@ import {
 import { resetDatabase, seedBase, shouldRunDbTests } from "../helpers/db";
 
 const provider = vi.hoisted(() => vi.fn());
+const config = vi.hoisted(() => vi.fn());
 vi.mock("@/server/services/aiProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof AiProvider>()),
-  resolveTextAiConfig: () => ({ provider: "openai", model: "offline-test" }),
+  resolveTextAiConfig: config,
   fetchAiResponse: provider,
 }));
 vi.mock("@/server/services/productAiImages", async (importOriginal) => ({
@@ -127,6 +128,7 @@ describeDb("MMarket durable draft AI batch", () => {
   beforeEach(async () => {
     await resetDatabase();
     provider.mockReset().mockImplementation(async () => modelResponse());
+    config.mockReset().mockReturnValue({ provider: "openai", model: "offline-test" });
     vi.stubGlobal(
       "fetch",
       vi.fn(() => {
@@ -135,6 +137,14 @@ describeDb("MMarket durable draft AI batch", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("does not queue a batch when the AI provider is unconfigured", async () => {
+    const { scope, request } = await setup();
+    config.mockReturnValue(null);
+    await expect(startDraftJob(scope, request)).rejects.toThrow("aiDescriptionNotConfigured");
+    expect(await readDraftJob(scope)).toBeNull();
+    expect(provider).not.toHaveBeenCalled();
+  });
 
   it("persists 1378 selected revisions, deduplicates the request and cancels without provider calls", async () => {
     const { scope, request } = await setup(1378);

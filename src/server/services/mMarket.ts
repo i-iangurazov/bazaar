@@ -1277,7 +1277,7 @@ export const getMMarketSettings = async (
           id: null,
           status: "NOT_CONFIGURED" as const,
           rawStatus: MMarketIntegrationStatus.DISABLED,
-          environment: MMarketEnvironment.DEV,
+          environment: MMarketEnvironment.PROD,
           hasToken: false,
           lastSyncAt: null,
           lastSyncStatus: null,
@@ -1895,7 +1895,7 @@ export const updateMMarketBranchMappings = async (input: {
       create: {
         orgId: input.organizationId,
         status: nextStatus,
-        environment: MMarketEnvironment.DEV,
+        environment: MMarketEnvironment.PROD,
       },
       select: {
         id: true,
