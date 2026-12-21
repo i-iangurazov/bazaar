@@ -38,6 +38,7 @@
 - Run type checks, lint, translation validation and the relevant tests. Run a production build when application code changes. Broaden regression checks according to the affected shared code; record commands, outcomes and checks that could not be completed.
 - Use only explicitly isolated test infrastructure. Never reset, seed, migrate or create test transactions in customer/production databases. Keep provider calls and production changes outside automated tests.
 - Add user-facing strings for Russian, Kyrgyz and English. Keep public product promises consistent with server-enforced capabilities and with the application UI.
+- Format POS receipt PDF timestamps with the shared `Asia/Bishkek` business timezone used in the journal. Preserve the recorded operation timestamps. Verify rendering from a UTC server and across local midnight.
 - Preserve financial, inventory and external-operation idempotency. Language models do not establish payment success or calculate authoritative business amounts.
 
 ## Subscription direction
