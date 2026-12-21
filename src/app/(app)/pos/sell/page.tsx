@@ -2737,7 +2737,7 @@ const PosSellPage = () => {
       : { discountKgs }),
   });
   const handleUpdateDiscount = async (rawOverride?: string) => {
-    if (!saleId || cartPriceSyncRef.current || discountSavingRef.current) {
+    if (!getCurrentCartLines().length || cartPriceSyncRef.current || discountSavingRef.current || completeSubmitInFlightRef.current) {
       return false;
     }
     const raw = rawOverride ?? discountDraft;
@@ -2746,6 +2746,9 @@ const PosSellPage = () => {
     discountSavingRef.current = true;
     setDiscountSaving(true);
     try {
+      // The first product is shown optimistically while its receipt is created.
+      // Wait for that same receipt before saving the cashier's discount.
+      const targetSaleId = saleId ?? await ensureSaleDraftId();
       if (!completedSaleEditIdRef.current) {
         try {
           await flushAllPendingCartSync();
@@ -2771,11 +2774,11 @@ const PosSellPage = () => {
         return true;
       }
       const updatedDiscount = await updateDiscountMutation.mutateAsync({
-        saleId,
+        saleId: targetSaleId,
         ...discountUpdateInput(subtotalKgs, discountKgs, raw, mode),
       });
       if (cartSessionVersionRef.current !== cartSessionVersion) return false;
-      trpcUtils.pos.sales.get.setData({ saleId }, (currentSale) =>
+      trpcUtils.pos.sales.get.setData({ saleId: targetSaleId }, (currentSale) =>
         currentSale
           ? {
               ...currentSale,
@@ -2787,7 +2790,7 @@ const PosSellPage = () => {
       );
       setDiscountMode("AMOUNT");
       setDiscountDraft(String(displayMoneyFromKgs(updatedDiscount.discountKgs, currencySource)));
-      await trpcUtils.pos.sales.get.invalidate({ saleId });
+      await trpcUtils.pos.sales.get.invalidate({ saleId: targetSaleId });
       return true;
     } catch {
       // handled by mutation onError
@@ -2795,6 +2798,17 @@ const PosSellPage = () => {
     } finally {
       discountSavingRef.current = false;
       setDiscountSaving(false);
+    }
+  };
+
+  const toggleDesktopDiscountEditor = async () => {
+    if (discountSavingRef.current || completeSubmitInFlightRef.current) return;
+    if (!discountEditorOpen) {
+      setDiscountEditorOpen(true);
+      return;
+    }
+    if (await handleUpdateDiscount()) {
+      setDiscountEditorOpen(false);
     }
   };
 
@@ -3149,6 +3163,7 @@ const PosSellPage = () => {
     if (
       !targetSaleId ||
       cartPriceSyncRef.current ||
+      discountSavingRef.current ||
       completeSubmitInFlightRef.current ||
       completeMutation.isLoading ||
       editCompletedSaleMutation.isLoading ||
@@ -3397,7 +3412,7 @@ const PosSellPage = () => {
   };
 
   const handleHoldReceipt = async () => {
-    if (!saleId || cartPriceSyncRef.current || completedSaleEditIdRef.current || !hasCartLines || holdDraftMutation.isLoading) {
+    if (!saleId || cartPriceSyncRef.current || discountSavingRef.current || completedSaleEditIdRef.current || !hasCartLines || holdDraftMutation.isLoading) {
       return;
     }
 
@@ -6336,7 +6351,8 @@ const PosSellPage = () => {
                             variant="ghost"
                             className="h-6 shrink-0 px-2 text-xs"
                             aria-expanded={discountEditorOpen}
-                            onClick={() => setDiscountEditorOpen((current) => !current)}
+                            data-pos-discount-editor-toggle
+                            onClick={() => void toggleDesktopDiscountEditor()}
                             disabled={isLineBusy || completeMutation.isLoading}
                           >
                             {cartDiscountKgs > 0
@@ -6384,7 +6400,7 @@ const PosSellPage = () => {
                               value={discountDraft}
                               onChange={(event) => setDiscountDraft(event.target.value)}
                               onBlur={(event) => {
-                                if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode]"))) void handleUpdateDiscount();
+                                if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode], [data-pos-discount-editor-toggle]"))) void handleUpdateDiscount();
                               }}
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
@@ -6769,6 +6785,7 @@ const PosSellPage = () => {
       };
 
       const closeMobileDiscountEditor = () => {
+        if (discountSavingRef.current) return;
         setDiscountEditorOpen(false);
         setDiscountMode("AMOUNT");
         setDiscountDraft(
@@ -8653,7 +8670,8 @@ const PosSellPage = () => {
                               variant="ghost"
                               size="sm"
                               className="h-8 px-2 text-xs"
-                              onClick={() => setDiscountEditorOpen((current) => !current)}
+                              data-pos-discount-editor-toggle
+                              onClick={() => void toggleDesktopDiscountEditor()}
                               disabled={isLineBusy || completeMutation.isLoading}
                             >
                               {cartDiscountKgs > 0
@@ -8667,7 +8685,7 @@ const PosSellPage = () => {
                                 value={discountDraft}
                                 onChange={(event) => setDiscountDraft(event.target.value)}
                                 onBlur={(event) => {
-                                  if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode]"))) void handleUpdateDiscount();
+                                  if (discountMode === "AMOUNT" && !(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-pos-discount-mode], [data-pos-discount-editor-toggle]"))) void handleUpdateDiscount();
                                 }}
                                 onKeyDown={(event) => {
                                   if (event.key === "Enter") {

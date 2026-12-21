@@ -136,4 +136,25 @@ describe("PDF native outcome handling", () => {
     expect(click).toHaveBeenCalledTimes(2);
     expect(native.share).not.toHaveBeenCalled();
   });
+
+  it("uses the window opened by the cashier before the receipt fetch completed", async () => {
+    native.enabled = false;
+    vi.useFakeTimers();
+    const reservedWindow = {
+      closed: false,
+      location: { replace: vi.fn() },
+      document: { readyState: "complete" },
+      addEventListener: vi.fn(),
+      focus: vi.fn(),
+      print: vi.fn(),
+    };
+    await expect(printPdfBlob(pdf(), reservedWindow as unknown as Window)).resolves.toMatchObject({
+      opened: true,
+      autoPrintAttempted: true,
+    });
+    expect(reservedWindow.location.replace).toHaveBeenCalledExactlyOnceWith("blob:bazaar-export");
+    expect(open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(4200);
+    expect(reservedWindow.print).toHaveBeenCalledTimes(1);
+  });
 });

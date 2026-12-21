@@ -42,7 +42,7 @@ export type PrintPdfBlobResult = {
   nativeShareStatus?: NativeShareResult["status"];
 };
 
-export const printPdfBlob = async (blob: Blob): Promise<PrintPdfBlobResult> => {
+export const printPdfBlob = async (blob: Blob, reservedWindow?: Window | null): Promise<PrintPdfBlobResult> => {
   if (isNativeApp()) {
     const result = await shareBlobNative({
       blob,
@@ -63,8 +63,14 @@ export const printPdfBlob = async (blob: Blob): Promise<PrintPdfBlobResult> => {
 
   let printWindow: Window | null = null;
   try {
-    // Some macOS browsers may open a tab but still return null with strict window features.
-    printWindow = window.open(url, "_blank");
+    if (reservedWindow && !reservedWindow.closed) {
+      // The caller opened the window while the original click was still active.
+      reservedWindow.location.replace(url);
+      printWindow = reservedWindow;
+    } else {
+      // Some macOS browsers may open a tab but still return null with strict window features.
+      printWindow = window.open(url, "_blank");
+    }
   } catch {
     printWindow = null;
   }

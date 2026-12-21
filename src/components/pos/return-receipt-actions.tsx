@@ -9,6 +9,7 @@ import { Modal, ModalFooter } from "@/components/ui/modal";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
 import { downloadPdfBlob, fetchPdfBlob, printPdfBlob } from "@/lib/pdfClient";
+import { isNativeApp } from "@/lib/native/platform";
 
 type ReturnReceiptActionsProps = {
   saleId: string;
@@ -30,7 +31,12 @@ export function ReturnReceiptActions({
   async function handlePdf(mode: "print" | "download") {
     if (action) return;
     setAction(mode);
+    let printWindow: Window | null = null;
     try {
+      // Reserve the browser window before the PDF request loses user activation.
+      if (mode === "print" && !isNativeApp()) {
+        printWindow = window.open("", "_blank");
+      }
       const params = new URLSearchParams({
         returnId,
         kind: "precheck",
@@ -40,7 +46,7 @@ export function ReturnReceiptActions({
         url: `/api/pos/receipts/${encodeURIComponent(saleId)}/pdf?${params}`,
       });
       if (mode === "print") {
-        const result = await printPdfBlob(blob);
+        const result = await printPdfBlob(blob, printWindow);
         if (
           !result.autoPrintAttempted &&
           result.nativeShareStatus !== "cancelled" &&
@@ -52,6 +58,7 @@ export function ReturnReceiptActions({
         downloadPdfBlob(blob, `pos-return-${number}.pdf`);
       }
     } catch {
+      printWindow?.close();
       toast({ variant: "error", description: t("history.receiptPdfFailed") });
     } finally {
       setAction(null);

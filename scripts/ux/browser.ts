@@ -583,10 +583,46 @@ try {
   await dashboard
     .getByRole("combobox", { name: "Поиск по названию, SKU или штрихкоду", exact: true })
     .fill(productName);
-  await dashboard
-    .locator(`[data-product-id="${created[0]}"]`)
-    .getByRole("button", { name: "Добавить", exact: true })
-    .click();
+  // The first item is visible before the receipt exists on the server.
+  // A cashier can already enter a discount during that network delay.
+  const createDraftRoute = /\/api\/trpc\/[^?]*pos\.sales\.createDraft/;
+  let releaseDraft!: () => void;
+  const draftGate = new Promise<void>((resolve) => { releaseDraft = resolve; });
+  let draftRequested = false;
+  await dashboard.route(createDraftRoute, async (route) => {
+    draftRequested = true;
+    await draftGate;
+    await route.continue();
+  });
+  try {
+    await dashboard
+      .locator(`[data-product-id="${created[0]}"]`)
+      .getByRole("button", { name: "Добавить", exact: true })
+      .click();
+    await until(async () => draftRequested, "Expected the new receipt request to be pending");
+    await dashboard.getByRole("button", { name: "Добавить скидку", exact: false }).click();
+    await dashboard.getByRole("button", { name: "Процент", exact: true }).click();
+    await dashboard.getByRole("textbox", { name: "Скидка на чек", exact: true }).fill("20");
+    const applyDiscount = dashboard.getByRole("button", { name: "Применить скидку", exact: true });
+    await applyDiscount.click();
+    await until(() => applyDiscount.isDisabled(), "Discount must wait for the new receipt");
+  } finally {
+    releaseDraft();
+    await dashboard.unroute(createDraftRoute);
+  }
+  await until(async () => {
+    const draft = await api(admin, "pos.sales.activeDraft", { registerId: register.id });
+    if (!draft?.id) return false;
+    const receipt = await api(admin, "pos.sales.get", { saleId: draft.id });
+    return receipt.subtotalKgs > 0 && receipt.discountKgs === Math.round(receipt.subtotalKgs * 20) / 100;
+  }, "The percentage discount was lost during receipt creation");
+  await dashboard.getByRole("button", { name: /^Скидка / }).click();
+  await dashboard.getByRole("button", { name: "Убрать скидку", exact: true }).click();
+  await until(async () => {
+    const draft = await api(admin, "pos.sales.activeDraft", { registerId: register.id });
+    return draft?.id && (await api(admin, "pos.sales.get", { saleId: draft.id })).discountKgs === 0;
+  }, "The original checkout must be restored");
+  record("Percentage discount persists when applied before the receipt is created");
   const complete = dashboard.getByRole("button", { name: "Завершить продажу", exact: true });
   await complete.waitFor();
   await until(() => complete.isEnabled(), "Checkout is not ready");
