@@ -58,9 +58,16 @@ const RootLayout = async ({ children }: { children: React.ReactNode }) => {
     getLocale(), getSharedMessages(), cookies(), headers(),
   ]);
   const theme = resolveThemePreference(cookieStore.get(themeCookieName)?.value);
-  const htmlClassName = themeClassName(theme);
+  const userAgent = requestHeaders.get("user-agent") ?? "";
+  // A server layout refresh can replace <html class> after a theme change.
+  // Keep the iOS safe-area rules active in every response, including the
+  // first paint before Capacitor's runtime effect runs.
+  const htmlClassName = [
+    themeClassName(theme),
+    /\bBazaarNativeIOS\//i.test(userAgent) ? "native-app native-ios" : "",
+  ].filter(Boolean).join(" ");
   const webDashboard = requestHeaders.get(dashboardEntryMessagesHeader) === "1" &&
-    !/\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "");
+    !/\bBazaarNative(?:Android|IOS)?\//i.test(userAgent);
   // The Russian catalog is already in the client bundle used by Providers.
   const bundledRussianNamespaces = webDashboard && locale === "ru" ? Object.keys(messages) : undefined;
 

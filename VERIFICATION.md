@@ -1,6 +1,30 @@
 # Проверка Bazaar POS 1.1.0
 
-Все записи в PostgreSQL, локальная авторизация и StoreKit Testing используют синтетические данные. Внешние операции и загрузка не выполнялись. Файлы проверки: `.local/qa-110/`.
+Все записи в PostgreSQL, локальная авторизация и StoreKit Testing используют синтетические данные. Внешних записей, отправок на review и загрузок в Apple не было. Файлы проверки: `.local/qa-110/`.
+
+## Повторная приёмка 1.1.0 (111128)
+
+**Заголовки iOS.** На исходном кандидате WKWebView после смены темы и языка сохранил `env(safe-area-inset-top) = 62px`, но серверный ответ заменил `<html class>` на `dark`, потеряв `native-app native-ios`. Полноэкранные модальные окна и другие области с общими iOS-правилами переставали учитывать системную строку. Сервер теперь сохраняет эти классы для запросов от iOS-оболочки в каждой теме. `tests/unit/mobile-root-layout.test.tsx` воспроизвёл отсутствие классов до исправления и прошёл после него; отдельно проверены веб и Android. `https-wk-baseline.log` и `https-wk-candidate.log` содержат фактические классы и координаты.
+
+**«Товары» на iPhone 17 Pro Max, iOS 26.5.** Измерение в WKWebView от события доверенного касания нижней вкладки до кадра с видимой карточкой. 1 первое открытие и 12 тёплых повторов на прогон, на тех же 30 синтетических товарах и локальном HTTPS. Второй прогон кандидата начат после перезапуска приложения. p95 — ближайший ранг (`ceil(0,95 × n)`); это лабораторная проверка, без оценки офлайн-режима или задержки внешней сети.
+
+| WKWebView | Первое открытие, мс | Тёплый p50 / p95, мс | Каркас в тёплых повторах | Flight на касание |
+| --- | ---: | ---: | ---: | ---: |
+| `a70c8b1d` | 474 | 426 / 599 | 10 из 12 | 12 из 12 |
+| Кандидат, прогон 1 | 207 | 116 / 175 | 0 из 12 | 0 из 12 |
+| Кандидат, прогон 2 | 193 | 99 / 114 | 0 из 12 | 0 из 12 |
+
+Полная предзагрузка iOS-маршрута «Товары» загружает оболочку без строк каталога. Авторизованный запрос каталога сохраняет существующую область, фильтры и обновление данных. Артефакты: `wk-products-summary.json`, `wk-before.mov`, `wk-after-light.mov`, `wk-after-repeat.mov`.
+
+**Регрессии и архив.** Production build завершился успешно (`web-build-followup.log`). В реальном WKWebView после переключения KG → EN → RU и светлой/тёмной темы головная область приложения осталась от 62 px; заголовок полноэкранного журнала — от 78 px, кнопка «Закрыть» сработала. Проверены «Главная», товары, продажи, профиль, касса, запасы и оприходование. Повторены продажа `S-000003` на 100 KGS и сверка одной наличной оплаты и остатка 7 (`wk-candidate-sale-db.log`). Видео: `wk-candidate-workflows.mov`; снимки `wk-candidate-{journal,pos,sales,inventory,receiving}.png`. Playwright desktop/mobile: 7 маршрутов менеджера, переключение магазина и темы, сбой чтения и Retry, RU/KG/EN, выход и ограничение кассира (`web-regression-followup.log`). Целевой Vitest: 63/63 в 14 файлах (`vitest-followup.log`); lint, i18n и mobile validation прошли. `pnpm mobile:release ios unsigned production` выполнил `ARCHIVE SUCCEEDED`: `artifacts/mobile-release-1.1.0-111128/Bazaar-unsigned.xcarchive`; проверены arm64, `kg.bazaar.app`, 111128, iOS 15.0 и production origin.
+
+Повтор `sh .local/qa-110/isolated-db-tests.sh`: 40/40 в пяти файлах на отдельной PostgreSQL (`integration-followup.log`). SHA-256 исполняемого файла `App`: `edc88ccf37434ccb2ab7d0f0d5f9a996161db1722a8216bd040737c7c744459f`.
+
+**App Store Connect.** Официальный Playwright MCP прочитал одну вкладку, выбранную владельцем. iOS 1.0 `Ready for Distribution`, последняя видимая загрузка 1.0.0/111127, 111128 отсутствует. В `Non-Renewing Subscriptions` видны 931 черновая и 4 одобренные позиции; Product ID всех четырёх совпали с первой отправкой. Один iOS-черновик содержит ровно 36 Apple ID из первого пакета; 164 ещё не привязаны. Сверка: `asc-build-numbers.txt`, `asc-approved-items.txt`, `asc-first-batch-reconciled.json`. Записей и отправок не было.
+
+**StoreKit Testing.** Повтор с номером 111128: 7/11 на iPhone 17e, iOS 26.5. Четыре сценария покупки снова остановились до транзакции. `storekitd` получил запросы к тестовой службе Xcode; вызовы `SKTestSession` вернули `SKInternalErrorDomain Code=3`, а покупка — `notEntitled`. Логи и результат: `storekit-followup-111128.log`, `storekit-followup-daemon.log`, `StoreKit-followup-111128.xcresult`. Apple зафиксировала исправление связи с тестовым окружением в 26.6 (`FB22500243`). Каталог Xcode на этом Mac не предлагает 26.6: `xcodebuild -downloadPlatform iOS -buildVersion 26.6` завершился с кодом 70 как с `arm64`, так и без него. Альтернативные образы 26.4 (8,46 GB) и 17.5 (7,34 GB) превышали доступное место; пробные загрузки остановлены. Тесты покупок и проверка подтверждения транзакций не ослаблялись.
+
+## Исходная приёмка
 
 | Проверка | Результат |
 | --- | --- |
@@ -17,7 +41,7 @@
 | `pnpm i18n:check`, `pnpm mobile:validate`, `plutil -lint`, `git diff --check` | Прошли; mobile validate подтвердил production origin и 11 плагинов. |
 | `sh .local/qa-110/isolated-db-tests.sh` | 40/40 в 5 файлах на отдельной PostgreSQL: проведение и возврат продажи, идемпотентность смены и кассовых движений, восстановление после ошибок фискализации с локальным mock, права, транспорт каталога. Лог `integration-release.log`. |
 | `node .local/qa-110/web-regression.mjs` | 7 маршрутов менеджера на desktop 1440×900 и mobile 320×568; нет горизонтального overflow и необработанных ошибок JS. Переключение двух выданных магазинов, пустое состояние, сбой чтения и Retry, RU/KG/EN, светлая/тёмная темы и выход. Кассир перенаправляется с `/reports`. Лог `web-regression-acceptance.log`. |
-| Полный `pnpm exec vitest run` | 5 620 passed, 4 failed, 1 854 skipped; один дополнительный файл не загрузился без Redis. Лог `vitest-release.log`. После удаления комментария из `.pbxproj` прошла совместимость с парсером Capacitor. `admin-access` 2/2 с изолированной БД; `loyalty-email-delivery` с Redis загрузился, но DB-сценарии в этом повторе пропущены. Два сбоя MMarket воспроизводятся в исходном `e0e3f8b7`, проверено на отдельной копии (`vitest-mmarket-baseline.log`). |
+| Полный `pnpm exec vitest run` | 5 620 passed, 4 failed, 1 854 skipped; один дополнительный файл не загрузился без Redis. Лог `vitest-release.log`. После удаления комментария из `.pbxproj` прошла совместимость с парсером Capacitor. `admin-access` 2/2 с изолированной БД; `loyalty-email-delivery` с Redis загрузился, но DB-сценарии в этом повторе пропущены. [Отдельная сверка MMarket](docs/mmarket-workspace-recovery-baseline.md). |
 | Повторный целевой Vitest и `pnpm exec cap sync ios` после исправления `.pbxproj` | 42/42 в 11 файлах, включая доступ, навигацию и парсер Xcode-проекта. Sync прошёл и сохранил `.iOS(.v15)` без изменения `Package.swift`. Логи `vitest-release-targeted-final.log` и `cap-sync-final.log`. |
 
 ## Навигация: лабораторные замеры

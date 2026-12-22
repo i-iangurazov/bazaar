@@ -259,14 +259,12 @@ export const MobileBottomNav = ({
 };
 
 const MobileBottomNavLink = ({ item, ios }: { item: MobileShellNavItem; ios: boolean }) => {
-  // Warm only static code on intent; speculative Flight requests show a
-  // fallback immediately but can hold the real list behind Suspense.
+  // Cache the full Products route so WKWebView can skip the shared loading
+  // boundary on repeat visits. Its iOS Flight response omits catalog data;
+  // the scoped workspace query still owns loading, authorization and refresh.
+  const prefetchProducts = ios && item.key === "products";
   const warmWorkspace = () => {
-    if (!ios || item.active) return;
-    if (item.key === "products") {
-      void import("@/app/(app)/products/products-workspace").catch(() => undefined);
-    }
-    if (item.key === "pos") {
+    if (ios && !item.active && item.key === "pos") {
       void import("@/app/(app)/pos/pos-workspace").catch(() => undefined);
     }
   };
@@ -275,7 +273,7 @@ const MobileBottomNavLink = ({ item, ios }: { item: MobileShellNavItem; ios: boo
     <Link
       href={item.href}
       data-products-entry-key={item.productsEntryKey}
-      prefetch={false}
+      prefetch={prefetchProducts}
       onPointerDown={warmWorkspace}
       onFocus={warmWorkspace}
       onNavigate={ios && !item.active ? () => { void nativeHaptics.navigation(); } : undefined}
