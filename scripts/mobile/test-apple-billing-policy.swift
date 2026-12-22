@@ -95,6 +95,27 @@ struct AppleBillingPolicyChecks {
         check(!staging.permitsVerifiedTransaction(platformEnvironment: nil, signed: "bad.evidence"), "Missing evidence fails closed in staging")
         check(!staging.permitsVerifiedTransaction(platformEnvironment: nil, signed: "a.@@@.b"), "Malformed verified-payload fallback cannot pass the filter")
         check(!staging.permitsVerifiedTransaction(platformEnvironment: nil, signed: String(repeating: "a", count: 262_145)), "Fallback parsing remains bounded")
+        let productionDashboard = URL(string: "https://www.bazaar.kg/dashboard")!
+        let reviewPage = URL(string: stageURL + "/billing")!
+        check(BazaarNativeBuildChannel.production.navigationHostnames(for: production).first == production.host,
+              "Release still starts on the canonical origin")
+        let reviewOrigin = BazaarNativeBuildChannel.production.trustedOrigin(configuredURL: productionDashboard, currentURL: reviewPage)
+        #if BAZAAR_APP_REVIEW
+        guard let review = reviewOrigin else { fatalError("The approved review origin is missing") }
+        check(BazaarNativeBuildChannel.production.isAppReviewOrigin(review), "Review origin is pinned")
+        check(BazaarNativeBuildChannel.production.navigationHostnames(for: production) == [production.host, review.host],
+              "The bridge and navigation agree on the two hosts")
+        for badURL in [stageURL + ".example.invalid", stageURL + ":444", stageURL.replacingOccurrences(of: "https:", with: "http:")] {
+            check(BazaarNativeBuildChannel.production.trustedOrigin(configuredURL: productionDashboard, currentURL: URL(string: badURL)) == nil,
+                  "Reject alternate review origins")
+        }
+        check(!BazaarNativeBuildChannel.production.permitsTransactionEnvironment("Production", at: review), "Review rejects Production transactions")
+        check(BazaarNativeBuildChannel.production.permitsTransactionEnvironment("Sandbox", at: review), "Review accepts Sandbox transactions")
+        check(review.sessionCookies([cookie(session), cookie(session, domain: review.host)], now: now).count == 1,
+              "The review request uses only its own session")
+        #else
+        check(reviewOrigin == nil, "Review origin is unavailable without explicit opt-in")
+        #endif
         print("Apple billing origin, cookie and channel policy: \(checks) checks passed")
     }
 }

@@ -70,15 +70,16 @@ if (platform === "android") {
     // The verified archive uses Xcode's default WMO mode. -jobs 2 and -j2 do
     // not cap its auto-generated internal thread count; see the staging guide.
     "OTHER_SWIFT_FLAGS=$(inherited) -j2",
+    ...(plan.appReview ? ["BAZAAR_IOS_APP_REVIEW=1", "SWIFT_ACTIVE_COMPILATION_CONDITIONS=BAZAAR_APP_REVIEW"] : []),
     `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${build}`,
     ...(mode === "signed" ? [`DEVELOPMENT_TEAM=${env.APPLE_TEAM_ID}`] : ["CODE_SIGNING_ALLOWED=NO"]), "archive"]);
   const app = resolve(archive, "Products/Applications/App.app");
   const info = spawnSync("plutil", ["-convert", "json", "-o", "-", resolve(app, "Info.plist")], { env, encoding: "utf8" });
   if (info.status !== 0) throw new Error("Cannot inspect archived app identity; export refused.");
-  assertIOSArchiveChannel(JSON.parse(info.stdout), JSON.parse(await readFile(resolve(app, "capacitor.config.json"), "utf8")), channel, { version, build });
+  assertIOSArchiveChannel(JSON.parse(info.stdout), JSON.parse(await readFile(resolve(app, "capacitor.config.json"), "utf8")), channel, { version, build, appReview: plan.appReview });
   await writeFile(resolve(output, "ReleaseChannel.json"), `${JSON.stringify({
     channel, scheme: plan.scheme, configuration: plan.configuration, serverUrl: plan.serverUrl,
-    allowedDistribution: plan.distribution, version, build, mode, uploadPerformed: false,
+    allowedDistribution: plan.distribution, appReview: plan.appReview, version, build, mode, uploadPerformed: false,
   }, null, 2)}\n`);
   if (mode === "signed") {
     const options = resolve(output, "ExportOptions.plist");

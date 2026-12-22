@@ -8,19 +8,19 @@ import WebKit
 private final class BazaarNativeMessageGuard: NSObject, WKScriptMessageHandler {
     weak var downstream: WKScriptMessageHandler?
     weak var webView: WKWebView?
-    let origin: BazaarBillingOrigin?
+    let configuredURL: URL
 
-    init(downstream: WKScriptMessageHandler, webView: WKWebView, origin: BazaarBillingOrigin?) {
+    init(downstream: WKScriptMessageHandler, webView: WKWebView, configuredURL: URL) {
         self.downstream = downstream
         self.webView = webView
-        self.origin = origin
+        self.configuredURL = configuredURL
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         let source = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, let origin,
-              origin.matches(scheme: source.protocol, host: source.host, port: source.port),
-              origin.matches(webView?.url) else { return }
+        guard message.frameInfo.isMainFrame,
+              let origin = BazaarNativeBuildChannel.compiled.trustedOrigin(configuredURL: configuredURL, currentURL: webView?.url),
+              origin.matches(scheme: source.protocol, host: source.host, port: source.port) else { return }
         downstream?.userContentController(userContentController, didReceive: message)
     }
 }
@@ -49,7 +49,7 @@ final class BazaarBridgeViewController: CAPBridgeViewController {
                 descriptor.allowedNavigationHostnames = []
                 return descriptor
             }
-            descriptor.allowedNavigationHostnames = [origin.host]
+            descriptor.allowedNavigationHostnames = BazaarNativeBuildChannel.compiled.navigationHostnames(for: origin)
             descriptor.isWebDebuggable = false
         }
         #if DEBUG
@@ -69,7 +69,7 @@ final class BazaarBridgeViewController: CAPBridgeViewController {
         let messageGuard = BazaarNativeMessageGuard(
             downstream: capacitorBridge.webViewDelegationHandler,
             webView: webView,
-            origin: origin
+            configuredURL: capacitorBridge.config.serverURL
         )
         let controller = webView.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "bridge")
@@ -411,7 +411,9 @@ private final class BazaarStartupCoordinator {
         if CACurrentMediaTime() - activeSince >= remainingActiveTime { fail(); return }
         cover.setProgress(webView.estimatedProgress)
         guard let documentURL = webView.url else { return }
-        guard origin.matches(documentURL) else { fail(); return }
+        guard let launchURL,
+              let origin = BazaarNativeBuildChannel.compiled.trustedOrigin(configuredURL: launchURL, currentURL: documentURL)
+        else { fail(); return }
         guard !checkingDocument else { return }
         checkingDocument = true
         let checkGeneration = generation

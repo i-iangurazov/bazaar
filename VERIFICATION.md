@@ -2,6 +2,14 @@
 
 Все записи в PostgreSQL, локальная авторизация и StoreKit Testing используют синтетические данные. Внешних записей, отправок на review и загрузок в Apple не было. Файлы проверки: `.local/qa-110/`.
 
+## Подписанный кандидат и подготовка отправки
+
+- `ios-111128-signing.log`: `ARCHIVE SUCCEEDED`, `EXPORT SUCCEEDED`. `ipa-111128-verified.json`: ZIP, `codesign --verify --deep --strict`, App Store provisioning и entitlements подтверждены для `1.1.0/111128`, arm64, iOS 15+. IPA — `artifacts/mobile-release-1.1.0-111128-app-review/export/App.ipa`.
+- С одобренной 111127 сравнены git-источник `1cb58182`, архив и отдельно локальные изменения того сборочного checkout. В 1.1.0 восстановлен review-only маршрут для отдельной Sandbox-сессии по тому же origin. Production web `e0e3f8b7` уже включает серверные Sandbox-ограничения. Выпуск iOS не меняет платежные API, тарифы или миграции относительно текущего web.
+- `ios-111128-review-regression.log`: 508/508 тестов в 41 файле; `apple-111128-integration.log`: 190/190 тестов в 9 файлах на изолированной PostgreSQL. Swift-политика — 62 проверки App Review, по 55 staging и Debug. Повторный отдельный `pnpm typecheck`, lint изменённых файлов, i18n и валидация mobile прошли; ошибка типов была только в дубле `Element.animate` и исправлена без изменения проверок.
+- Public production и изолированный web-кандидат проверены для User-Agent 1.0.0 и 1.1.0: `compatibility-client-110.log`, текущий Vercel alias и `release-gate` записаны. Реальная покупка не проводилась. `StoreKit-control-111127.xcresult` воспроизвел `notEntitled` до транзакции на обычном Simulator при параметрах 1.0.0/111127; это контроль упомянутой ошибки, не тест экспортированного production IPA.
+- IAP: `.local/qa-110/iap-release-111128/readback-summary.json`, точные TSV, независимая текущая цена KGZ для прерванного `ATTACH` и неизменные исторические цены 931 позиции. [Согласование и откат](docs/bazaar-ios-1.1.0-release-approval.md).
+
 ## Повторная приёмка 1.1.0 (111128)
 
 **Заголовки iOS.** На исходном кандидате WKWebView после смены темы и языка сохранил `env(safe-area-inset-top) = 62px`, но серверный ответ заменил `<html class>` на `dark`, потеряв `native-app native-ios`. Полноэкранные модальные окна и другие области с общими iOS-правилами переставали учитывать системную строку. Сервер теперь сохраняет эти классы для запросов от iOS-оболочки в каждой теме. `tests/unit/mobile-root-layout.test.tsx` воспроизвёл отсутствие классов до исправления и прошёл после него; отдельно проверены веб и Android. `https-wk-baseline.log` и `https-wk-candidate.log` содержат фактические классы и координаты.

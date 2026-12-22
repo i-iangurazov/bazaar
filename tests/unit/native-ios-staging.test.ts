@@ -117,6 +117,21 @@ describe("fixed iOS staging release channel", () => {
     expect(() => iosExportOptions("bad<team>", "staging-testflight")).toThrow();
   });
 
+  it("keeps App Review on the approved 111127 routing contract when explicitly enabled", () => {
+    const env = { ...buildEnv(false), BAZAAR_IOS_APP_REVIEW: "1", SWIFT_ACTIVE_COMPILATION_CONDITIONS: "BAZAAR_APP_REVIEW" };
+    const reviewOrigin = new URL(IOS_STAGING_URL).origin;
+    const config = prepareIOSBuildConfig(baseConfig(), env);
+    expect(config.server).toMatchObject({
+      url: IOS_PRODUCTION_URL,
+      allowNavigation: ["www.bazaar.kg", new URL(reviewOrigin).hostname],
+    });
+    expect(config.ios?.appendUserAgent).toBe(" BazaarNativeIOS/1.2.3 (production) BazaarAppReview/1");
+    expect(() => assertIOSArchiveChannel(archiveInfo(false), config, "production", { ...identity, appReview: true })).not.toThrow();
+    expect(() => assertIOSArchiveChannel(archiveInfo(false), config, "production", identity)).toThrow();
+    expect(() => prepareIOSBuildConfig(baseConfig(), { ...env, SWIFT_ACTIVE_COMPILATION_CONDITIONS: "" })).toThrow();
+    expect(() => iosReleasePlan(env, "staging-testflight")).toThrow();
+  });
+
   it("refuses malformed archive metadata and nested native configuration", () => {
     const valid = prepareIOSBuildConfig(baseConfig(), buildEnv());
     for (const malformed of [null, [], "archive", 1, { ...valid, server: null }, { ...valid, ios: [] }]) {

@@ -6,7 +6,7 @@
 - Существующая версия: проверен IPA 1.0.0 (111127), `kg.bazaar.app`, iOS 15+, `https://www.bazaar.kg/dashboard`; SHA-256 `1611d7f7cd10588ae645cedf5f3cff79506e97ee42dce08536f51bb8b484cf73`. Последняя сохранённая официальная сверка Apple от 21 декабря 2026, 23:21 UTC: `READY_FOR_DISTRIBUTION`; сборка и 4 покупки прошли первый review.
 - IAP: в App Store Connect видны 931 черновая и 4 одобренные невозобновляемые подписки. Все четыре одобренных Product ID совпали с первой отправкой. В текущем iOS-черновике 36 позиций по Apple ID; все входят в первый пакет манифеста. В первом пакете ещё 164 непривязанные позиции. Сверка в `.local/qa-110/asc-first-batch-reconciled.json`; никаких записей в Apple не делали.
 - App Store Connect: подключение к выбранной владельцем вкладке Chrome подтверждено. Последняя видимая сборка — `111127` (1.0.0), `111128` в списке iOS-сборок и загрузок отсутствует. Номер нового локального кандидата — `111128`.
-- Новый локальный архив: `artifacts/mobile-release-1.1.0-111128/Bazaar-unsigned.xcarchive`, production, iOS 15+, `kg.bazaar.app`. Архив не подписан и не загружен.
+- Новый кандидат: подписанный App Store IPA `artifacts/mobile-release-1.1.0-111128-app-review/export/App.ipa`, iOS 15+, `kg.bazaar.app`, `111128`. Подпись и entitlements проверены; Apple upload, Review и публикация ожидают [единого согласования](docs/bazaar-ios-1.1.0-release-approval.md).
 
 ## Порядок проверки
 

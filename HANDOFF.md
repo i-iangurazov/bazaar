@@ -5,8 +5,8 @@
 ## Сборка и откат
 
 - Код навигации живёт в текущем веб-приложении. Существующий IPA 111127 получает совместимые веб-изменения после отдельно утверждённого веб-деплоя. Simulator использует локальный URL, штатный App Store Release — `https://www.bazaar.kg/dashboard`.
-- Для локального кандидата выбран `111128`, отсутствующий в прочитанном списке App Store Connect. Перед подписанием снова сверить загрузки и доступность Apple Distribution. Локальная команда подписания и экспорта: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer MOBILE_APP_VERSION=1.1.0 MOBILE_BUILD_NUMBER=111128 APPLE_TEAM_ID=<team> pnpm mobile:release ios signed production`. У репозиторного скрипта нет отправки.
-- Готовый неподписанный архив `artifacts/mobile-release-1.1.0-111128/Bazaar-unsigned.xcarchive` собран командой `MOBILE_APP_VERSION=1.1.0 MOBILE_BUILD_NUMBER=111128 pnpm mobile:release ios unsigned production`. `ReleaseChannel.json` фиксирует production-адрес, номер и `uploadPerformed: false`. В локальной связке ключей есть Apple Development, но не Apple Distribution.
+- Подписанный и проверенный IPA: `artifacts/mobile-release-1.1.0-111128-app-review/export/App.ipa`. Команда воспроизведения: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer BAZAAR_IOS_APP_REVIEW=1 MOBILE_APP_VERSION=1.1.0 MOBILE_BUILD_NUMBER=111128 APPLE_TEAM_ID=<team> pnpm mobile:release ios signed production`. Скрипт только экспортирует; перед отдельной загрузкой повторно сверить номер в App Store Connect и подпись по `.local/qa-110/ipa-111128-verified.json`.
+- [Пакет согласования](docs/bazaar-ios-1.1.0-release-approval.md) фиксирует Vercel rollback, загрузку, review, IAP и ручной выпуск. [Заметки App Store](docs/bazaar-pos-ios-1.1.0-changelog.md) подготовлены на русском, кыргызском и английском.
 - Откат веба: в рамках отдельно разрешённого деплоя вернуть предыдущий проверенный production deployment, зафиксированный в `STATE.md`. Изменения навигации не требуют миграции БД. До отправки IPA достаточно снять кандидата; после публичного выпуска iOS нельзя понизить установленную сборку через App Store. При необходимости выпускается исправляющая версия с новым build number.
 - Для локального воспроизведения используйте изолированные PostgreSQL/Redis и синтетический fixture из `scripts/stabilization/seed.ts`. Команды и результаты браузера, Simulator и Vitest указаны в `VERIFICATION.md`. Рабочие логи и видео хранятся в `.local/qa-110/`; локальный CA и его ключи не входят в релиз.
 
@@ -16,7 +16,7 @@
 
 Исторический манифест и журнал: `~/Commercial/bazaar/.local/ios-release-20261111/review-111127-tariffs-first-20261127/`. Перед любым будущим изменением использовать поштучную сверку ниже и повторно проверить текущий черновик. Отправка на Review и публикация требуют отдельного разрешения.
 
-Через выбранную владельцем вкладку и официальный Playwright MCP прочитаны TestFlight, опубликованный релиз и существующий iOS-черновик. В черновике ровно 36 Apple ID, все сопоставлены с первым пакетом. До его полного состава остаётся 164 позиции. Точный список: `.local/qa-110/asc-first-batch-reconciled.json`. Локальный журнал `ATTACH` сохранён как источник; readback не менял записи на стороне Apple.
+Через выбранную владельцем вкладку и официальный Playwright MCP прочитаны TestFlight, опубликованный релиз и существующий iOS-черновик. В черновике 36 Apple ID первого пакета, включая `6834369979` из прерванной записи `ATTACH`; повторять её нельзя. До полного состава остаются 164 позиции. Все пять точных пакетов и отдельный список 164 позиций: `.local/qa-110/iap-release-111128/`. Apple не изменялся.
 
 ## Аппаратная приёмка
 

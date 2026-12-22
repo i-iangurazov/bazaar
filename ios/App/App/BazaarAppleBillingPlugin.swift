@@ -150,6 +150,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                 throw AppleBillingFailure(code: "APPLE_INVALID_ARGUMENT")
             }
             let purchaseOrigin = try self.trustedOrigin()
+            try await self.requireAppReviewSandbox(at: purchaseOrigin)
             try self.beginStoreSheet()
             defer { self.showingStoreSheet = false }
             guard AppStore.canMakePayments else { throw AppleBillingFailure(code: "APPLE_PAYMENTS_NOT_ALLOWED") }
@@ -195,6 +196,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let expectedGroup = current.subscriptionGroupId, purchaseProduct.subscription?.subscriptionGroupID != expectedGroup {
                         throw AppleBillingFailure(code: "APPLE_PRODUCT_UNSUPPORTED")
                     }
+                    try await self.requireAppReviewSandbox(at: purchaseOrigin)
                     // Auth HTTP may finish after backgrounding or navigation.
                     // Keep the original origin for a caught no-SDK abort proof.
                     guard try self.trustedOrigin() == purchaseOrigin else {
@@ -228,7 +230,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                         guard case .verified(let transaction) = verification else {
                             throw AppleBillingFailure(code: "APPLE_UNVERIFIED_TRANSACTION")
                         }
-                        guard self.permitsTransaction(transaction, signed: verification.jwsRepresentation) else {
+                        guard self.permitsTransaction(transaction, signed: verification.jwsRepresentation, at: purchaseOrigin) else {
                             throw AppleBillingFailure(code: "APPLE_ENVIRONMENT_MISMATCH")
                         }
                         if purchaseProduct.type == .autoRenewable, current.action == "CHANGE", transaction.productID != current.productId {
@@ -281,12 +283,13 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func getUnfinishedTransactions(_ call: CAPPluginCall) {
         run(call) {
+            let origin = try self.trustedOrigin()
             var transactions: [[String: Any]] = []
             var unverified: [String] = []
             for await result in StoreKit.Transaction.unfinished {
                 switch result {
                 case .verified(let transaction):
-                    guard self.permitsTransaction(transaction, signed: result.jwsRepresentation) else { continue }
+                    guard self.permitsTransaction(transaction, signed: result.jwsRepresentation, at: origin) else { continue }
                     transactions.append(self.transactionData(transaction, signed: result.jwsRepresentation))
                 case .unverified(let transaction, _):
                     unverified.append(String(transaction.id))
@@ -302,6 +305,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func restorePurchases(_ call: CAPPluginCall) {
         run(call) {
+            try await self.requireAppReviewSandbox(at: self.trustedOrigin())
             try self.beginStoreSheet()
             defer { self.showingStoreSheet = false }
             _ = try self.foregroundScene()
@@ -326,6 +330,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func showManageSubscriptions(_ call: CAPPluginCall) {
         run(call) {
+            try await self.requireAppReviewSandbox(at: self.trustedOrigin())
             try self.beginStoreSheet()
             defer { self.showingStoreSheet = false }
             try await AppStore.showManageSubscriptions(in: self.foregroundScene())
@@ -353,10 +358,10 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
     private func run(_ call: CAPPluginCall, operation: @escaping @MainActor () async throws -> [String: Any]) {
         Task { @MainActor in
             do {
-                _ = try self.trustedOrigin()
+                let origin = try self.trustedOrigin()
                 let response = try await operation()
                 // Never deliver signed records into another origin after navigation.
-                _ = try self.trustedOrigin()
+                guard try self.trustedOrigin() == origin else { throw AppleBillingFailure(code: "APPLE_UNTRUSTED_ORIGIN") }
                 call.resolve(response)
             } catch let error as AppleBillingFailure {
                 call.reject(error.code, error.code, nil, error.serverCode.map { ["serverCode": $0] })
@@ -389,9 +394,18 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @MainActor private func trustedOrigin() throws -> BazaarBillingOrigin {
         guard let configured = bridge?.config.serverURL,
-              let origin = BazaarNativeBuildChannel.compiled.trustedOrigin(configuredURL: configured),
-              origin.matches(webView?.url) else { throw AppleBillingFailure(code: "APPLE_UNTRUSTED_ORIGIN") }
+              let origin = BazaarNativeBuildChannel.compiled.trustedOrigin(configuredURL: configured, currentURL: webView?.url)
+        else { throw AppleBillingFailure(code: "APPLE_UNTRUSTED_ORIGIN") }
         return origin
+    }
+
+    @MainActor private func requireAppReviewSandbox(at origin: BazaarBillingOrigin) async throws {
+        guard BazaarNativeBuildChannel.compiled.isAppReviewOrigin(origin) else { return }
+        guard #available(iOS 16.0, *), let verification = try? await AppTransaction.shared,
+              case .verified(let transaction) = verification, transaction.environment == .sandbox else {
+            throw AppleBillingFailure(code: "APPLE_ENVIRONMENT_MISMATCH")
+        }
+        guard try trustedOrigin() == origin else { throw AppleBillingFailure(code: "APPLE_UNTRUSTED_ORIGIN") }
     }
 
     @MainActor private func beginStoreSheet() throws {
@@ -469,6 +483,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private func authorize(_ intentId: String, prepareOnly: Bool = false, attemptId: UUID? = nil,
         completionCredential: BazaarAppleCompletionCredential? = nil
     ) async throws -> ApplePurchaseAuthorization {
+        let origin = try trustedOrigin()
         var body: [String: Any] = ["intentId": intentId]
         if prepareOnly { body["prepareOnly"] = true }
         else {
@@ -483,7 +498,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                 authorization.authorizedAt.flatMap(BazaarAppleCompletionPolicy.date) != nil) else {
             throw AppleBillingFailure(code: "APPLE_AUTHORIZATION_INVALID")
         }
-        guard BazaarNativeBuildChannel.compiled.permitsTransactionEnvironment(authorization.environment) else {
+        guard BazaarNativeBuildChannel.compiled.permitsTransactionEnvironment(authorization.environment, at: origin) else {
             throw AppleBillingFailure(code: "APPLE_ENVIRONMENT_MISMATCH")
         }
         return authorization
@@ -834,13 +849,16 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         return data
     }
 
-    private func permitsTransaction(_ transaction: StoreKit.Transaction, signed: String) -> Bool {
-        if BazaarNativeBuildChannel.compiled != .stagingTestFlight { return true }
+    @MainActor private func permitsTransaction(_ transaction: StoreKit.Transaction, signed: String,
+        at purchaseOrigin: BazaarBillingOrigin? = nil) -> Bool {
+        guard let origin = purchaseOrigin ?? (try? trustedOrigin()) else { return false }
+        let channel = BazaarNativeBuildChannel.compiled
+        if channel.permitsTransactionEnvironment(nil, at: origin) { return true }
         let environment: String?
         if #available(iOS 16.0, *) {
             environment = transaction.environment == .sandbox ? "Sandbox" : transaction.environment.rawValue
         } else { environment = nil }
-        return BazaarNativeBuildChannel.compiled.permitsVerifiedTransaction(platformEnvironment: environment, signed: signed)
+        return channel.permitsVerifiedTransaction(platformEnvironment: environment, signed: signed, at: origin)
     }
 
     private struct HistoryPosition {
@@ -862,7 +880,8 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func historyPage(cursor: String?) async throws -> [String: Any] {
+    @MainActor private func historyPage(cursor: String?) async throws -> [String: Any] {
+        let origin = try trustedOrigin()
         let before = cursor.flatMap(HistoryPosition.init(cursor:))
         if cursor != nil && before == nil { throw AppleBillingFailure(code: "APPLE_INVALID_ARGUMENT") }
         let pageSize = 50
@@ -873,7 +892,7 @@ public final class BazaarAppleBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         for await result in StoreKit.Transaction.all {
             switch result {
             case .verified(let transaction):
-                guard permitsTransaction(transaction, signed: result.jwsRepresentation) else { continue }
+                guard permitsTransaction(transaction, signed: result.jwsRepresentation, at: origin) else { continue }
                 if let before, !HistoryPosition(transaction).precedes(before) { continue }
                 page.append((transaction, result.jwsRepresentation))
                 page.sort { HistoryPosition($1.transaction).precedes(HistoryPosition($0.transaction)) }

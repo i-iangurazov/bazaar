@@ -5,11 +5,14 @@ import type { CapacitorConfig } from "@capacitor/cli";
 
 export const IOS_PRODUCTION_URL = "https://www.bazaar.kg/dashboard";
 export const IOS_STAGING_URL = "https://bazaar-ios-preview-20261111.vercel.app/dashboard";
+export const IOS_APP_REVIEW_ORIGIN = new URL(IOS_STAGING_URL).origin;
+export const IOS_APP_REVIEW_USER_AGENT = "BazaarAppReview/1";
 export type IOSBuildChannel = "development" | "production" | "staging-testflight";
 type BuildEnvironment = Record<string, string | undefined>;
 export type IOSBundledConfig = CapacitorConfig & {
   bazaarBuildChannel: IOSBuildChannel;
   bazaarAllowedDistribution: "development" | "app-store" | "testflight-internal";
+  bazaarAppReviewOrigin?: string;
 };
 
 /** A per-build copy prevents a staging archive from changing the next Release. */
@@ -27,8 +30,12 @@ export function prepareIOSBuildConfig(input: unknown, env: BuildEnvironment): IO
   const defined = (symbol: string) => new RegExp(`(^|[^A-Za-z0-9_])(?:-D)?${symbol}($|[^A-Za-z0-9_])`).test(flags);
   const debug = defined("DEBUG");
   const staging = defined("BAZAAR_STAGING");
+  const appReview = env.BAZAAR_IOS_APP_REVIEW === "1";
   if (channel === "staging-testflight" ? !staging || debug : staging || (channel === "production" && debug)) {
     throw new Error("iOS compiler conditions do not match the requested release channel.");
+  }
+  if (appReview !== defined("BAZAAR_APP_REVIEW") || (appReview && channel !== "production")) {
+    throw new Error("App Review navigation requires an explicitly selected App Store Release build.");
   }
   const version = env.MARKETING_VERSION ?? "1.0.0";
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid iOS marketing version.");
@@ -42,6 +49,8 @@ export function prepareIOSBuildConfig(input: unknown, env: BuildEnvironment): IO
   config.bazaarBuildChannel = channel;
   config.bazaarAllowedDistribution = channel === "staging-testflight" ? "testflight-internal"
     : channel === "production" ? "app-store" : "development";
+  if (appReview) config.bazaarAppReviewOrigin = IOS_APP_REVIEW_ORIGIN;
+  else delete config.bazaarAppReviewOrigin;
   config.loggingBehavior = "none";
   // Only the derived iOS bundle owns the readiness-driven UIKit cover. Keep
   // Android's shared launch timing and every unrelated plugin setting intact.
@@ -56,13 +65,15 @@ export function prepareIOSBuildConfig(input: unknown, env: BuildEnvironment): IO
   };
   config.ios = {
     ...config.ios,
-    appendUserAgent: ` BazaarNativeIOS/${version} (${channel})`,
+    appendUserAgent: ` BazaarNativeIOS/${version} (${channel})${appReview ? ` ${IOS_APP_REVIEW_USER_AGENT}` : ""}`,
     loggingBehavior: "none",
     ...(channel === "development" ? {} : { webContentsDebuggingEnabled: false }),
   };
   if (channel !== "development") {
     const url = channel === "staging-testflight" ? IOS_STAGING_URL : IOS_PRODUCTION_URL;
-    config.server = { ...config.server, url, cleartext: false, allowNavigation: [new URL(url).hostname] };
+    const allowNavigation = [new URL(url).hostname];
+    if (appReview) allowNavigation.push(new URL(IOS_APP_REVIEW_ORIGIN).hostname);
+    config.server = { ...config.server, url, cleartext: false, allowNavigation };
   }
   return config;
 }

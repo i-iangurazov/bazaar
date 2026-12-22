@@ -3,6 +3,9 @@ import Foundation
 #if BAZAAR_STAGING && DEBUG
 #error("The fixed staging Release channel must not enable DEBUG.")
 #endif
+#if BAZAAR_APP_REVIEW && (BAZAAR_STAGING || DEBUG)
+#error("App Review navigation belongs only to an App Store Release build.")
+#endif
 
 enum BazaarNativeBuildChannel: String {
     case development
@@ -10,6 +13,15 @@ enum BazaarNativeBuildChannel: String {
     case stagingTestFlight = "staging-testflight"
 
     static let stagingOrigin = "https://bazaar-ios-preview-20261111.vercel.app"
+
+    private var reviewOrigin: BazaarBillingOrigin? {
+        #if BAZAAR_APP_REVIEW
+        guard self == .production, let url = URL(string: Self.stagingOrigin) else { return nil }
+        return BazaarBillingOrigin(configuredURL: url, developmentBuild: false, allowAppReview: true)
+        #else
+        return nil
+        #endif
+    }
 
     static var compiled: Self {
         #if BAZAAR_STAGING
@@ -34,15 +46,34 @@ enum BazaarNativeBuildChannel: String {
         }
     }
 
-    func permitsTransactionEnvironment(_ environment: String?) -> Bool {
-        self != .stagingTestFlight || environment == "Sandbox"
+    func trustedOrigin(configuredURL: URL, currentURL: URL?) -> BazaarBillingOrigin? {
+        guard let origin = trustedOrigin(configuredURL: configuredURL) else { return nil }
+        if origin.matches(currentURL) { return origin }
+        guard let reviewOrigin, reviewOrigin.matches(currentURL) else { return nil }
+        return reviewOrigin
+    }
+
+    func navigationHostnames(for origin: BazaarBillingOrigin) -> [String] {
+        guard let reviewOrigin else { return [origin.host] }
+        return [origin.host, reviewOrigin.host]
+    }
+
+    func isAppReviewOrigin(_ origin: BazaarBillingOrigin) -> Bool {
+        origin == reviewOrigin
+    }
+
+    func permitsTransactionEnvironment(_ environment: String?, at origin: BazaarBillingOrigin? = nil) -> Bool {
+        if self == .stagingTestFlight || origin.map(isAppReviewOrigin) == true {
+            return environment == "Sandbox"
+        }
+        return true
     }
 
     /// Exclusion only: callers must already hold StoreKit-verified evidence.
     /// iOS 15 lacks Transaction.environment; its verified JWS supplies that field.
-    func permitsVerifiedTransaction(platformEnvironment: String?, signed: String) -> Bool {
-        if self != .stagingTestFlight { return true }
-        if let platformEnvironment { return permitsTransactionEnvironment(platformEnvironment) }
+    func permitsVerifiedTransaction(platformEnvironment: String?, signed: String, at origin: BazaarBillingOrigin? = nil) -> Bool {
+        if permitsTransactionEnvironment(nil, at: origin) { return true }
+        if let platformEnvironment { return permitsTransactionEnvironment(platformEnvironment, at: origin) }
         guard signed.utf8.count <= 262_144 else { return false }
         let parts = signed.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return false }
@@ -50,7 +81,7 @@ enum BazaarNativeBuildChannel: String {
         encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
         guard let data = Data(base64Encoded: encoded),
               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return permitsTransactionEnvironment(payload["environment"] as? String)
+        return permitsTransactionEnvironment(payload["environment"] as? String, at: origin)
     }
 }
 
@@ -62,14 +93,16 @@ struct BazaarBillingOrigin: Equatable {
     let url: URL
     private let developmentBuild: Bool
 
-    init?(configuredURL: URL, developmentBuild: Bool) {
+    fileprivate init?(configuredURL: URL, developmentBuild: Bool, allowAppReview: Bool) {
         guard let scheme = configuredURL.scheme?.lowercased(),
               let host = configuredURL.host?.lowercased(),
               configuredURL.user == nil, configuredURL.password == nil,
               scheme == "https" || (developmentBuild && scheme == "http") else { return nil }
         let port = configuredURL.port ?? (scheme == "https" ? 443 : 80)
         guard (1...65535).contains(port) else { return nil }
-        guard developmentBuild || (scheme == "https" && host == "www.bazaar.kg" && port == 443) else {
+        let reviewHost = URL(string: BazaarNativeBuildChannel.stagingOrigin)?.host
+        guard developmentBuild || (scheme == "https" && port == 443 &&
+            (host == "www.bazaar.kg" || (allowAppReview && host == reviewHost))) else {
             return nil
         }
         var components = URLComponents()
@@ -82,6 +115,10 @@ struct BazaarBillingOrigin: Equatable {
         self.port = port
         self.url = originURL
         self.developmentBuild = developmentBuild
+    }
+
+    init?(configuredURL: URL, developmentBuild: Bool) {
+        self.init(configuredURL: configuredURL, developmentBuild: developmentBuild, allowAppReview: false)
     }
 
     func matches(_ url: URL?) -> Bool {

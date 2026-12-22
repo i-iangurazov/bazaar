@@ -7,7 +7,10 @@ import { useIOSRouteMotion } from "@/lib/native/use-ios-route-motion";
 const device = vi.hoisted(() => ({ platform: "ios" }));
 vi.mock("@/lib/native/platform", () => ({ getNativePlatform: () => device.platform }));
 
-const motion = vi.fn(() => ({ cancel: vi.fn() }));
+const motion = vi.fn<HTMLElement["animate"]>(() => {
+  const animation: Pick<Animation, "cancel"> = { cancel: vi.fn() };
+  return animation as Animation;
+});
 const preferences = { reduced: false };
 
 beforeEach(() => {
