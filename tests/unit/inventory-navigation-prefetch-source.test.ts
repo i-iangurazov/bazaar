@@ -16,7 +16,12 @@ const prefetchDisabledCount = (source: string) =>
 describe("authenticated inventory navigation prefetch policy", () => {
   it("does not eagerly fetch every persistent desktop or mobile navigation destination", () => {
     expect(prefetchDisabledCount(appShellSource)).toBeGreaterThanOrEqual(4);
-    expect(prefetchDisabledCount(mobileShellSource)).toBeGreaterThanOrEqual(5);
+    // Every persistent mobile destination stays prefetch={false} except the
+    // single deliberate exception: the iOS Products tab opts into full prefetch
+    // behind a strict platform + key condition, never eagerly for other routes.
+    expect(prefetchDisabledCount(mobileShellSource)).toBeGreaterThanOrEqual(4);
+    expect(mobileShellSource).toContain('const prefetchProducts = ios && item.key === "products";');
+    expect(mobileShellSource).toContain("prefetch={prefetchProducts}");
   });
 
   it("does not eagerly fetch inventory action destinations", () => {

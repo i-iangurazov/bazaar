@@ -49,12 +49,13 @@ async function api(context: BrowserContext, name: string, input: unknown, mutati
   if (result.error) throw new Error(JSON.stringify(result.error));
   return result.result.data.json;
 }
-async function login(role: string, touch = false) {
+async function login(role: string, touch = false, userAgent?: string) {
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     hasTouch: touch,
     viewport: { width: 1440, height: 1000 },
     reducedMotion: "reduce",
+    ...(userAgent ? { userAgent } : {}),
   });
   await context.addCookies([{ name: "NEXT_LOCALE", value: "ru", url: base }]);
   await context.route("**/*", (route) =>
@@ -729,25 +730,33 @@ try {
   await returnFromMobileBaam(dashboard, mobileBaam.returnTo, "Назад");
   record("Mobile list options, modal menu focus/Escape and full-page BAAM return remain usable");
   await dashboard.setViewportSize({ width: 1440, height: 1000 });
+  // The web dashboard seeds its entry from the server response, so the client
+  // bootstrap query only runs for the native fallback path. Exercise the
+  // error/retry state under a native user agent, where bootstrap is the
+  // primary client fetch and the injected failure reaches the real query.
+  const nativeUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1 BazaarNativeIOS/1.1.0";
+  const nativeContext = await login("manager", false, nativeUserAgent);
+  const nativeDashboard = await nativeContext.newPage();
   let dashboardFailures = 0;
   const dashboardEndpoint = "**/api/trpc/*dashboard.bootstrap*";
-  await dashboard.route(dashboardEndpoint, (route) => {
+  await nativeDashboard.route(dashboardEndpoint, (route) => {
     dashboardFailures += 1;
     return route.abort("failed");
   });
-  await dashboard.goto(`${base}/dashboard?storeId=${f.storeId}`);
-  const retry = dashboard.getByRole("button", { name: "Повторить", exact: true });
+  await nativeDashboard.goto(`${base}/dashboard?storeId=${f.storeId}`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  const retry = nativeDashboard.getByRole("button", { name: "Повторить", exact: true });
   await retry.waitFor({ timeout: 60_000 });
   assert.equal(
-    await dashboard.locator("[data-dashboard-kpi]").count(),
+    await nativeDashboard.locator("[data-dashboard-kpi]").count(),
     0,
     "Failure was presented as zero data",
   );
-  await dashboard.screenshot({ path: `${directory}/dashboard-error.png` });
+  await nativeDashboard.screenshot({ path: `${directory}/dashboard-error.png` });
   assert.ok(dashboardFailures > 0, "The request failure was not injected");
-  await dashboard.unroute(dashboardEndpoint);
+  await nativeDashboard.unroute(dashboardEndpoint);
   await retry.click();
-  await dashboard.locator("[data-dashboard-kpi]").first().waitFor();
+  await nativeDashboard.locator("[data-dashboard-kpi]").first().waitFor();
+  await nativeContext.close();
   record("Dashboard distinguishes a failed request from zero data and recovers with retry");
   await dashboard.goto(`${base}/inventory/movements?storeId=${f.storeId}`);
   const dateHeader = dashboard.getByRole("columnheader", { name: "Дата", exact: true });

@@ -257,6 +257,7 @@ it("keeps the saved MMarket token out of browser autofill unless replacement is 
   state.existingToken = true;
   state.hasBranch=false;
   render(<MMarket />);
+  fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.connection" }));
   const tokenInput = () => screen.queryByPlaceholderText("mMarketSettings.connection.replaceToken");
   expect(tokenInput()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "mMarketSettings.connection.editSavedToken" }));
@@ -375,6 +376,8 @@ describe("integration workspace recovery", () => {
     render(<Page />);
     if (path === "mMarket.jobs")
       fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.history" }));
+    if (path === "mMarket.drafts.catalogPage")
+      fireEvent.click(screen.getByRole("tab", { name: "mMarketDrafts.channel.catalog" }));
     const alerts = screen.getAllByRole("alert");
     expect(alerts.some((alert) => alert.textContent?.includes("errors.serviceUnavailable"))).toBe(
       true,
