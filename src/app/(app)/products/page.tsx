@@ -1,5 +1,8 @@
+import { Suspense } from "react";
 import { Role } from "@prisma/client";
 import { cookies, headers } from "next/headers";
+
+import { PageLoading } from "@/components/page-loading";
 
 import { hasListUrl, writeListUrl } from "@/lib/list-url-state";
 import {
@@ -95,6 +98,14 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
   }
 }
 
-export default async function ProductsPage({ searchParams }: { searchParams: Promise<ProductsPageParams> }) {
+async function ProductsEntry({ searchParams }: { searchParams: Promise<ProductsPageParams> }) {
   return <ProductsWorkspace initialProducts={await readInitialProducts(searchParams)} />;
+}
+
+export default function ProductsPage({ searchParams }: { searchParams: Promise<ProductsPageParams> }) {
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <ProductsEntry searchParams={searchParams} />
+    </Suspense>
+  );
 }
