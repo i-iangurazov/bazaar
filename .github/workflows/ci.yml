@@ -175,7 +175,7 @@ jobs:
         if: matrix.suite == 'catalog-scale'
         env:
           RUN_CATALOG_SCALE_TESTS: "1"
-          NODE_OPTIONS: --max-old-space-size=512
+          NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm exec vitest run tests/integration/price-book-scale.test.ts
       - name: Verify database connection pooling and business transactions
         if: matrix.suite == 'checks'

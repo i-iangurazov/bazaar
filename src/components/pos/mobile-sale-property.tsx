@@ -20,13 +20,20 @@ export function MobileSaleProperty({ icon, label, value, onEdit, disabled }: {
       </span>
     </>
   );
+  // Keep the accessible name explicit and stable (screen readers and tests
+  // alike): label and value joined by a space, never derived from implicit
+  // text-node joining that differs across DOM implementations.
+  const accessibleLabel =
+    typeof value === "string" || typeof value === "number"
+      ? `${label} ${value}`
+      : label;
 
   return onEdit ? (
-    <button type="button" className={cn(layout, "button-focus-ring disabled:opacity-50")} onClick={onEdit} disabled={disabled}>
+    <button type="button" aria-label={accessibleLabel} className={cn(layout, "button-focus-ring disabled:opacity-50")} onClick={onEdit} disabled={disabled}>
       {content}
       <ChevronRightIcon className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden />
     </button>
   ) : (
-    <div className={layout}>{content}</div>
+    <div aria-label={accessibleLabel} className={layout}>{content}</div>
   );
 }

@@ -46,6 +46,8 @@ import {
 import { writeSyntheticEmailPreview } from "../helpers/writeSyntheticEmailPreview";
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
+// jsdom 28 requires CSS-escaped ampersands inside attribute-selector values.
+const cssEscape = (value: string) => value.replaceAll("&", "\\26 ");
 const frame = '[data-bazaar-email-template="v1"]';
 const hasWordWrapping = (element: Element | null): boolean => {
   for (let current = element; current; current = current.parentElement) {
@@ -336,7 +338,7 @@ describe("real transactional email builders", () => {
         expect(doc.body.textContent).toContain(order.lines[0].product.name);
       }
       if (type === "TRACKING") {
-        expect(doc.querySelector(`a[href="${syntheticActionUrl}"]`)).not.toBeNull();
+        expect(doc.querySelector(`a[href="${cssEscape(syntheticActionUrl)}"]`)).not.toBeNull();
         expect(current.text).toContain(order.trackingNumber);
       }
       if (type === "OWNER_NOTIFICATION") {

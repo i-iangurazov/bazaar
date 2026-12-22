@@ -344,6 +344,7 @@ export const HelpHome = ({ locale, data }: { locale: HelpLocale; data: HelpHomeD
               href={`/help/${task.guideId}`}
               className={styles.taskCard}
               data-help-task
+              aria-label={`${task.title} ${task.description}`}
             >
               <span className={styles.taskIcon}>
                 <HelpIcon name={task.icon} />
