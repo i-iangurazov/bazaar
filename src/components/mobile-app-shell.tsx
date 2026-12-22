@@ -2,7 +2,7 @@
 
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import React, { useId, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 
 import { PageTipsButton } from "@/components/guidance/page-tips-button";
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -10,6 +10,8 @@ import { PwaInstallButton } from "@/components/pwa-install-button";
 import { SignOutButton } from "@/components/signout-button";
 import { Button } from "@/components/ui/button";
 import { ChevronDownIcon, CloseIcon, MoreIcon, UserIcon } from "@/components/icons";
+import { nativeHaptics } from "@/lib/native/haptics";
+import { useNativePlatform } from "@/lib/native/useNativePlatform";
 import { cn } from "@/lib/utils";
 
 export type MobileShellNavItem = {
@@ -219,56 +221,82 @@ export const MobileBottomNav = ({
   navigationLabel,
   moreActive,
   onOpenMore,
-}: MobileBottomNavProps) => (
-  <nav
-    data-native-bottom-nav
-    className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card px-2 py-1 shadow-none md:hidden"
-    style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
-    aria-label={navigationLabel}
-  >
-    <div
-      className="grid gap-1"
-      style={{ gridTemplateColumns: `repeat(${Math.max(items.length + 1, 1)}, minmax(0, 1fr))` }}
-    >
-      {items.map((item) => (
-        <MobileBottomNavLink key={item.key} item={item} />
-      ))}
-      <button
-        type="button"
-        className={cn(
-          "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-[var(--radius)] px-1 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-card",
-          moreActive
-            ? "bg-primary/10 text-primary shadow-none"
-            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-        )}
-        onClick={onOpenMore}
-        aria-haspopup="dialog"
-        aria-current={moreActive ? "page" : undefined}
-      >
-        <MoreIcon className="h-5 w-5" aria-hidden />
-        <span className="w-full truncate text-center">{moreLabel}</span>
-      </button>
-    </div>
-  </nav>
-);
+}: MobileBottomNavProps) => {
+  const ios = useNativePlatform() === "ios";
 
-const MobileBottomNavLink = ({ item }: { item: MobileShellNavItem }) => (
-  <Link
-    href={item.href}
-    data-products-entry-key={item.productsEntryKey}
-    prefetch={false}
-    className={cn(
-      "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-[var(--radius)] px-1 py-1 text-[11px] font-semibold no-underline transition hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-card",
-      item.active
-        ? "bg-primary/10 text-primary shadow-none"
-        : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-    )}
-    aria-current={item.active ? "page" : undefined}
-  >
-    <item.icon className="h-5 w-5" aria-hidden />
-    <span className="w-full truncate text-center">{item.label}</span>
-  </Link>
-);
+  return (
+    <nav
+      data-native-bottom-nav
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card px-2 py-1 shadow-none md:hidden"
+      style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+      aria-label={navigationLabel}
+    >
+      <div
+        className="grid gap-1"
+        style={{ gridTemplateColumns: `repeat(${Math.max(items.length + 1, 1)}, minmax(0, 1fr))` }}
+      >
+        {items.map((item) => (
+          <MobileBottomNavLink key={item.key} item={item} ios={ios} />
+        ))}
+        <button
+          type="button"
+          className={cn(
+            "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-[var(--radius)] px-1 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+            moreActive
+              ? "bg-primary/10 text-primary shadow-none"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+          onClick={onOpenMore}
+          aria-haspopup="dialog"
+          aria-current={moreActive ? "page" : undefined}
+        >
+          <MoreIcon className="h-5 w-5" aria-hidden />
+          <span className="w-full truncate text-center">{moreLabel}</span>
+        </button>
+      </div>
+    </nav>
+  );
+};
+
+const MobileBottomNavLink = ({ item, ios }: { item: MobileShellNavItem; ios: boolean }) => {
+  // Warm only static code on intent; speculative Flight requests show a
+  // fallback immediately but can hold the real list behind Suspense.
+  const warmWorkspace = () => {
+    if (!ios || item.active) return;
+    if (item.key === "products") {
+      void import("@/app/(app)/products/products-workspace").catch(() => undefined);
+    }
+    if (item.key === "pos") {
+      void import("@/app/(app)/pos/pos-workspace").catch(() => undefined);
+    }
+  };
+
+  return (
+    <Link
+      href={item.href}
+      data-products-entry-key={item.productsEntryKey}
+      prefetch={false}
+      onPointerDown={warmWorkspace}
+      onFocus={warmWorkspace}
+      onNavigate={ios && !item.active ? () => { void nativeHaptics.navigation(); } : undefined}
+      className={cn(
+        "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-[var(--radius)] px-1 py-1 text-[11px] font-semibold no-underline transition hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+        item.active
+          ? "bg-primary/10 text-primary shadow-none"
+          : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+      )}
+      aria-current={item.active ? "page" : undefined}
+    >
+      <item.icon className="h-5 w-5" aria-hidden />
+      {ios ? <PendingTabLabel label={item.label} /> : <span className="w-full truncate text-center">{item.label}</span>}
+    </Link>
+  );
+};
+
+const PendingTabLabel = ({ label }: { label: string }) => {
+  const { pending } = useLinkStatus();
+  return <span data-ios-tab-pending={pending || undefined} className="w-full truncate text-center">{label}</span>;
+};
 
 const moreRowClass =
   "flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-start text-sm text-foreground no-underline transition hover:bg-secondary hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
@@ -394,10 +422,11 @@ export const MobileMoreMenu = ({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-[1000] bg-black/30 data-[state=closed]:opacity-0 data-[state=open]:opacity-100 md:hidden" />
+        <DialogPrimitive.Overlay data-ios-overlay="scrim" className="fixed inset-0 z-[1000] bg-black/30 data-[state=closed]:opacity-0 data-[state=open]:opacity-100 md:hidden" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
           data-mobile-more-sheet
+          data-ios-overlay="sheet"
           className="fixed inset-x-0 bottom-0 z-[1001] flex flex-col overflow-hidden rounded-t-xl border-t border-border bg-card shadow-2xl transition-transform duration-200 ease-out focus:outline-none data-[state=closed]:translate-y-full data-[state=open]:translate-y-0 md:hidden"
           onOpenAutoFocus={() => {
             previouslyFocusedRef.current =

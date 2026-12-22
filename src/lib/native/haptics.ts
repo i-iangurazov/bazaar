@@ -11,8 +11,11 @@ const safely = async (operation: () => Promise<void>) => {
   }
 };
 
+const lightImpact = () => safely(() => Haptics.impact({ style: ImpactStyle.Light }));
+
 export const nativeHaptics = {
-  scan: () => safely(() => Haptics.impact({ style: ImpactStyle.Light })),
+  navigation: lightImpact,
+  scan: lightImpact,
   productAdded: () => safely(() => Haptics.impact({ style: ImpactStyle.Medium })),
   success: () => safely(() => Haptics.notification({ type: NotificationType.Success })),
   warning: () => safely(() => Haptics.notification({ type: NotificationType.Warning })),

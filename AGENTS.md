@@ -27,6 +27,12 @@
 
 ## Quality of every delivery
 
+### Bazaar POS iOS 1.1.0
+
+- Build this release only on `release/ios-1.1.0`, branched from the freshly fetched `origin/main`. Treat previous release artifacts solely as evidence. Do not edit the shared improvement checkout or import its changes.
+- Measure tap feedback and warm route readiness separately (targets ≤100 ms and ≤250 ms). Verify the same synthetic workflows before and after on web and on iOS Simulator. Keep Apple Sandbox and hardware acceptance separate.
+- Use the official Playwright MCP in extension mode with only the owner-selected App Store Connect tab. Reconcile uncertain writes and confirm an unused build number before preparing the store candidate. Upload, review submission and publication require separate authorization.
+
 - The human confirmed on 2026-10-26 that the two-column operational layouts were requested by customers. Preserve the established column order, proportions, always-visible product selection, action placement and responsive behavior in receiving, transfers, write-offs and stock counts. The reference before the unrequested rearrangement is `c276f30`; stock counts retain their existing lines/summary columns. Espresso styling does not authorize replacing these workflows with a single-column document or collapsed product picker.
 - Distinguish a demonstrated defect from a design preference. Do not call an established layout a defect because it differs from ERPNext. Preserve customer workflows during the redesign; change them only on an explicit human request.
 - Table-row actions use the existing icon set without visible button text, with localized accessible names and tooltips. Apply the same presentation to the corresponding mobile list actions. Keep readable entity links, field values and selection controls; overflow menus retain labelled items with icons. This convention does not remove confirmation dialogs, disabled/loading states or permission checks.

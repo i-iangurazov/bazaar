@@ -17,13 +17,12 @@ export async function readWorkspaceEntry(
   read: (ctx: Context & { user: AuthUser }) => Promise<unknown>,
 ): Promise<WorkspaceEntry | undefined> {
   const startedAt = Date.now();
-  const [token, requestCookies, requestHeaders] = await Promise.all([
-    getServerAuthToken(), cookies(), headers(),
-  ]);
+  const requestHeaders = await headers();
+  if (/\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "")) return undefined;
+  const [token, requestCookies] = await Promise.all([getServerAuthToken(), cookies()]);
   const role = token?.role as Role | undefined;
   if (!token?.sub || !token.organizationId || !role || !Object.values(Role).includes(role) ||
     requestCookies.has("impersonation_session") ||
-    /\bBazaarNative(?:Android|IOS)?\//i.test(requestHeaders.get("user-agent") ?? "") ||
     appReviewDestination(token, requestHeaders, false)) {
     return undefined;
   }

@@ -105,6 +105,7 @@ import {
 import { trpc } from "@/lib/trpc";
 import { writeListUrl } from "@/lib/list-url-state";
 import { getNativePlatform } from "@/lib/native/platform";
+import { useIOSRouteMotion } from "@/lib/native/use-ios-route-motion";
 import { productsMobileEntryHref } from "@/lib/products-mobile-entry";
 import { parseProductsTableState, productListFields, productsTableStoragePrefix } from "@/lib/products-table-state";
 import { buildScopedStorageKey } from "@/lib/useScopedLocalStorageState";
@@ -199,6 +200,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const normalizedPath = stripLocaleFromPath(pathname);
+  const routeMotionRef = useIOSRouteMotion(normalizedPath);
   const productsStorageKey = buildScopedStorageKey({
     prefix: productsTableStoragePrefix,
     userId: user.id,
@@ -1044,7 +1046,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                 </div>
               </div>
             ) : null}
-            <main id="workspace-content" tabIndex={-1}>
+            <main id="workspace-content" tabIndex={-1} ref={routeMotionRef}>
               {children}
             </main>
           </div>
@@ -1250,7 +1252,7 @@ export const AppShell = ({ children, user, impersonation }: AppShellProps) => {
                   className="min-w-0 flex-1 px-4 py-4 outline-none sm:px-5 lg:px-6 lg:py-5"
                 >
                   <MobilePageContainer>
-                    <div data-app-page className="mx-auto max-w-[1500px] 2xl:max-w-[112.5rem]">{children}</div>
+                    <div ref={routeMotionRef} data-app-page className="mx-auto max-w-[1500px] 2xl:max-w-[112.5rem]">{children}</div>
                   </MobilePageContainer>
                 </main>
               </SidebarInset>

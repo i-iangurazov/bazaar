@@ -223,6 +223,54 @@ html.native-ios [data-native-bottom-nav] {
   right: var(--native-safe-area-right, 0px);
 }
 
+html.native-ios [data-native-bottom-nav] a:is(:active, :has([data-ios-tab-pending])) {
+  background-color: hsl(var(--primary) / 0.1);
+  color: hsl(var(--primary));
+  transition: none;
+}
+
+/* Radix keeps closing surfaces mounted for a CSS animation, not a transition. */
+html.native-ios [data-ios-overlay][data-state] {
+  --ios-overlay-distance: 0px;
+  --ios-motion-easing: cubic-bezier(0.2, 0.75, 0.25, 1);
+  transition: none;
+}
+
+html.native-ios [data-ios-overlay="sheet"][data-state] {
+  --ios-overlay-distance: 16px;
+}
+
+html.native-ios [data-ios-overlay][data-state="closed"] {
+  opacity: 0;
+  pointer-events: none;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
+}
+
+html.native-ios [data-ios-overlay="sheet"][data-state="closed"] {
+  --tw-translate-y: 0px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.native-ios [data-ios-overlay][data-state="open"] {
+    animation: ios-overlay-enter 200ms var(--ios-motion-easing);
+  }
+
+  html.native-ios [data-ios-overlay][data-state="closed"] {
+    animation: ios-overlay-exit 160ms var(--ios-motion-easing);
+  }
+}
+
+@keyframes ios-overlay-enter {
+  from { opacity: 0; translate: 0 var(--ios-overlay-distance); }
+  to { opacity: 1; }
+}
+
+@keyframes ios-overlay-exit {
+  from { opacity: 1; }
+  to { opacity: 0; translate: 0 var(--ios-overlay-distance); }
+}
+
 /* Expanding navigation sections changes only the scrollable list. */
 [data-mobile-more-sheet] {
   height: 85vh;

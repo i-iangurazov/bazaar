@@ -26,10 +26,17 @@ import ProductsWorkspace, { type InitialProducts } from "./products-workspace";
 type ProductsPageParams = Record<string, string | string[] | undefined>;
 
 async function readInitialProducts(params: Promise<ProductsPageParams>): Promise<InitialProducts | undefined> {
+  const requestHeaders = await headers();
+  // A soft iOS navigation already owns its authenticated, scoped query client.
+  // Render the workspace immediately, then let its regular list query reuse
+  // matching data and revalidate. Keep the server bootstrap on document loads.
+  if (requestHeaders.get("rsc") === "1" &&
+      /\bBazaarNativeIOS\//i.test(requestHeaders.get("user-agent") ?? "")) return undefined;
+
   const authStartedAt = Date.now();
   const auth = getServerAuthToken().then((token) => ({ token, authWaitMs: Date.now() - authStartedAt }));
-  const [{ token, authWaitMs }, cookieStore, requestHeaders, searchParams] = await Promise.all([
-    auth, cookies(), headers(), params,
+  const [{ token, authWaitMs }, cookieStore, searchParams] = await Promise.all([
+    auth, cookies(), params,
   ]);
   const role = token?.role as Role | undefined;
   // Support and App Review have their own routing/identity rules. The ordinary

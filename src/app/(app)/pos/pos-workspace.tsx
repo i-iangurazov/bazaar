@@ -69,6 +69,7 @@ const PosEntryPage = ({ entry }: { entry?: WorkspaceEntry }) => {
   const { data: initialRegisters, user, session } = useWorkspaceEntry(entry, seedRegisters);
   const registersQuery = trpc.pos.registers.list.useQuery(undefined, {
     enabled: initialRegisters === undefined,
+    trpc: { abortOnUnmount: true },
   });
   const registers = registersQuery.data ?? initialRegisters;
   const registersLoading = registers === undefined && registersQuery.isLoading;
@@ -108,6 +109,7 @@ const PosEntryPage = ({ entry }: { entry?: WorkspaceEntry }) => {
       refetchOnMount: "always",
       refetchOnWindowFocus: true,
       staleTime: 0,
+      trpc: { abortOnUnmount: true },
     },
   );
 

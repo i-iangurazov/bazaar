@@ -154,7 +154,7 @@ const SalesOrdersPageContent = () => {
     (storeId === "all" && stores.length === 1 ? stores[0] : undefined);
   const employeesQuery = trpc.salesOrders.employeeOptions.useQuery(
     { storeId: storeId === "all" ? undefined : storeId },
-    { enabled: employeeFilterOpen || employeeId !== "all" },
+    { enabled: employeeFilterOpen || employeeId !== "all", trpc: { abortOnUnmount: true } },
   );
   const employees = useMemo(() => employeesQuery.data ?? [], [employeesQuery.data]);
 
@@ -173,7 +173,7 @@ const SalesOrdersPageContent = () => {
       lifecycleView,
       archiveFilter: archiveView ? "ARCHIVED" : "VISIBLE",
     },
-    { keepPreviousData: true },
+    { keepPreviousData: true, trpc: { abortOnUnmount: true } },
   );
 
   const completeMutation = trpc.salesOrders.complete.useMutation({

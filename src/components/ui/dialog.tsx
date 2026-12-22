@@ -19,6 +19,7 @@ export const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
+    data-ios-overlay="scrim"
     className={cn("fixed inset-0 z-[1000] bg-black/40", className)}
     {...props}
   />
@@ -59,6 +60,7 @@ export const DialogContent = React.forwardRef<
       <DialogOverlay {...overlayProps} />
       <DialogPrimitive.Content
         ref={ref}
+        data-ios-overlay="dialog"
         className={cn(dialogContentVariants({ size }), className)}
         {...props}
       >

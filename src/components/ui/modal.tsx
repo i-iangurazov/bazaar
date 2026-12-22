@@ -44,6 +44,7 @@ export const Modal = ({
   const content = (
     <>
       <DialogPrimitive.Overlay
+        data-ios-overlay="scrim"
         className={cn(
           "fixed inset-0 z-[1000] bg-black/40",
           animated &&
@@ -51,6 +52,7 @@ export const Modal = ({
         )}
       />
       <DialogPrimitive.Content
+        data-ios-overlay={mobileSheet ? "sheet" : "dialog"}
         data-native-overlay-layout={mobileSheet ? "responsive-bottom" : "centered"}
         {...(subtitle ? {} : { "aria-describedby": undefined })}
         onOpenAutoFocus={() => {
