@@ -78,7 +78,11 @@ async function readInitialProducts(params: Promise<ProductsPageParams>): Promise
   const completeListUrl =
     listParams.get("list") === "1" && listParams.has("storeId") &&
     productListFields.every((field) => !field.preference || listParams.has(field.param));
-  const serverSearch = restored || completeListUrl || (preferences && hasListUrl(listParams, productListFields))
+  // A sparse link that still names the search (via q, query or the search
+  // alias) carries a canonical, server-readable filter. Preserve it so the
+  // client hydrates the same filtered list instead of a guessed empty one.
+  const hasSearchParam = ["q", "query", "search"].some((key) => listParams.has(key));
+  const serverSearch = restored || completeListUrl || hasSearchParam || (preferences && hasListUrl(listParams, productListFields))
     ? writeListUrl(listParams, tableState, productListFields).toString()
     : undefined;
   try {
