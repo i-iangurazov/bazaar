@@ -29,8 +29,14 @@ import ProductsPage from "@/app/(app)/products/page";
 const describeDb = shouldRunDbTests ? describe : describe.skip;
 
 const initial = async (params: Record<string, string>): Promise<InitialProducts | undefined> => {
-  const result = await ProductsPage({ searchParams: Promise.resolve(params) });
-  return result.props.initialProducts;
+  // ProductsPage wraps the async entry in an outer Suspense. Reach the child
+  // ProductsEntry element and render it directly, then read the workspace's
+  // initialProducts from its props (the workspace is mocked, but its props
+  // still carry the server-prepared payload).
+  const page = ProductsPage({ searchParams: Promise.resolve(params) });
+  const entry = page.props.children;
+  const workspace = await entry.type({ searchParams: entry.props.searchParams });
+  return workspace.props.initialProducts;
 };
 
 describeDb("server-rendered initial products", () => {
