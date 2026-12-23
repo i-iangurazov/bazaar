@@ -4775,7 +4775,8 @@
         "shared": "Жалпы прайс сакталат",
         "sourceMissing": "Булакта баа коюлган эмес",
         "disabled": "Дүң баалар өчүрүлгөн"
-      }
+      },
+      "productNameWithSku": "{name} {sku}"
     },
     "receivingPricing": {
       "purchaseCost": "Сатып алуу · KGS",

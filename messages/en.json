@@ -4786,7 +4786,8 @@
         "shared": "Shared price list kept",
         "sourceMissing": "Source price not set",
         "disabled": "Wholesale prices disabled"
-      }
+      },
+      "productNameWithSku": "{name} {sku}"
     },
     "receivingPricing": {
       "purchaseCost": "Purchase · KGS",

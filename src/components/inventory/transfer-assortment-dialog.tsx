@@ -403,7 +403,7 @@ export function TransferAssortmentDialog(props: {
                 <div key={row.id} className="space-y-2 rounded-md border border-border p-3">
                   <Label className="flex items-start gap-2">
                     <Checkbox
-                      aria-label={`${row.name} ${row.sku}`}
+                      aria-label={t("productNameWithSku", { name: row.name, sku: row.sku })}
                       checked={Boolean(selection[row.id])}
                       disabled={
                         busy || uncertain || row.available || row.hidden || !row.sources.length

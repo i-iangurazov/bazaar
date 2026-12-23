@@ -4776,7 +4776,8 @@
         "shared": "Сохранится общий прайс",
         "sourceMissing": "У источника цена не задана",
         "disabled": "Оптовые цены отключены"
-      }
+      },
+      "productNameWithSku": "{name} {sku}"
     },
     "receivingPricing": {
       "purchaseCost": "Закупка · KGS",
