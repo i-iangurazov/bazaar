@@ -100,7 +100,9 @@ export async function verifyProductEditor(
       await page.goto(
         `${base}/products?storeId=${fixture.storeId}&search=${encodeURIComponent(name)}`,
       );
-      const title = page.locator("[data-product-name]").filter({ hasText: name });
+      // The React streaming placeholder can hold a hidden duplicate of the card
+      // while hydration settles. Assert geometry on the visible card only.
+      const title = page.locator("[data-product-name]:visible").filter({ hasText: name });
       await expect(title).toHaveText(name);
       const geometry = await title.evaluate((element) => {
         const style = getComputedStyle(element);
