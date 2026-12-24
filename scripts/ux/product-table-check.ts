@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import type { Page } from "playwright";
 
+import { listWorkspaceIsReady } from "./workspace-readiness";
+
 export async function waitForReadyProductList(page: Page) {
-  // Streaming may briefly render a busy skeleton beside the resolved toolbar.
-  // Wait for exactly one visible nonbusy toolbar, without masking real duplicates.
-  await page.waitForFunction(() => {
-    const toolbars = [...document.querySelectorAll("[data-list-toolbar]")].filter(
-      (element) => element.getClientRects().length > 0,
-    );
-    return toolbars.length === 1 && toolbars[0].getAttribute("aria-busy") !== "true";
-  });
+  // Strict locators count hidden streaming copies too. Require a settled unique
+  // toolbar and enabled search, not just one visible toolbar.
+  await page.waitForFunction(listWorkspaceIsReady, "products-search");
 }
 
 /** Read-only UI checks: keep the product card's single contour and portalled controls. */

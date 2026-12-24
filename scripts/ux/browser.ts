@@ -20,6 +20,7 @@ import { verifyStoreVisibilityAndTransfer } from "./store-visibility-transfer-ch
 import { verifyPosPhotoAndWholesale } from "./pos-photo-wholesale-check";
 import { verifyStockCountSearch } from "./stock-count-search-check";
 import { dashboardFixtureExpectation } from "./dashboard-fixture";
+import { dashboardKpisAreReady, dashboardKpiValueSelector, listWorkspaceIsReady } from "./workspace-readiness";
 import { openMobileBaam, returnFromMobileBaam } from "../baam/mobile-workspace-check";
 const base = process.env.UX_HTTPS === "1" ? "https://localhost:3122" : "http://localhost:3122";
 const f = JSON.parse(await readFile("artifacts/ux/fixture.json", "utf8"));
@@ -95,6 +96,7 @@ async function readyList(page: Page) {
   await waitForReadyProductList(page);
 }
 async function searchProducts(page: Page, value: string) {
+  await readyList(page);
   await page.locator("#products-search").fill(value);
   // Typing updates a local draft first. Wait for the committed URL and list,
   // rather than reloading while the intentional debounce is still pending.
@@ -192,16 +194,17 @@ try {
       now: dashboardReadStartedAt,
       saleTotal: fixtureSale.totalKgs,
     });
-    await dashboard.locator('[data-dashboard-kpi="sales"]').waitFor({ timeout: 90_000 });
+    await dashboard.waitForFunction(dashboardKpisAreReady, undefined, { timeout: 90_000 });
     const business = await api(admin, "dashboard.bootstrap", {
       storeId: f.storeId,
       includeRecentActivity: false,
       includeRecentMovements: false,
     });
+    await dashboard.waitForFunction(dashboardKpisAreReady, undefined, { timeout: 90_000 });
     const [kpiCount, salesValue, receiptsValue] = await Promise.all([
       dashboard.locator("[data-dashboard-kpi]").count(),
-      dashboard.locator('[data-dashboard-kpi="sales"] > p').first().innerText(),
-      dashboard.locator('[data-dashboard-kpi="receipts"] > p').first().innerText(),
+      dashboard.locator(dashboardKpiValueSelector("sales")).innerText(),
+      dashboard.locator(dashboardKpiValueSelector("receipts")).innerText(),
     ]);
     const formatted = await dashboard.evaluate(
       ({ todaySales, todayReceipts }) => ({
@@ -423,7 +426,7 @@ try {
     "Network failure retains input; retry uses normal inventory service and restores fixture quantity",
   );
   await dashboard.goto(`${base}/inventory?storeId=${f.storeId}&stockFilter=negativeStock`);
-  await readyList(dashboard);
+  await dashboard.waitForFunction(listWorkspaceIsReady, "inventory-search");
   await until(
     async () =>
       (await dashboard.locator("[data-inventory-page-summary]").innerText()).includes(
