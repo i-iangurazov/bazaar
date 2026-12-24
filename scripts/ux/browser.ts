@@ -20,7 +20,7 @@ import { verifyStoreVisibilityAndTransfer } from "./store-visibility-transfer-ch
 import { verifyPosPhotoAndWholesale } from "./pos-photo-wholesale-check";
 import { verifyStockCountSearch } from "./stock-count-search-check";
 import { dashboardFixtureExpectation } from "./dashboard-fixture";
-import { dashboardKpisAreReady } from "./workspace-readiness";
+import { dashboardKpisAreReady, dashboardKpiValueSelector } from "./workspace-readiness";
 import { openMobileBaam, returnFromMobileBaam } from "../baam/mobile-workspace-check";
 const base = process.env.UX_HTTPS === "1" ? "https://localhost:3122" : "http://localhost:3122";
 const f = JSON.parse(await readFile("artifacts/ux/fixture.json", "utf8"));
@@ -200,10 +200,11 @@ try {
       includeRecentActivity: false,
       includeRecentMovements: false,
     });
+    await dashboard.waitForFunction(dashboardKpisAreReady, undefined, { timeout: 90_000 });
     const [kpiCount, salesValue, receiptsValue] = await Promise.all([
       dashboard.locator("[data-dashboard-kpi]").count(),
-      dashboard.locator('[data-dashboard-kpi="sales"] > p').innerText(),
-      dashboard.locator('[data-dashboard-kpi="receipts"] > p').innerText(),
+      dashboard.locator(dashboardKpiValueSelector("sales")).innerText(),
+      dashboard.locator(dashboardKpiValueSelector("receipts")).innerText(),
     ]);
     const formatted = await dashboard.evaluate(
       ({ todaySales, todayReceipts }) => ({

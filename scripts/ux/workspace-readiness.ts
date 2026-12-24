@@ -31,3 +31,10 @@ export function dashboardKpisAreReady(): boolean {
     )
   );
 }
+
+/** A KPI card contains both its value and a descriptive paragraph. Select the
+ * value in every matching card, not the first global match (which could hide a
+ * duplicate card). The strict locator still rejects a second card's value. */
+export function dashboardKpiValueSelector(key: "sales" | "receipts"): string {
+  return `[data-dashboard-kpi="${key}"] > p:first-of-type`;
+}

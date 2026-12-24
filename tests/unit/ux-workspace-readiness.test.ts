@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dashboardKpisAreReady, productListIsReady } from "../../scripts/ux/workspace-readiness";
+import { dashboardKpisAreReady, dashboardKpiValueSelector, productListIsReady } from "../../scripts/ux/workspace-readiness";
 
 const search = `<section data-list-toolbar><input type="search" id="products-search"></section>`;
 const kpis = ["sales", "receipts", "average", "profit"]
-  .map((key) => `<a data-dashboard-kpi="${key}"><p>0</p></a>`)
+  .map((key) => `<a data-dashboard-kpi="${key}"><p>0</p><p>description</p></a>`)
   .join("");
 
 beforeEach(() => {
@@ -44,8 +44,11 @@ describe("strict workspace readiness", () => {
   it("requires every KPI exactly once, even when the duplicate is hidden", () => {
     document.body.innerHTML = kpis;
     expect(dashboardKpisAreReady()).toBe(true);
+    expect(document.querySelectorAll(dashboardKpiValueSelector("sales"))).toHaveLength(1);
+    expect(document.querySelector(dashboardKpiValueSelector("sales"))?.textContent).toBe("0");
     document.body.insertAdjacentHTML("beforeend", `<div hidden>${kpis}</div>`);
     expect(dashboardKpisAreReady()).toBe(false);
+    expect(document.querySelectorAll(dashboardKpiValueSelector("sales"))).toHaveLength(2);
     document.querySelector("[hidden]")!.remove();
     expect(dashboardKpisAreReady()).toBe(true);
     document.querySelector('[data-dashboard-kpi="receipts"]')!.setAttribute("data-dashboard-kpi", "sales");
