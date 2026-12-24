@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dashboardKpisAreReady, dashboardKpiValueSelector, productListIsReady } from "../../scripts/ux/workspace-readiness";
+import { dashboardKpisAreReady, dashboardKpiValueSelector, listWorkspaceIsReady } from "../../scripts/ux/workspace-readiness";
 
 const search = `<section data-list-toolbar><input type="search" id="products-search"></section>`;
 const kpis = ["sales", "receipts", "average", "profit"]
@@ -20,25 +20,26 @@ afterEach(() => {
 });
 
 describe("strict workspace readiness", () => {
-  it("requires the unique enabled product search inside the settled toolbar", () => {
-    document.body.innerHTML = search;
-    expect(productListIsReady()).toBe(true);
-    const input = document.querySelector<HTMLInputElement>("#products-search")!;
+  it.each(["products-search", "inventory-search"] as const)("requires the unique enabled %s inside the settled toolbar", (searchId) => {
+    const workspaceSearch = search.replace("products-search", searchId);
+    document.body.innerHTML = workspaceSearch;
+    expect(listWorkspaceIsReady(searchId)).toBe(true);
+    const input = document.querySelector<HTMLInputElement>(`#${searchId}`)!;
     input.disabled = true;
-    expect(productListIsReady()).toBe(false);
+    expect(listWorkspaceIsReady(searchId)).toBe(false);
     input.disabled = false;
     const toolbar = document.querySelector("[data-list-toolbar]")!;
     toolbar.setAttribute("aria-busy", "true");
-    expect(productListIsReady()).toBe(false);
+    expect(listWorkspaceIsReady(searchId)).toBe(false);
     toolbar.removeAttribute("aria-busy");
-    document.body.insertAdjacentHTML("beforeend", `<div hidden>${search.replace("type=", "disabled type=")}</div>`);
+    document.body.insertAdjacentHTML("beforeend", `<div hidden>${workspaceSearch.replace("type=", "disabled type=")}</div>`);
     // The former visible-toolbar predicate accepted this exact CI failure shape.
-    expect(document.querySelectorAll("#products-search")).toHaveLength(2);
-    expect(productListIsReady()).toBe(false);
+    expect(document.querySelectorAll(`#${searchId}`)).toHaveLength(2);
+    expect(listWorkspaceIsReady(searchId)).toBe(false);
     document.querySelector("[hidden]")!.remove();
-    expect(productListIsReady()).toBe(true);
-    document.body.insertAdjacentHTML("beforeend", search);
-    expect(productListIsReady()).toBe(false);
+    expect(listWorkspaceIsReady(searchId)).toBe(true);
+    document.body.insertAdjacentHTML("beforeend", workspaceSearch);
+    expect(listWorkspaceIsReady(searchId)).toBe(false);
   });
 
   it("requires every KPI exactly once, even when the duplicate is hidden", () => {
@@ -58,7 +59,8 @@ describe("strict workspace readiness", () => {
   it("does not accept a partially streamed document", () => {
     document.body.innerHTML = search + kpis;
     vi.mocked(Object.getOwnPropertyDescriptor(document, "readyState")!.get!).mockReturnValue("interactive");
-    expect(productListIsReady()).toBe(false);
+    expect(listWorkspaceIsReady("products-search")).toBe(false);
+    expect(listWorkspaceIsReady("inventory-search")).toBe(false);
     expect(dashboardKpisAreReady()).toBe(false);
   });
 });

@@ -1,10 +1,10 @@
 /** These predicates run in the real browser. Count the entire DOM, including
  * streamed/hidden elements, because Playwright's strict CSS locators do too.
  * Never pick the first match or silently allow duplicate controls to remain. */
-export function productListIsReady(): boolean {
+export function listWorkspaceIsReady(searchId: "products-search" | "inventory-search"): boolean {
   if (document.readyState !== "complete") return false;
   const toolbars = document.querySelectorAll("[data-list-toolbar]");
-  const searches = document.querySelectorAll<HTMLInputElement>("#products-search");
+  const searches = document.querySelectorAll<HTMLInputElement>(`#${searchId}`);
   if (toolbars.length !== 1 || searches.length !== 1) return false;
   const toolbar = toolbars[0];
   const search = searches[0];
