@@ -54,7 +54,7 @@ import {
   queueOrderConfirmationEmailTx,
 } from "@/server/services/orderEmailOutbox";
 import { sendOrderConfirmationEmail } from "@/server/services/orderEmails";
-import { getEffectiveProductPrice } from "@/server/services/effectiveProductPrice";
+import { getBazaarApiEffectivePrice } from "@/server/services/skladBoxingDayPricing";
 import type { BazaarCatalogPricingJson } from "@/server/services/bazaarCatalogPricingMapper";
 
 const API_TOKEN_PREFIX = "bz_live_";
@@ -119,7 +119,8 @@ const resolveBazaarApiCatalogPrice = (input: {
   currencyRateKgsPerUnit: number;
 }) => {
   const basePriceKgs = input.row?.priceKgs ?? input.fallbackBasePriceKgs;
-  const effective = getEffectiveProductPrice({
+  const effective = getBazaarApiEffectivePrice({
+    storeId: input.storeId,
     basePrice: basePriceKgs,
     discount: discountFromStorePrice(input.row),
     now: input.now,
@@ -135,12 +136,12 @@ const resolveBazaarApiCatalogPrice = (input: {
     compareAtPrice: effective.compareAtPrice ? convert(effective.compareAtPrice) : null,
     hasDiscount: effective.hasActiveDiscount,
     discount:
-      percentage && input.row?.discountType === "PERCENTAGE"
+      percentage && (effective.hasActiveDiscount || input.row?.discountType === "PERCENTAGE")
         ? {
             type: "PERCENTAGE",
             value: percentage.toNumber(),
-            startsAt: input.row.discountStartsAt?.toISOString() ?? null,
-            endsAt: input.row.discountEndsAt?.toISOString() ?? null,
+            startsAt: effective.startsAt?.toISOString() ?? null,
+            endsAt: effective.endsAt?.toISOString() ?? null,
           }
         : null,
   };
@@ -1564,7 +1565,8 @@ const createBazaarApiOrderTx = async (
     const priceRow =
       priceByProductVariant.get(`${line.productId}:${line.variantKey}`) ??
       priceByProductVariant.get(`${line.productId}:BASE`);
-    const effective = getEffectiveProductPrice({
+    const effective = getBazaarApiEffectivePrice({
+      storeId: input.storeId,
       basePrice: priceRow?.priceKgs ?? productFallbackPrice,
       discount: discountFromStorePrice(priceRow),
       now: pricedAt,
