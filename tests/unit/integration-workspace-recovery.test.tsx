@@ -291,7 +291,12 @@ it("hides token editing and branch changes from a store-scoped manager",()=>{
   render(<MMarket/>);
   fireEvent.click(screen.getByRole("tab",{name:"mMarketDrafts.channel.connection"}));
   expect(screen.queryByRole("button",{name:"mMarketSettings.connection.editSavedToken"})).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button",{name:"mMarketSettings.branches.save"}).disabled).toBe(true);
+  const branch = screen.getByRole<HTMLInputElement>("textbox", { name: "mMarketDrafts.branches.id" });
+  expect(branch.disabled).toBe(true);
+  expect(branch.value).toBe("qa");
+  expect(screen.queryByRole("button", { name: "mMarketSettings.branches.save" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "mMarketDrafts.branches.continue" })).toBeNull();
+  expect(screen.getByRole("button", { name: "mMarketSettings.branches.openCatalog" })).toBeTruthy();
   expect(state.mutate).not.toHaveBeenCalled();
 });
 
