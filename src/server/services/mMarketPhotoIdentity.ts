@@ -104,11 +104,48 @@ export function corroboratesPhotoAlias(
   earlier: string,
   type: string,
   category: string,
+  description = "",
 ) {
   const name = normalize(title),
     prior = normalize(earlier),
     current = normalize(type),
     group = normalize(category);
+  if (/^комб\. уголок с внут\. резьбой /u.test(name))
+    return prior === "угольник" && current === "угольник с внутренней резьбой" && group === current;
+  if (/^переход .+ [1-9]\d{0,2}\/[1-9]\d{0,2} п\/[пм]$/u.test(name))
+    return (
+      prior === "резьбовой переходник" &&
+      ["резьбовой ниппель переходник", "переходник"].includes(current) &&
+      /^резьбовой (?:фитинг )?переходник(?: для труб)?$/u.test(group)
+    );
+  if (
+    /^канал\. переходник \d+[xх×]\d+ /u.test(name) &&
+    /труб разного диаметра|трубами разного диаметра/iu.test(description)
+  )
+    return (
+      (prior === "патрубок" && current === "переходник" && group === "переходник для труб") ||
+      (prior === "отвод" &&
+        current === "канализационный переход" &&
+        group === "переход для канализационной трубы" &&
+        /коническим переходом/iu.test(description))
+    );
+  if (prior === "трубный фитинг" && sewerPrefix.test(name))
+    return (
+      (/^канал\. сифон /u.test(name) &&
+        current === "сифон для канализации" &&
+        group === "канализационный сифон") ||
+      (/^канал\. универсальный отвод /u.test(name) &&
+        current === "канализационный отвод" &&
+        group === current)
+    );
+  if (/^сифон для раковины без головы /u.test(name))
+    return (
+      prior === "гофрированный сливной шланг" &&
+      current === "гибкий сифон" &&
+      group === "сифон для раковины" &&
+      /ребристая пластиковая трубка/iu.test(description)
+    );
+
   if (
     /^футорка (?:латунная|желтый|чугунная|нержавейка) [1-9]\d{0,2}[/×хx][1-9]\d{0,2}$/u.test(name)
   )

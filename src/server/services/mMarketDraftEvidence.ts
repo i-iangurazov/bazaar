@@ -853,3 +853,66 @@ export function reconcileDraft(
     }),
   };
 }
+
+// A printed number alone can be a rating, barcode or a quantity. Only recover
+// a model when the product family and an independent marking agree.
+export function markedOption(name: string, o: Observation, maker: string) {
+  const title = name.trim().replace(/\s+/gu, " ");
+  if (
+    o.overlay !== "none" ||
+    title.length > 200 ||
+    /(?:^| )(?:или|все виды|аналог|комплект)(?: |$)/iu.test(title)
+  )
+    return "";
+  const label = o.label.trim();
+  const model = o.model.trim();
+  if (
+    /^аккумулятор /iu.test(title) &&
+    /^NR\d+V\d+AH\(\d+HR\)$/iu.test(model) &&
+    label.split(/\r?\n/u).some((line) => line.trim() === model) &&
+    o.brand &&
+    supported(title, o.brand) &&
+    supported(label, o.brand)
+  )
+    return model;
+  if (
+    /^замок врезной /iu.test(title) &&
+    /^\d{3}-\d$/u.test(model) &&
+    supported(title, model) &&
+    supported(label, model)
+  )
+    return model;
+  if (
+    /^горелка газовая /iu.test(title) &&
+    maker &&
+    supported(title, maker) &&
+    supported(label, maker)
+  ) {
+    const marks = [...label.matchAll(/\bNO\.?\s*:\s*([1-9]\d{2,4})(?![\p{L}\d./-])/giu)];
+    if (marks.length === 1 && (!model || model === marks[0][1])) return marks[0][1];
+  }
+  if (
+    /^лейка [1-9]\d{2,4}$/iu.test(title) &&
+    label === title.split(" ")[1] &&
+    (!model || label === model)
+  )
+    return label;
+  if (/^пена монтажная /iu.test(title) && /^[1-9]\d{1,3} ml$/iu.test(o.rating)) {
+    const sizes = [...label.matchAll(/(?<![\d.,])([1-9]\d{1,3})\s*(?:ml|мл)(?!\p{L})/giu)];
+    if (sizes.length === 1 && o.rating === sizes[0][1] + " ml" && !/\d/u.test(title))
+      return "Вариант " + sizes[0][1] + " мл";
+  }
+  if (/^герметик [а-яё]+ красный$/iu.test(title) && o.color.toLowerCase() === "красный")
+    return "Вариант красный";
+  return "";
+}
+
+export function corroboratedColor(name: string, o: Observation) {
+  const normalized = (v: string) => v.toLowerCase().replace(/ё/gu, "е");
+  const colors = normalized(name).match(
+    /(?<![\p{L}-])(?:белый|белая|черная|черный|золотистый|красный|синий|синяя|серый|зеленый|прозрачный)(?![\p{L}-])/gu,
+  );
+  return colors?.length === 1 && colors[0] === normalized(o.color) && o.overlay === "none"
+    ? o.color
+    : "";
+}

@@ -158,7 +158,7 @@ export function CatalogLocalJobNotice({ state }: { state: ReturnType<typeof useC
         <p className="text-xs text-muted-foreground">
           {job.action === "create"
             ? t("localJob.created", { count: job.createdCount })
-            : job.action === "match"
+            : job.action === "match" || job.updatedCount > job.filledCount
               ? t("localJob.updated", { count: job.updatedCount })
               : job.filledCount
                 ? t("localResult", { count: job.filledCount })

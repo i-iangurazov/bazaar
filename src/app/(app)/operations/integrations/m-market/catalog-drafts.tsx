@@ -1397,7 +1397,7 @@ function DraftWorkspace({
   const [brands, setBrands] = useState<Member[]>();
   const [categories, setCategories] = useState<Member[]>();
   const prepare = trpc.mMarket.drafts.prepare.useMutation({ retry: false });
-  const [filled, setFilled] = useState<number>();
+  const [prepared, setPrepared] = useState<{ filled: number; updated: number }>();
   const match = trpc.mMarket.drafts.matchCategories.useMutation({ retry: false });
   const create = trpc.mMarket.drafts.create.useMutation({ retry: false });
   const startPhotoJob = trpc.mMarket.drafts.startPhotoJob.useMutation({ retry: false });
@@ -1752,7 +1752,7 @@ function DraftWorkspace({
       if (action === "fill" || running.current || !targets.length || !scope) return;
       const controller = new AbortController();
       running.current = controller;
-      if (action === "prepare") setFilled(0);
+      setPrepared(action === "prepare" ? { filled: 0, updated: 0 } : undefined);
       setConfirmation(undefined);
       setStopping(false);
       setProblem("");
@@ -1771,7 +1771,10 @@ function DraftWorkspace({
             if (action === "prepare") {
               const result = await prepare.mutateAsync({ targets: items });
               if (mounted.current && running.current === controller)
-                setFilled((n) => (n ?? 0) + result.filled);
+                setPrepared((n) => ({
+                  filled: (n?.filled ?? 0) + result.filled,
+                  updated: (n?.updated ?? 0) + result.updated,
+                }));
               return;
             }
             if (action === "create")
@@ -2185,10 +2188,12 @@ function DraftWorkspace({
             : ""}
         </h3>
         <p className="mt-1 text-sm text-muted-foreground" role="status">
-          {filled !== undefined && !progress && data
-            ? filled
-              ? t("localResult", { count: filled })
-              : t("unchanged")
+          {prepared && !progress && data
+            ? prepared.updated > prepared.filled
+              ? t("localJob.updated", { count: prepared.updated })
+              : prepared.filled
+                ? t("localResult", { count: prepared.filled })
+                : t("unchanged")
             : t("private")}
         </p>
       </div>

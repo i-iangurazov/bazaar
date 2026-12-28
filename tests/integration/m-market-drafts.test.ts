@@ -268,6 +268,70 @@ describeDb("MMarket private drafts", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it("exposes a local option once and retains conflicting photo evidence without spending credits", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Фланец стальной PN16 DN50",
+        category: null,
+        photoUrl: "https://example.invalid/flange.jpg",
+      },
+    });
+    await api.create(ids);
+    const before = await snapshot();
+    const check = { kind: "identity", title: "Фланец стальной PN16 DN50", photo: "шайба" };
+    const photo = {
+      ...evidence,
+      type: "шайба",
+      category: "шайба",
+      description: "",
+      color: "",
+      manufacturer: "",
+      model: "",
+    };
+    const aiAt = new Date();
+    await prisma.mMarketDraft.updateMany({
+      where: { productId },
+      data: {
+        revision: 2,
+        aiAt,
+        type: "Фланец",
+        category: "",
+        categoryId: null,
+        model: "",
+        review: {
+          aiRevision: 2,
+          analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION,
+          brand: "",
+          makerSource: "",
+          categoryHint: "",
+          checks: [check],
+          photoObservation: photo,
+        },
+      },
+    });
+    expect((await api.summaries(ids))[0]).toMatchObject({ canPrepare: true, photoCheck: true });
+    expect(await api.prepare({ targets: [{ productId, revision: 2 }] })).toMatchObject({
+      updated: 1,
+      filled: 1,
+    });
+    const updated = await prisma.mMarketDraft.findFirstOrThrow({ where: { productId } });
+    expect(updated).toMatchObject({
+      revision: 3,
+      model: "Вариант PN16 DN50",
+      aiAt,
+      review: { checks: [check], photoObservation: photo },
+    });
+    expect((await api.summaries(ids))[0]).toMatchObject({ canPrepare: false, photoCheck: true });
+    expect(await api.prepare({ targets: [{ productId, revision: 3 }] })).toMatchObject({
+      updated: 0,
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("classifies by the stored type on the first replay even when the photo type is more specific", async () => {
     const { api, ids, product } = await setup();
     const productId = product.id;

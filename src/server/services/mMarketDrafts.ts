@@ -40,17 +40,21 @@ import {
   localCatalogCategory,
   proposeCatalogCategory,
   observedApplianceCategory,
+  observedSupplyCategory,
   requiresCategoryContext,
 } from "./mMarketDraftCatalog";
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
 import {
   isDraftVariantDesignation,
   localDraftFacts,
+  explicitTitleOption,
   verifiedTitleDesignation,
 } from "./mMarketLocalFacts";
 import { publicDraftReference } from "./mMarketPublicReferences";
 import {
   declaredProductBrand,
+  markedOption,
+  corroboratedColor,
   sourceSpecifications,
   possibleBrand,
   reconcileDraft,
@@ -752,6 +756,24 @@ const sourceVariant = (model: string | undefined, checks: DraftReview["checks"])
     ? model
     : undefined;
 
+function normalizeConfirmedWatts(
+  title: string,
+  model: string,
+  photo: NonNullable<DraftReview["photoObservation"]>,
+) {
+  const watts = title.match(/\b([1-9]\d{1,4})w\b/iu);
+  if (
+    watts &&
+    model &&
+    title.includes(model) &&
+    photo.label.includes(model) &&
+    photo.rating === watts[1] + " ВТ" &&
+    photo.label.includes(photo.rating)
+  )
+    return photo.label.replace(/(\d\s*)ВТ(?!\p{L})/gu, "$1ватт");
+  return photo.label;
+}
+
 // Local preparation and the paid photo pass are deliberately separate. This path
 // has no provider and can only create or fill marketplace listings.
 function localContent(item: CatalogItem, options: DraftTemplates) {
@@ -843,13 +865,18 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
                   check.photo,
                   previous.photoObservation.type,
                   previous.photoObservation.category,
+                  previous.priorObservation ? "" : previous.photoObservation.description,
                 )))
           ) &&
           !(
             check.kind === "unreadable" &&
             previous.photoObservation &&
             !result.review.checks.length &&
-            confirmsPriorMarking(source.name, check, previous.photoObservation.label)
+            confirmsPriorMarking(
+              source.name,
+              check,
+              normalizeConfirmedWatts(source.name, initial.model, previous.photoObservation),
+            )
           ) &&
           !result.review.checks.some(
             (next) =>
@@ -948,6 +975,17 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     const value = exact || facts[field] || (field === "type" ? photoType : "") || literal;
     if (value && draftContent.shape[field].safeParse(value).success) content[field] = value;
   }
+  const observation = automaticAi ? review?.photoObservation : undefined;
+  const checks = review?.checks ?? [];
+  // Conflicting photos cannot supply identifying fields. Literal options
+  // from the title are independent and never dismiss the outstanding check.
+  const compatiblePhoto =
+    observation &&
+    !checks.some((c) => ["identity", "watermark", "overlayLogo", "overlayUnclear"].includes(c.kind))
+      ? observation
+      : undefined;
+  if (!content.color && compatiblePhoto && !checks.some((c) => c.kind === "color"))
+    content.color = corroboratedColor(source.name, compatiblePhoto);
   let leaf = null;
   if (canClassify) {
     leaf =
@@ -969,6 +1007,14 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
       else if (automaticAi && review?.photoObservation && !review.checks.length)
         leaf = observedApplianceCategory(source.name, review.photoObservation);
     }
+    if (
+      !leaf &&
+      compatiblePhoto &&
+      !initial.category &&
+      categoryId == null &&
+      !/[›>]/u.test(source.category ?? "")
+    )
+      leaf = observedSupplyCategory(source.name, compatiblePhoto);
     // Full category paths survive homonyms in other departments. A title
     // classification that contradicts the source path needs a human decision.
     const path = source.category?.trim() ?? "";
@@ -1016,6 +1062,16 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     !content.model
   ) {
     content.model = verifiedTitleDesignation(source.name, content, resolvedCategoryId);
+  }
+  if (
+    !content.model &&
+    (content.type || automaticAi) &&
+    !checks.some((c) => ["rating", "model", "color", "unreadable"].includes(c.kind))
+  ) {
+    const option = explicitTitleOption(source.name);
+    if (option) content.model = option;
+    else if (compatiblePhoto && !checks.length)
+      content.model = markedOption(source.name, compatiblePhoto, content.manufacturer);
   }
   const filled = draftFields.filter((key) => content[key] !== initial[key]);
   if (

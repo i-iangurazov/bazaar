@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
-export const MMARKET_PHOTO_ANALYSIS_VERSION = 10;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 11;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
