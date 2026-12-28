@@ -8,6 +8,7 @@ import { resolveMigrationDatabaseUrl } from "../../src/server/db/connection";
 
 // Review each additive migration before adding it to the production rollout.
 export const approvedProductionMigrations = {
+  "20261228143000_marketplace_manual_entitlements": "42dde66c764ddaf8140b022fe512b08d108445ef49f4ee2aec9b3df0e14946fc",
   "20261220235500_mmarket_catalog_read_model": "8ebb5e8b8cb2264aaa078b78dc280decf9c2a62938a6aafc1fb79737f777dc2f",
   "20261221000500_mmarket_catalog_local_job": "764c497422efe0085b124f4a1bcac3d098b9f537531e6a86dc698384a1b8f00b",
   "20261221000600_mmarket_catalog_workspace_index": "a8f801306183d99d949b287d203e76d5748e04c18cbad91d752de4652a5f8152",

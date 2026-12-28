@@ -37,6 +37,88 @@ const modern = async (plan: "STARTER" | "BUSINESS" | "ENTERPRISE" = "ENTERPRISE"
   "marketplace subscription boundaries on PostgreSQL",
   () => {
     beforeEach(resetDatabase);
+    it.each([
+      ["ENTERPRISE", "STARTER"],
+      ["STARTER", "ENTERPRISE"],
+    ] as const)("uses manual %s after an expired %s purchase", async (plan, previous) => {
+      const { org, adminUser } = await modern(plan);
+      const organizationId = org.id;
+      const startsAt = new Date(Date.now() - 40 * 86400000);
+      const endsAt = new Date(Date.now() - 10 * 86400000);
+      const purchaseSnapshot = {
+        organizationId,
+        plan: previous,
+        catalogVersion: "2026-11",
+        amountMinor: 10000,
+        entitlements: createContractTerms("2026-11").plans[previous],
+      };
+      const invoice = await prisma.subscriptionInvoice.create({
+        data: {
+          organizationId,
+          createdById: adminUser.id,
+          idempotencyKey: randomUUID(),
+          plan: previous,
+          amountMinor: purchaseSnapshot.amountMinor,
+          merchantId: "synthetic",
+          isTest: true,
+          termsVersion: "test",
+          termsUrl: "https://example.invalid/terms",
+          sellerName: "Synthetic test seller",
+          expiresAt: startsAt,
+          paidAt: startsAt,
+          status: "PAID",
+          purchaseSnapshot,
+        },
+      });
+      await prisma.subscriptionPeriod.create({
+        data: {
+          organizationId,
+          invoiceId: invoice.id,
+          plan: previous,
+          startsAt,
+          endsAt,
+          purchaseSnapshot,
+        },
+      });
+      const input = {
+        organizationId,
+        actorId: adminUser.id,
+        requestId: randomUUID(),
+        environment: "DEV" as const,
+      };
+      if (plan === "ENTERPRISE") {
+        await updateMMarketConnection({ ...input, apiToken: "synthetic-test-token" });
+        expect(
+          (await prisma.subscriptionContract.findUniqueOrThrow({ where: { organizationId } }))
+            .selectedMarketplaceChannel,
+        ).toBe("MMARKET");
+        await updateMMarketConnection({ ...input, clearToken: true });
+        expect(
+          (await prisma.subscriptionContract.findUniqueOrThrow({ where: { organizationId } }))
+            .selectedMarketplaceChannel,
+        ).toBeNull();
+      } else {
+        await expect(assertMarketplaceFeature(organizationId)).rejects.toThrow("featureLockedPlan");
+        await expect(
+          prisma.mMarketIntegration.create({
+            data: { orgId: organizationId, apiTokenEncrypted: "synthetic" },
+          }),
+        ).rejects.toThrow("featureLockedPlan");
+      }
+
+      // A stored Enterprise plan alone never unlocks self-service Starter.
+      if (previous !== "STARTER") return;
+      await prisma.organization.update({
+        where: { id: organizationId },
+        data: { subscriptionBillingMode: "SELF_SERVE" },
+      });
+      const write = prisma.mMarketIntegration.upsert({
+        where: { orgId: organizationId },
+        create: { orgId: organizationId, apiTokenEncrypted: "synthetic" },
+        update: { apiTokenEncrypted: "synthetic" },
+      });
+      await expect(write).rejects.toThrow("featureLockedPlan");
+    });
     it("keeps file-only Bakai settings on Business and rejects live API before connection work", async () => {
       const f = await modern("BUSINESS");
       await assertMarketplaceFeature(f.org.id, "FILE");
