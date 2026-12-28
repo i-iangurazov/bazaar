@@ -106,7 +106,11 @@ const sortedStores = (scope: Scope) => [...new Set(scope.storeIds ?? [])].sort()
 export const catalogProjectionScopeHash = (scope: Scope) =>
   createHash("sha256")
     .update(
-      JSON.stringify([scope.organizationId, scope.storeIds === null ? null : sortedStores(scope)]),
+      JSON.stringify([
+        "repeat-v2",
+        scope.organizationId,
+        scope.storeIds === null ? null : sortedStores(scope),
+      ]),
     )
     .digest("hex");
 export const catalogProjectionScopeKey = catalogProjectionScopeHash;
@@ -362,7 +366,7 @@ async function computeCatalogProjectionMetadata(generation: CatalogProjectionGen
     LEFT JOIN "MMarketCatalogReadPair" p
       ON p."generationId"=h."generationId" AND p."productId"=h."productId" AND p."storeId"=h."storeId"
     WHERE h."generationId"=${id}
-      AND (p."productId" IS NULL OR NOT p.available OR r.ready IS NOT TRUE OR
+      AND (p."productId" IS NULL OR NOT coalesce((r.payload->'coveredHistory') ? h."storeId", p.available AND r.ready, false) OR
         (h."sentSku" IS NOT NULL AND h."sentSku" IS DISTINCT FROM r.sku) OR
         (h."sentBranchId" IS NOT NULL AND h."sentBranchId" IS DISTINCT FROM p."branchId"))
   `;
@@ -842,16 +846,20 @@ export async function applyCatalogProjectionDelta(
     metadata.passed = (metadata.passed ?? 0) + readyDelta;
     for (const store of metadata.stores)
       if (row.payload.storeIds.includes(store.id)) store.passed += readyDelta;
-    if (metadata.omitted !== null && metadata.omitted !== undefined && readyDelta) {
-      const coveredHistory = history.filter(
-        (h) =>
-          h.productId === row.productId &&
-          h.storeId &&
-          row.payload.storeIds.includes(h.storeId) &&
-          (h.sentSku === null || h.sentSku === row.sku) &&
-          (h.sentBranchId === null || h.sentBranchId === branches.get(h.storeId)),
-      ).length;
-      metadata.omitted -= readyDelta * coveredHistory;
+    if (metadata.omitted != null && history.length) {
+      const coveredHistory = (data: MarketRow) =>
+        history.filter(
+          (h) =>
+            h.productId === row.productId &&
+            h.storeId &&
+            (data.coveredHistory ?? (data.reasons.length ? [] : data.storeIds)).includes(
+              h.storeId,
+            ) &&
+            (h.sentSku === null || h.sentSku === row.sku) &&
+            (h.sentBranchId === null || h.sentBranchId === branches.get(h.storeId)),
+        ).length;
+      metadata.omitted +=
+        coveredHistory(old.payload as unknown as MarketRow) - coveredHistory(row.payload);
     }
     change(categories, old.category, -1);
     change(categories, row.category, 1);

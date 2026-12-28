@@ -80,7 +80,8 @@ function projectRows(plan: ReviewPlan) {
     plan.coverage.pairs.map((row) => [JSON.stringify([row.sku, row.branch_id]), row.status]),
   );
   return {
-    listings: plan.listings.map(({ name, sku, price, stock }) => ({
+    listings: plan.listings.map(({ name, sku, price, stock, retainedCategory }) => ({
+      ...(retainedCategory ? { retainedCategory } : {}),
       name,
       sku,
       price,
@@ -146,6 +147,12 @@ export async function createCatalogReview(scope: Scope, plan: ReviewPlan) {
     branches,
     cooldown,
     omitted,
+    retainedCount: rows.listings.filter((l) => l.retainedCategory).length,
+    retainedExample: rows.listings.find((l) => l.retainedCategory)?.sku,
+    zeroCount: rows.listings.reduce(
+      (n, l) => n + l.stock.filter((o) => o.quantity === 0).length,
+      0,
+    ),
     listingCount: rows.listings.length,
     pairCount: rows.listings.reduce((n, item) => n + item.stock.length, 0),
     failedCount: rows.failedProducts.length,

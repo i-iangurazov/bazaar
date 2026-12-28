@@ -45,6 +45,7 @@ export function CatalogReview({
   const locale = useLocale();
   const { toast } = useToast();
   const [accepted, setAccepted] = useState("");
+  const [categoryApproval, setCategoryApproval] = useState("");
   const query = trpc.mMarket.review.useQuery(
     { storeId },
     { retry: false, cacheTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false },
@@ -125,6 +126,7 @@ export function CatalogReview({
   };
   const reset = () => {
     comparison.reset();
+    setCategoryApproval("");
     setSnapshot(undefined);
     setAccepted("");
     clearPages();
@@ -135,6 +137,7 @@ export function CatalogReview({
     clearPages();
     setExpired(false);
     setSnapshot(undefined);
+    setCategoryApproval("");
     try {
       await comparison.mutateAsync({ storeId, snapshot: next });
       setSnapshot(next);
@@ -165,6 +168,7 @@ export function CatalogReview({
     checked &&
     !comparison.isLoading &&
     result?.canExportReady &&
+    (!result.retainedCount || categoryApproval === result.fingerprint) &&
     !result.cooldown.active &&
     !pageError &&
     !pagePending &&
@@ -177,6 +181,9 @@ export function CatalogReview({
         <span className="shrink-0">{formatKgsMoney(item.price, locale, null)}</span>
       </div>
       <p className="text-xs text-muted-foreground">{item.sku}</p>
+      {item.retainedCategory ? (
+        <p className="text-sm">{c("previousCategory", { category: item.retainedCategory })}</p>
+      ) : null}
       <dl className="space-y-1 pt-2">
         {item.stock.map((line) => {
           const prior = line.status
@@ -231,6 +238,7 @@ export function CatalogReview({
         storeId,
         fingerprint: accepted,
         confirmed: true,
+        ...(result.retainedCount ? { retainPreviousCategory: true as const } : {}),
         snapshot,
       });
       if (response.job.status === "RATE_LIMITED") {
@@ -278,6 +286,17 @@ export function CatalogReview({
                   pairs: result.pairCount,
                 })}
               </p>
+              {result.zeroCount ? (
+                <p role="status">{c("zeroReminder", { count: result.zeroCount })}</p>
+              ) : null}
+              {result.retainedCount ? (
+                <p role="alert">
+                  {c("categoryReminder", {
+                    count: result.retainedCount,
+                    sku: result.retainedExample ?? "",
+                  })}
+                </p>
+              ) : null}
               {result.omitted ? (
                 <p role="alert">{c("omitted", { count: result.omitted })}</p>
               ) : null}
@@ -402,6 +421,19 @@ export function CatalogReview({
                     <div className="divide-y divide-border">{filtered.map(renderItem)}</div>
                   )}
                   {pagePending && !expired ? <Spinner /> : null}
+                  {checked && result.retainedCount ? (
+                    <label className="flex items-start gap-3">
+                      <Checkbox
+                        checked={categoryApproval === result.fingerprint}
+                        disabled={submitting || pagePending || !!search || pageError}
+                        onCheckedChange={(value) => {
+                          setAccepted("");
+                          setCategoryApproval(value === true ? result.fingerprint : "");
+                        }}
+                      />
+                      {c("retainCategory", { count: result.retainedCount })}
+                    </label>
+                  ) : null}
                   {checked ? (
                     <label className="flex items-start gap-3">
                       <Checkbox

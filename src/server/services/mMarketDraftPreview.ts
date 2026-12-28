@@ -79,15 +79,33 @@ export function previewDraftCatalog(
       const byProduct = new Map(source.rows.map((row) => [row.productId, row]));
       const included = new Map<string, Map<string, boolean>>();
       const unavailableSelections: UnavailableSelection[] = [];
+      const previous = new Map<string, Map<string, Date>>();
+      const retainedZeros = new Map<string, Set<string>>();
       // A selection survives a zero balance, a missing snapshot and a removed membership.
       // Reconcile it before filtering the stock, without ever sending an invented quantity.
-      for (const { productId, storeId, lastExportedAt } of selection) {
+      for (const { productId, storeId, lastExportedAt, sentSku, sentBranchId } of selection) {
         if (!storeId || !branches.has(storeId)) continue;
         const row = byProduct.get(productId);
         const wasExported = !!lastExportedAt;
         const available = row?.storeIds.includes(storeId);
         const inactive = row?.unavailable.find((entry) => entry.storeId === storeId);
-        if (!available) {
+        const exact =
+          lastExportedAt &&
+          sentSku &&
+          sentSku === row?.sku &&
+          sentBranchId &&
+          sentBranchId === branches.get(storeId);
+        if (exact && lastExportedAt) {
+          const seen = previous.get(productId) ?? new Map<string, Date>();
+          seen.set(storeId, lastExportedAt);
+          previous.set(productId, seen);
+          if (inactive?.quantity === 0) {
+            const zeros = retainedZeros.get(productId) ?? new Set<string>();
+            zeros.add(storeId);
+            retainedZeros.set(productId, zeros);
+          }
+        }
+        if (!available && !(exact && inactive?.quantity === 0)) {
           unavailableSelections.push({
             productId,
             storeId,
@@ -135,20 +153,26 @@ export function previewDraftCatalog(
         [];
       const products: MMarketPayloadProduct[] = [];
       const covered = new Map<string, Set<string>>();
-      const rows = scopedRows.map((row) => {
+      const emitted = new Map<string, Set<string>>();
+      const evaluate = (
+        row: (typeof scopedRows)[number],
+        selectedScope: boolean,
+        emit: boolean,
+      ) => {
         const { productId, sku } = row;
         const selected = included.get(productId);
         const selectedStores = selected ? [...selected.keys()] : [];
         const exportedStores = selectedStores.filter((id) => selected?.get(id));
-        const storeIds = selectedOnly
-          ? row.storeIds.filter((id) => selected?.has(id))
+        const zeros = retainedZeros.get(productId);
+        const storeIds = selectedScope
+          ? selectedStores.filter((id) => row.storeIds.includes(id) || zeros?.has(id))
           : row.storeIds;
         const selectedBranches = new Set(storeIds.map((id) => branches.get(id)!));
         const offer = offers.get(productId)!;
         const draft = drafts.get(productId);
         const reasons = new Set<CatalogReason>(row.issues);
         let price = offer.price;
-        if (selectedOnly) {
+        if (selectedScope) {
           // The channel has one price per SKU. Only the explicitly selected offers
           // participate in this export, while the catalog still reports issues for all stores.
           const selectedPrices = offer.branches
@@ -186,13 +210,32 @@ export function previewDraftCatalog(
             reasons.add("quantity");
           else stock.push({ branch_id, quantity });
         }
+        // Never infer a zero from an absent row. These are exact previously exported pairs.
+        if (selectedScope && zeros?.size) {
+          for (const storeId of zeros)
+            stock.push({ branch_id: branches.get(storeId)!, quantity: 0 });
+          stock.sort((a, b) => a.branch_id.localeCompare(b.branch_id));
+        }
+        if (stock.length !== storeIds.length) reasons.add("quantity");
+        let retainedCategory = false;
         if (!draft) reasons.add("absent");
         else {
           const { status, content, busy } = draft;
           if (busy) reasons.add("busy");
           if (status.stale) reasons.add("stale");
           if (status.photoCheck) reasons.add("photoCheck");
-          if (status.categoryCheck) reasons.add("categoryCheck");
+          // A conflict remains an error for any new branch, changed draft or uncertain identity.
+          // A repeat can keep the original detector mapping only after operator confirmation.
+          retainedCategory =
+            selectedScope &&
+            !!status.categoryConflict &&
+            draft.categoryId === 3928 &&
+            storeIds.length > 0 &&
+            storeIds.every((id) => {
+              const sentAt = previous.get(productId)?.get(id);
+              return sentAt && draft.updatedAt <= sentAt;
+            });
+          if (status.categoryCheck && !retainedCategory) reasons.add("categoryCheck");
           if (status.templateCheck) reasons.add("templateCheck");
           if (!manufacturerInput.safeParse(content.manufacturer).success)
             reasons.add("manufacturer");
@@ -204,8 +247,10 @@ export function previewDraftCatalog(
             reasons.add("incomplete");
           if (status.missing.includes("description")) reasons.add("shortDescription");
           if (!reasons.size && price !== null && !source.hasDuplicateBranches && !limited) {
-            covered.set(productId, new Set(storeIds));
-            if (!reportOnly) {
+            if (selectedScope || !lastExport.has(productId))
+              covered.set(productId, new Set(storeIds));
+            if (emit && !reportOnly) {
+              emitted.set(productId, new Set(storeIds));
               products.push({
                 sku,
                 name,
@@ -229,6 +274,8 @@ export function previewDraftCatalog(
           }
         }
         return {
+          ...(retainedCategory ? { retainedCategory: true } : {}),
+          ...(lastExport.has(productId) ? { coveredHistory: [] as string[] } : {}),
           lastExportedAt: lastExport.get(productId) ?? null,
           unavailable: row.unavailable,
           barcodes: row.barcodes,
@@ -248,6 +295,14 @@ export function previewDraftCatalog(
           price,
           stock,
         };
+      };
+      const rows = scopedRows.map((row) => {
+        const entry = evaluate(row, selectedOnly, true);
+        if (!lastExport.has(row.productId)) return entry;
+        // Use the same branch-specific checks for history in the catalog and in final review.
+        // Unselected stores can lack a price. They must never become part of the payload.
+        if (!selectedOnly) evaluate(row, true, false);
+        return { ...entry, coveredHistory: [...(covered.get(row.productId) ?? [])] };
       });
       const counts = new Map<string, { count: number; passed: number }>();
       for (const row of rows) {
@@ -287,7 +342,13 @@ export function previewDraftCatalog(
       };
       // A candidate with missing historical listings must never masquerade as a full catalog.
       const candidate =
-        reportOnly || restricted || omitted || unavailableSelections.length || !products.length
+        reportOnly ||
+        restricted ||
+        omitted ||
+        unavailableSelections.length ||
+        (!selectedOnly &&
+          history.some((h) => !h.storeId || !emitted.get(h.productId)?.has(h.storeId))) ||
+        !products.length
           ? null
           : { products: products.sort((a, b) => a.sku.localeCompare(b.sku, "en")) };
       return {

@@ -54,6 +54,7 @@ const confirmation = z
     storeId: z.string().min(1),
     fingerprint: z.string().length(64),
     confirmed: z.literal(true),
+    retainPreviousCategory: z.literal(true).optional(),
     snapshot: mMarketSellerSnapshot,
   })
   .strict();
@@ -323,6 +324,7 @@ export const mMarketRouter = router({
         await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
         return await requestMMarketExport({
           fingerprint: input.fingerprint,
+          retainPreviousCategory: input.retainPreviousCategory,
           snapshot: input.snapshot,
           organizationId: ctx.user.organizationId,
           storeId: input.storeId,
@@ -342,6 +344,7 @@ export const mMarketRouter = router({
         await assertCommerceStoreAccess(ctx.prisma, ctx.user, input.storeId);
         return await requestMMarketExport({
           fingerprint: input.fingerprint,
+          retainPreviousCategory: input.retainPreviousCategory,
           snapshot: input.snapshot,
           organizationId: ctx.user.organizationId,
           storeId: input.storeId,

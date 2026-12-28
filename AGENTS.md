@@ -2,6 +2,8 @@
 
 ## MMarket catalog
 
+- Repeat imports must retain exact previously sent SKU and branch pairs with a recorded zero balance. Keep unknown, negative and new zero balances blocked. Require explicit review of unchanged historical category conflicts, never propagate them to new offers. Verify the full selection on an isolated copy and distinguish a simulated comparison from a live seller check.
+
 - For self-service onboarding, verify first setup, evidence-based bulk preparation, category mismatches, photo overlay review, moderation and subsequent full-catalog reconciliation. Check category-specific API guidance and actionable import warnings. Verify preparation, moderation reconciliation and repeat export previews on an isolated copy. Never treat a receipt as moderation or transmit a test catalog to the provider.
 
 - Count distinct listings and product–branch pairs separately. Prepare shared content once per verified product identity, count it once in every applicable branch, and show both totals with explicit labels. Keep quantities per branch. Never infer shared identity from names alone, merge variants or treat a missing balance as zero.

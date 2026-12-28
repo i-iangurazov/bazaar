@@ -398,11 +398,11 @@ describeDb("MMarket shared listing and six independent offers", () => {
     expect(report.rows[0].stock).toEqual(
       stock.filter((offer) => !branches.slice(0, 2).includes(offer.branch_id)),
     );
-    expect(report.omitted).toBe(1);
+    expect(report.omitted).toBe(0);
     expect(report.rows[0].exportedStores).toEqual([previous.storeId]);
-    expect(report.unavailableSelections).toContainEqual(
-      expect.objectContaining({ ...previous, quantity: 0, wasExported: true }),
-    );
+    expect(report.unavailableSelections).toEqual([
+      expect.objectContaining({ storeId: stores[1].id, quantity: null, wasExported: false }),
+    ]);
     await expect(
       updateMMarketProductSelection({
         ...action,
@@ -416,8 +416,8 @@ describeDb("MMarket shared listing and six independent offers", () => {
     const snapshot = seller(remote);
     const check = await runMMarketPreflight(organizationId, storeId, snapshot);
     expect(check).toMatchObject({
-      omitted: 1,
-      coverage: { status: "omitted" },
+      omitted: 0,
+      unavailableSelections: [{ storeId: stores[1].id, quantity: null }],
       canExport: false,
       canExportReady: false,
     });
@@ -432,6 +432,108 @@ describeDb("MMarket shared listing and six independent offers", () => {
     expect(receiver).not.toHaveBeenCalled();
   });
 
+  it("retains an exact published zero and rejects missing, negative and mismatched branch records", async () => {
+    const { scope, action, sku, stores, productId, remote, source } = await fixture();
+    const where = { productId, storeId: stores[0].id };
+    const { organizationId, storeId } = action;
+    await prisma.mMarketIncludedProduct.updateMany({
+      where,
+      data: {
+        sentSku: sku,
+        sentBranchId: branches[0],
+        lastExportedAt: new Date(Date.now() - 1000),
+      },
+    });
+    await prisma.inventorySnapshot.updateMany({ where, data: { onHand: 0 } });
+    const before = await source();
+    const plan = await runMMarketPreflight(organizationId, storeId, seller(remote));
+    expect(plan).toMatchObject({
+      canExport: true,
+      omitted: 0,
+      coverage: { changed: 1, unchanged: 5 },
+      unavailableSelections: [],
+    });
+    expect(plan.listings[0].stock).toEqual(
+      stock.map((p) => (p.branch_id === branches[0] ? { ...p, quantity: 0 } : p)),
+    );
+    expect(
+      (await previewDraftCatalog(scope, false, true)).report.stores.find(
+        (s) => s.id === where.storeId,
+      )?.count,
+    ).toBe(0);
+    expect(await source()).toEqual(before);
+    expect(
+      (
+        await runMMarketPreflight(
+          organizationId,
+          storeId,
+          seller(remote.filter((r) => r.branch_id !== branches[0])),
+        )
+      ).canExport,
+    ).toBe(false);
+    await prisma.mMarketIncludedProduct.updateMany({ where, data: { sentBranchId: "other" } });
+    expect((await runMMarketPreflight(organizationId, storeId, seller(remote))).canExport).toBe(
+      false,
+    );
+    await prisma.mMarketIncludedProduct.updateMany({ where, data: { sentBranchId: branches[0] } });
+    await prisma.inventorySnapshot.updateMany({
+      where,
+      data: { allowNegativeStock: true, onHand: -2 },
+    });
+    expect((await runMMarketPreflight(organizationId, storeId, seller(remote))).canExport).toBe(
+      false,
+    );
+    await prisma.inventorySnapshot.deleteMany({ where });
+    expect((await runMMarketPreflight(organizationId, storeId, seller(remote))).canExport).toBe(
+      false,
+    );
+    expect(receiver).not.toHaveBeenCalled();
+  });
+  it("requires a separate decision for an unchanged legacy water meter and never expands its category to new branches", async () => {
+    const { action, sku, stores, productId, remote } = await fixture();
+    const { organizationId, storeId } = action;
+    const category = "Детекторы проводки, труб и конструкций";
+    await prisma.mMarketDraft.updateMany({
+      where: { organizationId, productId },
+      data: {
+        category,
+        categoryId: 3928,
+        type: "Счётчик воды",
+        listingTitle: "Счётчик воды 15 мм",
+        updatedAt: new Date(Date.now() - 60000),
+      },
+    });
+    const check = () => runMMarketPreflight(organizationId, storeId, seller(remote));
+    expect((await check()).canExport).toBe(false);
+    for (const [i, store] of stores.entries()) {
+      await prisma.mMarketIncludedProduct.updateMany({
+        where: { productId, storeId: store.id },
+        data: {
+          sentSku: sku,
+          sentBranchId: branches[i],
+          lastExportedAt: new Date(Date.now() - 10000),
+        },
+      });
+      if (i === 4) expect((await check()).canExport).toBe(false);
+    }
+    const snapshot = seller(remote);
+    const plan = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(plan).toMatchObject({
+      canExport: true,
+      omitted: 0,
+      listings: [{ sku, retainedCategory: category }],
+    });
+    await expect(
+      requestMMarketExport({ ...action, snapshot, fingerprint: plan.fingerprint }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    expect(await prisma.mMarketExportJob.count()).toBe(0);
+    await prisma.mMarketDraft.updateMany({
+      where: { organizationId, productId },
+      data: { updatedAt: new Date() },
+    });
+    expect((await check()).canExport).toBe(false);
+    expect(receiver).not.toHaveBeenCalled();
+  });
   it("blocks a missing seller statement and a seller-only branch of the same SKU", async () => {
     const { action, remote, sku } = await fixture();
     const { organizationId, storeId } = action;

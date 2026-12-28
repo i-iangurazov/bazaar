@@ -4,14 +4,14 @@
 
 Open Integrations → MMarket → Connection. Register with the marketplace if needed. Save the seller token and match each participating store to its branch ID. Unsaved IDs survive the token refresh. A duplicate ID or a concurrent mapping change requires review. Saving settings checks the Bazaar configuration only. Credentials and seller ownership still need a provider-side check.
 
-Open Catalog, prepare the selection, then review the remaining exceptions. Start with the largest brand groups where a confirmation is the final missing decision. Open an individual draft to check its category path or replace its channel photo. A water meter with an incompatible detector category remains blocked, even when its old category ID exists. Do not substitute an unrelated leaf to pass validation.
+Open Catalog, prepare the selection, then review the remaining exceptions. Start with the largest brand groups where a confirmation is the final missing decision. Open an individual draft to check its category path or replace its channel photo. New water meters cannot use a detector category. For a repeat review only, an unchanged draft already sent under that category can retain it for the same SKU and branches. The operator must review the mismatch and explicitly confirm retention before confirming the full import. This does not correct the marketplace taxonomy or establish moderation.
 
 ## Prerequisites
 
 Before export, each product must satisfy all required fields from the M-маркет import contract:
 
 - `sku`: non-empty and unique in export payload.
-- One listing belongs to an organization and a product. The integration reads store membership and stock from Bazaar. Only explicitly selected in-stock offers enter the shared export. Store filters never scope the outgoing request.
+- One listing belongs to an organization and a product. The integration reads store membership and stock from Bazaar. New offers require an explicit selection and positive stock. A previously exported SKU and branch with an exact recorded zero remains in the repeat preview with that zero. Missing, negative, detached or mismatched records remain blocked. Store filters never scope the outgoing request.
 - `name`: 7-250 characters.
 - `price` is the exact Bazaar retail price when enabled and set, then the store price or the base price. No percentage or flat charge applies. A missing price blocks the item.
 - `category`: non-empty.
@@ -63,7 +63,9 @@ A six-branch replay compared two preparations of the same isolated snapshot. Of 
 
 On a separate disposable clone, simulating explicit merchant approval of 84 brand suggestions across eight groups produced 198 listings and 370 offers. These are hypothetical decisions, outside the verified result. No customer approvals were recorded.
 
-A synthetic combined report for the 81 previous SKUs and 135 offers reproduced 79 accepted and two rejected decisions. Both export modes stayed blocked because two prior offers would disappear (incompatible category and no remaining stock in one branch). No transmission was attempted.
+A synthetic combined report for the 81 previous SKUs and 135 offers reproduced 79 accepted and two rejected decisions. Before the repeat-review change both export modes stayed blocked because two prior offers would disappear (incompatible category and no remaining stock in one branch). No transmission was attempted.
+
+After the change, a six-branch offline replay retained all 135 prior pairs and added 27. The preview contained 102 distinct SKUs and 162 pairs, with one recorded zero and one category requiring a decision. The comparison file was reconstructed locally from history and the copied source, so it does not verify live marketplace data. All 162 prices and quantities matched the copy, the source checksums stayed unchanged and no export job was created. In the Russian light theme at 1280 × 720 and 390 × 844, retaining the old category enabled the separate final confirmation. Sending remained disabled. Other themes and translations were not visually checked in this replay.
 
 With explicit consent, photo analysis flags a watermark, a superimposed logo or an uncertain overlay on the first image for review. Physical packaging marks can remain. Existing complete drafts can be screened individually. A local readiness count does not imply every photo has undergone this optional inspection. Offline tests used simulated vision responses.
 

@@ -416,10 +416,24 @@ export async function readDraftSnapshot(
   const options = await templates(scope.organizationId, tx);
   const rows = new Map<
     string,
-    { status: DraftSummary; content: DraftContent; listing: ListingFields; busy: boolean }
+    {
+      status: DraftSummary;
+      content: DraftContent;
+      listing: ListingFields;
+      busy: boolean;
+      updatedAt: Date;
+      categoryId: number | null;
+    }
   >() as Map<
     string,
-    { status: DraftSummary; content: DraftContent; listing: ListingFields; busy: boolean }
+    {
+      status: DraftSummary;
+      content: DraftContent;
+      listing: ListingFields;
+      busy: boolean;
+      updatedAt: Date;
+      categoryId: number | null;
+    }
   > & {
     matches?: MatchRecord[];
     matchInputs?: ReturnType<ReturnType<typeof createMatchCollector>["inputs"]>;
@@ -449,6 +463,8 @@ export async function readDraftSnapshot(
         : summary(draft, stale, options, source);
       rows.set(source.id, {
         status,
+        updatedAt: draft.updatedAt,
+        categoryId: draft.categoryId,
         content: contentOf(draft),
         listing: listingOf(draft),
         busy: !available(draft),

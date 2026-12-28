@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   refetch: vi.fn(),
   compare: vi.fn(),
   reset: vi.fn(),
+  repeat: false,
   cooldown: false,
   omitted: 0,
   count: 1,
@@ -25,6 +26,9 @@ vi.mock("@/lib/trpc", () => {
     reviewId: checked ? "compared" : "initial",
     expiresAt: Date.now() + 600_000,
     listingCount: mock.count,
+    retainedCount: mock.repeat ? 1 : 0,
+    retainedExample: mock.repeat ? "TEST-1" : undefined,
+    zeroCount: mock.repeat ? 1 : 0,
     failedCount: mock.omitted,
     pairCount: mock.count * 2,
     firstPage: {
@@ -91,6 +95,7 @@ const mount = () =>
 describe("MMarket seller review", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mock.repeat = false;
     mock.cooldown = false;
     mock.omitted = 0;
     mock.count = 1;
@@ -124,6 +129,31 @@ describe("MMarket seller review", () => {
     read(csv + "\ninvalid;row");
     await screen.findByRole("alert");
     expect(screen.queryByText("Водяной знак")).toBeNull();
+    expect(mock.send).not.toHaveBeenCalled();
+    expect(mock.partial).not.toHaveBeenCalled();
+  });
+
+  it("requires a distinct category choice and resets consent when it is withdrawn", async () => {
+    mock.repeat = true;
+    mount();
+    expect(screen.getByText(/Нулевой остаток/)).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("TEST-1");
+    fireEvent.click(screen.getByRole("checkbox", { name: seller.first }));
+    fireEvent.click(screen.getByRole("checkbox", { name: seller.confirmEmpty }));
+    fireEvent.click(screen.getByRole("button", { name: seller.compare }));
+    const keep = await screen.findByRole("checkbox", { name: /Сохранить прежнюю категорию/ });
+    const confirm = screen.getByRole<HTMLButtonElement>("checkbox", { name: channel.confirm });
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: channel.send.replace("{count}", "1"),
+    });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(keep);
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect(send.disabled).toBe(false);
+    fireEvent.click(keep);
+    expect(send.disabled).toBe(true);
+    expect(confirm.getAttribute("aria-checked")).toBe("false");
     expect(mock.send).not.toHaveBeenCalled();
     expect(mock.partial).not.toHaveBeenCalled();
   });

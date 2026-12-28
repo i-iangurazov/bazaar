@@ -143,6 +143,7 @@ export type MMarketPreflightResult = {
     sku: string;
     name: string;
     price: number;
+    retainedCategory?: string;
     stock: { branch_id: string; quantity: number }[];
   }[];
   generatedAt: Date;
@@ -153,7 +154,7 @@ export type MMarketPreflightResult = {
     externalStoreId: string | null;
   } | null;
   summary: {
-    mode: "IN_STOCK_ONLY";
+    mode: "IN_STOCK_ONLY" | "INCLUDES_PREVIOUS_ZERO";
     storesTotal: number;
     storesMapped: number;
     productsConsidered: number;
@@ -934,6 +935,7 @@ const buildMMarketExportPlan = async (input: {
   );
   const products = report.rows;
   const payload = buildMMarketPayload(candidate?.products ?? []);
+  const retained = new Set(products.filter((r) => r.retainedCategory).map((r) => r.sku));
   const latest = await latestMMarketReceipt(prisma, input.organizationId, input.environment);
   const { coverage, proof } = compareSellerCoverage({
     history,
@@ -1055,7 +1057,13 @@ const buildMMarketExportPlan = async (input: {
     omitted: report.omitted ?? 0,
     unavailableSelections: report.unavailableSelections,
     branches: report.stores,
-    listings: payload.products.map(({ sku, name, price, stock }) => ({ sku, name, price, stock })),
+    listings: payload.products.map(({ sku, name, price, stock, category }) => ({
+      sku,
+      name,
+      price,
+      stock,
+      ...(retained.has(sku) ? { retainedCategory: category } : {}),
+    })),
     generatedAt: new Date(),
     canExport,
     store: {
@@ -1064,7 +1072,9 @@ const buildMMarketExportPlan = async (input: {
       externalStoreId: storeContext.externalStoreId,
     },
     summary: {
-      mode: "IN_STOCK_ONLY",
+      mode: payload.products.some((p) => p.stock.some((s) => s.quantity === 0))
+        ? "INCLUDES_PREVIOUS_ZERO"
+        : "IN_STOCK_ONLY",
       storesTotal: mappedStores.length,
       storesMapped: mappedStores.length,
       productsConsidered: activeIncludedCount,
@@ -2272,6 +2282,7 @@ export const requestMMarketExport = async (input: {
   requestId: string;
   mode?: MMarketExportMode;
   fingerprint?: string;
+  retainPreviousCategory?: boolean;
   snapshot?: MMarketSellerSnapshot;
 }) => {
   await assertMarketplaceFeature(input.organizationId);
@@ -2308,6 +2319,8 @@ export const requestMMarketExport = async (input: {
 
   if (
     !plan.preflight.canExport ||
+    (plan.preflight.listings.some((l) => l.retainedCategory) &&
+      input.retainPreviousCategory !== true) ||
     !input.fingerprint ||
     input.fingerprint !== plan.preflight.fingerprint
   ) {

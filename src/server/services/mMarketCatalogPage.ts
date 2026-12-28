@@ -66,7 +66,7 @@ const scopeKeyOf = ({ organizationId, storeIds }: Scope) => {
       JSON.stringify([organizationId, storeIds === null ? null : [...new Set(storeIds)].sort()]),
     )
     .digest("hex");
-  return "mmarket:catalog:v1:" + scopeHash;
+  return "mmarket:catalog:v2:" + scopeHash;
 };
 const snapshotKey = (scopeKey: string, id: string) => scopeKey + ":snapshot:" + id;
 const pointerKey = (scopeKey: string) => scopeKey + ":current";
