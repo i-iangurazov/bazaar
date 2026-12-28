@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
-export const MMARKET_PHOTO_ANALYSIS_VERSION = 3;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 4;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
@@ -16,12 +16,15 @@ export const draftContent = z
   .strict();
 
 export type DraftContent = z.infer<typeof draftContent>;
+// Optional only on evidence saved before cover screening. Missing is not a clean verdict.
+export const coverOverlay = z.enum(["none", "watermark", "overlayLogo", "overlayUnclear"]);
 export const draftPhotoObservation = draftContent
   .extend({
     label: z.string().trim().max(1800),
     brand: z.string().trim().max(250),
     makerSource: z.string().trim().max(500),
     rating: z.string().trim().max(250),
+    overlay: coverOverlay.optional(),
   })
   .strict();
 export const draftFields = Object.keys(draftContent.shape) as (keyof DraftContent)[];
@@ -46,11 +49,13 @@ export type DraftSummary = {
   stale: boolean;
   aiUsed: boolean;
   photoReanalysis?: boolean;
+  canInspectPhoto?: boolean;
   photoCheck: boolean;
   photoMissing?: boolean;
   thumbnail?: string | null;
   difference: string | null;
   categoryCheck: boolean;
+  categoryConflict?: boolean;
   templateCheck: boolean;
   brand: string;
   canConfirmMaker: boolean;
@@ -67,6 +72,7 @@ export const draftReview = z
     // Keep the scoped recognition facts on this listing so rule improvements can
     // reuse the already paid observation without calling the provider again.
     photoObservation: draftPhotoObservation.optional(),
+    coverInspection: coverOverlay.optional(),
     filled: z.array(draftContent.keyof()).max(draftFields.length).optional(),
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),
     brand: z.string().max(250),
@@ -79,7 +85,18 @@ export const draftReview = z
       .array(
         z
           .object({
-            kind: z.enum(["rating", "model", "identity", "maker", "brand", "color", "unreadable"]),
+            kind: z.enum([
+              "rating",
+              "model",
+              "identity",
+              "maker",
+              "brand",
+              "color",
+              "unreadable",
+              "watermark",
+              "overlayLogo",
+              "overlayUnclear",
+            ]),
             title: z.string().max(250),
             photo: z.string().max(250),
           })

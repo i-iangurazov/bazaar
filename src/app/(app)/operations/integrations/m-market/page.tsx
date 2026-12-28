@@ -116,11 +116,14 @@ const MMarketSettingsPage = () => {
   });
   const saveMappingsMutation = trpc.mMarket.saveBranchMappings.useMutation({
     onSuccess: async () => {
+      setMappingEdits({});
       refreshMappings.mutate();
-      await settingsQuery.refetch();
+      const saved = await settingsQuery.refetch();
+      if (!saved.isError && saved.data?.integration.configured && !editingToken) setTab("catalog");
       toast({ variant: "success", description: t("branches.saved") });
     },
     onError: (error) => {
+      if (error.data?.code === "CONFLICT") void settingsQuery.refetch();
       toast({ variant: "error", description: translateError(tErrors, error) });
     },
   });
@@ -161,7 +164,18 @@ const MMarketSettingsPage = () => {
     setShowApiToken(false);
     setApiToken(undefined);
   };
-  const [branchMappings, setBranchMappings] = useState<Record<string, string>>({});
+  const [mappingEdits, setMappingEdits] = useState<Record<string, { from: string; value: string }>>(
+    {},
+  );
+  const stores = settingsQuery.data?.stores ?? [];
+  const branchMappings = Object.fromEntries(
+    stores.map((row) => [row.storeId, mappingEdits[row.storeId]?.value ?? row.mmarketBranchId]),
+  );
+  const mappingConflict = Object.entries(mappingEdits).some(
+    ([id, edit]) => stores.find((row) => row.storeId === id)?.mmarketBranchId !== edit.from,
+  );
+  const dirty = stores.some((row) => branchMappings[row.storeId].trim() !== row.mmarketBranchId);
+  const saving = saveConnectionMutation.isLoading || saveMappingsMutation.isLoading;
   const hasActiveExportJob =
     jobsQuery.data?.some(
       (job) =>
@@ -177,19 +191,9 @@ const MMarketSettingsPage = () => {
     setEnvironment(integration.environment);
   }, [settingsQuery.data?.integration]);
 
-  useEffect(() => {
-    if (!settingsQuery.data?.stores) {
-      return;
-    }
-    const nextMappings: Record<string, string> = {};
-    for (const row of settingsQuery.data.stores) {
-      nextMappings[row.storeId] = row.mmarketBranchId;
-    }
-    setBranchMappings(nextMappings);
-  }, [settingsQuery.data?.stores]);
   const handleSaveConnection = () => {
     const token = apiToken?.trim();
-    if (!canEdit || !token || saveConnectionMutation.isLoading || hasActiveExportJob) return;
+    if (!canEdit || !token || saving || hasActiveExportJob) return;
     saveConnectionMutation.mutate({
       environment,
       apiToken: token,
@@ -223,18 +227,29 @@ const MMarketSettingsPage = () => {
   const duplicates = new Set(values.filter((v, i) => values.indexOf(v) !== i));
   const missing = (settingsQuery.data?.stores.length ?? 0) - values.length;
   const handleSaveMappings = () => {
-    if (!canEdit || hasActiveExportJob || duplicates.size || !settingsQuery.data?.stores) {
+    if (
+      !canEdit ||
+      saving ||
+      editingToken ||
+      !dirty ||
+      mappingConflict ||
+      hasActiveExportJob ||
+      duplicates.size ||
+      !settingsQuery.data?.stores
+    ) {
       return;
     }
     saveMappingsMutation.mutate({
       mappings: settingsQuery.data.stores.map((store) => ({
         storeId: store.storeId,
+        expectedBranchId: store.mmarketBranchId,
         mmarketBranchId: branchMappings[store.storeId]?.trim() ?? "",
       })),
     });
   };
 
   const c = useTranslations("mMarketDrafts.channel");
+  const [reviewSku, setReviewSku] = useState<string>();
   const [reviewJob, setReviewJob] = useState<string>();
   const [tab, setTab] = useState<string>();
   const current = tab ?? (settingsQuery.data?.integration.configured ? "catalog" : "connection");
@@ -275,6 +290,11 @@ const MMarketSettingsPage = () => {
         <ImportReview
           jobId={reviewJob}
           canLookup={canEdit}
+          onFind={(sku) => {
+            setReviewJob(undefined);
+            setReviewSku(sku);
+            setTab("catalog");
+          }}
           onClose={() => setReviewJob(undefined)}
         />
       ) : null}
@@ -282,14 +302,31 @@ const MMarketSettingsPage = () => {
       <MarketplacePlanNotice canManage={role === "ADMIN"} />
       <TabsList aria-label={t("title")}>
         {(["catalog", "connection", "history"] as const).map((key) => (
-          <TabsTrigger key={key} active={key === current} onClick={() => setTab(key)}>
+          <TabsTrigger
+            key={key}
+            active={key === current}
+            onClick={() => {
+              if (key !== "catalog") setReviewSku(undefined);
+              setTab(key);
+            }}
+          >
             {c(key)}
           </TabsTrigger>
         ))}
       </TabsList>
-      {current === "catalog" ? (
+      {current === "catalog" && (dirty || mappingConflict) ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="status" className="text-sm">
+            {t("branches.pending")}
+          </p>
+          <Button variant="secondary" onClick={() => setTab("connection")}>
+            {c("connection")}
+          </Button>
+        </div>
+      ) : current === "catalog" ? (
         <MMarketCatalogPreparation
           key={session?.user?.organizationId}
+          initialSearch={reviewSku}
           busy={hasActiveExportJob}
           connected={hasToken}
           allowReview={canEdit}
@@ -452,30 +489,27 @@ const MMarketSettingsPage = () => {
                   <Button
                     type="button"
                     onClick={handleSaveConnection}
-                    disabled={
-                      !canEdit ||
-                      !apiToken?.trim() ||
-                      saveConnectionMutation.isLoading ||
-                      hasActiveExportJob
-                    }
+                    disabled={!canEdit || !apiToken?.trim() || saving || hasActiveExportJob}
                   >
                     {saveConnectionMutation.isLoading ? tCommon("loading") : t("connection.save")}
                   </Button>
                 ) : null}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => validateLocalMutation.mutate()}
-                  disabled={validateLocalMutation.isLoading}
-                >
-                  {validateLocalMutation.isLoading
-                    ? tCommon("loading")
-                    : t("connection.validateLocal")}
-                </Button>
+                {hasToken && !editingToken && !dirty && !mappingConflict ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => validateLocalMutation.mutate()}
+                    disabled={validateLocalMutation.isLoading}
+                  >
+                    {validateLocalMutation.isLoading
+                      ? tCommon("loading")
+                      : t("connection.validateLocal")}
+                  </Button>
+                ) : null}
                 {hasToken ? (
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     onClick={handleClearToken}
                     disabled={!canEdit || !hasToken || saveConnectionMutation.isLoading}
                   >
@@ -491,18 +525,27 @@ const MMarketSettingsPage = () => {
               <CardTitle>{t("branches.title")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {!settingsQuery.data?.integration.configured ? (
-                <p className="text-sm text-muted-foreground">{t("branches.subtitle")}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <p role="status">{b("mapped", { count: values.length, total: stores.length })}</p>
+                <details className="text-muted-foreground">
+                  <summary className="cursor-pointer">{t("branches.branchGuide")}</summary>
+                  <p className="mt-2 max-w-md">{t("branches.guide")}</p>
+                </details>
+              </div>
+              {mappingConflict ? (
+                <div role="alert">
+                  <p className="text-sm text-destructive">{t("branches.changed")}</p>
+                  <Button variant="link" onClick={() => setMappingEdits({})}>
+                    {t("branches.reload")}
+                  </Button>
+                </div>
               ) : null}
-              <p className="text-sm text-muted-foreground">
-                {b("mapped", { count: values.length, total: values.length + missing })}
-              </p>
               {duplicates.size ? (
                 <p className="text-sm text-destructive" role="alert">
                   {b("duplicate", { ids: [...duplicates].join(", ") })}
                 </p>
               ) : null}
-              {missing > 0 ? (
+              {missing > 0 && values.length > 0 ? (
                 <p className="text-sm text-muted-foreground">{b("missing", { count: missing })}</p>
               ) : null}
               <div className="bazaar-admin-table-shell">
@@ -524,14 +567,22 @@ const MMarketSettingsPage = () => {
                               aria-label={b("id", { name: row.storeName })}
                               aria-invalid={duplicates.has(branchMappings[row.storeId]?.trim())}
                               autoComplete="off"
-                              onChange={(event) =>
-                                setBranchMappings((prev) => ({
-                                  ...prev,
-                                  [row.storeId]: event.target.value,
-                                }))
-                              }
+                              onChange={(event) => {
+                                const value = event.currentTarget.value;
+                                setMappingEdits((prev) => {
+                                  const next = { ...prev };
+                                  if (value === row.mmarketBranchId) delete next[row.storeId];
+                                  else
+                                    next[row.storeId] = {
+                                      from: prev[row.storeId]?.from ?? row.mmarketBranchId,
+                                      value,
+                                    };
+                                  return next;
+                                });
+                              }}
                               placeholder={t("branches.branchPlaceholder")}
-                              disabled={!canEdit || hasActiveExportJob}
+                              maxLength={200}
+                              disabled={!canEdit || hasActiveExportJob || saving || mappingConflict}
                             />
                           </TableCell>
                         </TableRow>
@@ -541,20 +592,31 @@ const MMarketSettingsPage = () => {
                 </div>
               </div>
               <FormActions className="justify-start">
-                <Button
-                  type="button"
-                  onClick={handleSaveMappings}
-                  disabled={
-                    !canEdit ||
-                    hasActiveExportJob ||
-                    !!duplicates.size ||
-                    saveMappingsMutation.isLoading
-                  }
-                >
-                  {saveMappingsMutation.isLoading ? tCommon("loading") : t("branches.save")}
-                </Button>
-                {settingsQuery.data?.integration.configured ? (
-                  <Button type="button" variant="secondary" onClick={() => setTab("catalog")}>
+                {dirty || !settingsQuery.data?.integration.configured ? (
+                  <Button
+                    type="button"
+                    onClick={handleSaveMappings}
+                    disabled={
+                      !canEdit ||
+                      hasActiveExportJob ||
+                      !!duplicates.size ||
+                      editingToken ||
+                      !dirty ||
+                      mappingConflict ||
+                      saving
+                    }
+                  >
+                    {saveMappingsMutation.isLoading
+                      ? tCommon("loading")
+                      : t(
+                          hasToken && values.length && !editingToken
+                            ? "branches.continue"
+                            : "branches.save",
+                        )}
+                  </Button>
+                ) : null}
+                {settingsQuery.data?.integration.configured && !dirty && !mappingConflict ? (
+                  <Button type="button" onClick={() => setTab("catalog")}>
                     {t("branches.openCatalog")}
                   </Button>
                 ) : null}

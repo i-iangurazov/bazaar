@@ -21,6 +21,25 @@ const prepareSettings = async () => {
 describeDb("MMarket connection settings", () => {
   beforeEach(resetDatabase);
 
+  it("rejects stale multi-branch forms without changing either mapping", async () => {
+    const { admin, store, otherStore } = await prepareSettings();
+    await admin.saveBranchMappings({
+      mappings: [{ storeId: store.id, mmarketBranchId: "100", expectedBranchId: "" }],
+    });
+    await expect(
+      admin.saveBranchMappings({
+        mappings: [
+          { storeId: otherStore.id, mmarketBranchId: "200", expectedBranchId: "" },
+          { storeId: store.id, mmarketBranchId: "300", expectedBranchId: "" },
+        ],
+      }),
+    ).rejects.toThrow("conflict");
+    expect((await admin.settings()).stores.map((s) => s.mmarketBranchId).sort()).toEqual([
+      "",
+      "100",
+    ]);
+  });
+
   it("defaults new sellers to production and stays unconfigured until a token is saved", async () => {
     const { admin, store } = await prepareSettings();
     expect((await admin.settings()).integration).toMatchObject({

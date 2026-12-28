@@ -2071,9 +2071,9 @@
     "seller": {
       "title": "Compare with the seller account",
       "summary": "Products {items} · Branch listings to send {pairs}",
-      "fileHint": "Use a complete CSV for all branches from the last 30 minutes. Up to 1 MB and 10,000 rows.",
-      "file": "Choose CSV",
-      "replace": "Replace CSV",
+      "fileHint": "All branches in one CSV or TSV from the last 30 minutes. Up to 1 MB and 10,000 rows.",
+      "file": "Choose file",
+      "replace": "Replace file",
       "sample": "Download template",
       "first": "First connection with an empty seller account",
       "confirmEmpty": "I checked all branches. There are no listings in the account.",
@@ -2092,7 +2092,10 @@
       "changed": "Will change",
       "unchanged": "Unchanged",
       "changes": "New {added} · Changed {changed} · Unchanged {same}",
-      "check": "Review the listing and branches"
+      "check": "Review the listing and branches",
+      "columns": "Include seller SKU, branch ID, quantity and price.",
+      "duplicate": "Record {row} repeats a SKU and branch.",
+      "row": "Record {row}. Check SKU, branch, whole quantity and price."
     },
     "branches": {
       "summary": "Products {products} · Branch listings {pairs}",
@@ -2313,7 +2316,13 @@
     "fieldCount": "{count} of {total} fields",
     "filter": "Filter fields",
     "full": "All fields filled",
-    "stale": "Source changed"
+    "stale": "Source changed",
+    "watermark": "Possible watermark. Replace the cover if present.",
+    "overlayLogo": "Possible added logo. Check the cover.",
+    "overlayUnclear": "Could not check the cover for added marks.",
+    "verifiedOverlay": "The product matches and the photo has no added marks",
+    "inspectPhoto": "Check cover with AI",
+    "categoryConflict": "Category mismatch. Select another or request one from MMarket."
   },
   "mMarketPreparation": {
     "includeReady": "Include ready items · {count}",
@@ -2433,7 +2442,12 @@
         "branch": "MMarket branch ID"
       },
       "branchGuide": "Find the branch ID",
-      "branchForStore": "Branch ID for {store}"
+      "branchForStore": "Branch ID for {store}",
+      "guide": "Get branch IDs from MMarket after activation. Leave stores you do not want to include blank.",
+      "pending": "Save branch changes before opening the catalog.",
+      "continue": "Save and open catalog",
+      "changed": "Branch mappings changed in another session. Review them again.",
+      "reload": "Reload mappings"
     },
     "photos": {
       "hint": "One photo is enough. Bazaar fits it into a square without cropping. Select a photo to preview it.",
@@ -2626,8 +2640,8 @@
       "loading": "Loading summary",
       "seller": "Open seller portal",
       "compare": "Match by SKU · {count}",
-      "instructions": "Save seller statuses as a CSV with sku, status and optional reason columns. Comparison runs in your browser.",
-      "file": "Compare CSV",
+      "instructions": "Choose a seller CSV or TSV with SKU and status. Rejection reason is optional.",
+      "file": "Compare file",
       "invalid": "Check column names and SKUs. CSV limit is 1 MB and 10,000 rows.",
       "matched": "Approved in file · {count} of {total}",
       "accepted": "Approved",
@@ -2638,7 +2652,10 @@
       "extra": "Outside import",
       "conflict": "Conflicts",
       "more": "Show more",
-      "legacy": "The original SKU list is unavailable. Check statuses in the seller portal."
+      "legacy": "The original SKU list is unavailable. Check statuses in the seller portal.",
+      "columns": "Check the seller SKU and status headers.",
+      "row": "Check SKU and columns in record {row}.",
+      "find": "Find in catalog · {sku}"
     },
     "history": {
       "title": "Export history",

@@ -1,4 +1,4 @@
-import Papa from "papaparse";
+import { MMarketCsvError, readMMarketCsv } from "./mMarketCsv";
 import { mMarketProviderLabel } from "./mMarketReceipt";
 
 // A local comparison of a seller-provided moderation report only. Never a
@@ -16,6 +16,8 @@ const accepted = new Set([
   "одобрена",
   "опубликован",
   "опубликовано",
+  "опубликована",
+  "опубликованы",
   "прошёл модерацию",
   "прошел модерацию",
   "жактырылды",
@@ -30,6 +32,7 @@ const rejected = new Set([
   "отклонен",
   "отклонено",
   "отклонена",
+  "отклонены",
   "не прошёл модерацию",
   "не прошел модерацию",
   "четке кагылды",
@@ -71,42 +74,28 @@ function statusOf(raw: string): MMarketModerationStatus {
 export function compareMMarketModerationCsv(text: string, exportedSkus: readonly string[]) {
   const expected = new Set(exportedSkus);
   if (
-    !text.length ||
-    new TextEncoder().encode(text).length > MMARKET_MODERATION_MAX_BYTES ||
     !expected.size ||
     expected.size > MMARKET_MODERATION_MAX_ROWS ||
     expected.size !== exportedSkus.length ||
-    !exportedSkus.every(validMMarketReceiptSku) ||
-    text.includes("\uFFFD")
+    !exportedSkus.every(validMMarketReceiptSku)
   )
     throw Error("invalid_moderation");
 
-  const { data, errors } = Papa.parse<string[]>(text.replace(/^\uFEFF/, ""), {
-    delimiter: text.split(/\r?\n/, 1)[0]?.includes(";") ? ";" : ",",
-    skipEmptyLines: true,
-  });
-  const [first, ...body] = data;
-  const header = first?.map((cell) => cell.trim().toLowerCase());
-  if (
-    errors.length ||
-    !header ||
-    !header.includes("sku") ||
-    !header.includes("status") ||
-    !(header.length === 2 || (header.length === 3 && header.includes("reason"))) ||
-    !body.length ||
-    body.length > MMARKET_MODERATION_MAX_ROWS
-  )
-    throw Error("invalid_moderation");
-  const skuAt = header.indexOf("sku");
-  const statusAt = header.indexOf("status");
-  const reasonAt = header.indexOf("reason");
+  const { rows: body, index } = readMMarketCsv(
+    text,
+    "invalid_moderation",
+    MMARKET_MODERATION_MAX_BYTES,
+    MMARKET_MODERATION_MAX_ROWS,
+  );
+  const skuAt = index.get("sku")!;
+  const statusAt = index.get("status")!;
+  const reasonAt = index.get("reason");
   const bySku = new Map<string, Row>();
-  for (const cells of body) {
-    const sku = cells[skuAt]?.trim();
-    if (cells.length !== header.length || !validMMarketReceiptSku(sku))
-      throw Error("invalid_moderation");
-    const status = statusOf(cells[statusAt]!);
-    const reason = mMarketProviderLabel(cells[reasonAt]);
+  for (const [i, cells] of body.entries()) {
+    const sku = cells[skuAt].trim();
+    if (!validMMarketReceiptSku(sku)) throw new MMarketCsvError("invalid_moderation", "row", i + 1);
+    const status = statusOf(cells[statusAt]);
+    const reason = reasonAt === undefined ? null : mMarketProviderLabel(cells[reasonAt]);
     const prior = bySku.get(sku);
     if (!prior) bySku.set(sku, { sku, status, reason });
     else if (prior.status !== status || prior.reason !== reason)

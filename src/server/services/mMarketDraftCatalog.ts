@@ -110,6 +110,30 @@ type CatalogFamily = [RegExp, RegExp, number, string];
 // entered. An existing type must still agree. Accessories need their own leaf.
 const explicitFamilies: CatalogFamily[] = [
   [
+    /^(?:очки защитные|защитные очки)(?: строительные| рабочие| для работы| [a-z0-9-]{3,20})$/u,
+    /^(?:очки защитные|защитные очки|очки для защиты глаз)$/u,
+    4574,
+    "Каски, очки, респираторы",
+  ],
+  [
+    /^душ шланг (?:гелевый|стандарт|360)(?: |$)(?!.*(?:гигиенич|лейк|держател|набор|комплект))/u,
+    /^(?:душевой шланг|шланг(?: для душа)?|душ шланг)$/u,
+    3949,
+    "Комплектующие для смесителей",
+  ],
+  [
+    /^(?:led лампочка|светодиодная лампочка|лампочка led) [1-9]\d{0,2} ?(?:вт|w) [еe](?:14|27|40)(?: |$)(?!.*(?:умн|смарт|smart|wi-?fi|zigbee|авто))/u,
+    /^(?:светодиодная |led )?ламп(?:а|очка)$/u,
+    4032,
+    "Лампочки",
+  ],
+  [
+    /^(?:силовой удлинитель|удлинитель силовой)(?: на катушке)? [1-9]\d{0,2} ?м(?: |$)(?!.*(?:фильтр|комплект|адаптер))/u,
+    /^(?:(?:силовой|электрический|сетевой) )?удлинитель(?: силовой| на катушке)?$/u,
+    3888,
+    "Удлинители",
+  ],
+  [
     /^(?:смеситель для (?:ванн(?:ы|ой)|душа|кухни|раковины|мойки|умывальника)|кухонный смеситель)(?: |$)(?!.*(?:запчаст|ремкомплект|картридж|запасн|адаптер))/u,
     /^(?:кухонный |однорычажный |двухвентильный )?смеситель(?: для (?:ванн(?:ы|ой)|душа|кухни|раковины|мойки|умывальника))?$/u,
     3944,
@@ -295,7 +319,7 @@ function explicitCategory(title: string, type: string) {
     /[<>]|\s\+|\+\s|https?:|(?:^| )(?:или|аналог|совместим)(?: |$)/u.test(title)
   )
     return null;
-  const normalizedType = type.trim().toLowerCase();
+  const normalizedType = type.trim().toLowerCase().replace(/ё/g, "е");
   if (normalizedType && !match[1].test(normalizedType)) return null;
   return catalogCategory(match[3], match[2]);
 }
@@ -407,6 +431,15 @@ const catalogFamilies: CatalogFamily[] = [
   [/^набор бит(?: |$)/u, /набор бит/u, 3903, "Биты"],
   [/^шестигранник набор(?: |$)/u, /шестигран/u, 3920, "Шестигранные ключи"],
 ];
+
+// An existing ID proves that a leaf exists, not that it fits this listing.
+// Check even manually imported legacy IDs, without rewriting the saved choice.
+const waterMeter =
+  /^(?:сч[её]тчик(?:и)? (?:расхода )?(?:(?:горячей|холодной|питьевой) )?воды|водосч[её]тчик|водомер|water meter)(?=$|[^\p{L}])/iu;
+export function categoryConflictsWithProduct(leaf: DraftCategory, title: string, type: string) {
+  if (leaf.id !== 3928 && leaf.id !== 3272) return false;
+  return [title, type].some((value) => waterMeter.test(value.trim().replace(/\s+/gu, " ")));
+}
 
 export function localCatalogCategory(title: string, type: string) {
   const normalized = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
@@ -559,8 +592,10 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const candidates = [...seen].flatMap((term) => indexed.get(term) ?? []);
   const matches = candidates.filter(({ terms, c }) => {
     // The generic “tools” leaf is automotive. A ruler is not an auto part.
-    if (c.id === 2941 && !/(?:автомобил|автосервис|автоинструмент|для авто(?: |$))/u.test(text)) return false;
+    if (c.id === 2941 && !/(?:автомобил|автосервис|автоинструмент|для авто(?: |$))/u.test(text))
+      return false;
     if (exactHint && exactHint.id !== c.id) return false;
+    if (categoryConflictsWithProduct(c, title, type)) return false;
     if (/^(?:аксессуары|расходники|комплектующие|запчасти) /iu.test(c.name)) return false;
     if (c.id === 3903 || (c.id === 3904 && !/бур по (?:бетону|камню|кирпичу)/u.test(text)))
       return false;

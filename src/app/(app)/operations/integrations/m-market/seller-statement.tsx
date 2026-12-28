@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
+import { MMarketCsvError } from "@/lib/mMarketCsv";
 import { downloadTableFile } from "@/lib/fileExport";
 import { formatDateTime } from "@/lib/i18nFormat";
 import {
@@ -30,11 +31,13 @@ export function SellerStatement({
   const [checked, setChecked] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState<"badFile" | "stale" | "downloadError">();
+  const [fileIssue, setFileIssue] = useState<MMarketCsvError>();
   const [empty, setEmpty] = useState(false);
   const disabled = busy || reading;
   const read = async (file: File) => {
     setChecked(false);
     setReading(true);
+    setFileIssue(undefined);
     setStatement(undefined);
     setError(undefined);
     try {
@@ -46,7 +49,8 @@ export function SellerStatement({
         return;
       }
       setStatement({ rows, complete: true, capturedAt: new Date(file.lastModified).toISOString() });
-    } catch {
+    } catch (e) {
+      if (e instanceof MMarketCsvError) setFileIssue(e);
       setError("badFile");
     } finally {
       setReading(false);
@@ -79,7 +83,7 @@ export function SellerStatement({
             ref={picker}
             type="file"
             aria-label={t("file")}
-            accept=".csv,text/csv"
+            accept=".csv,.tsv,text/csv,text/tab-separated-values"
             disabled={disabled}
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -115,7 +119,9 @@ export function SellerStatement({
       ) : null}
       {error ? (
         <p role="alert" className="text-destructive">
-          {t(error)}
+          {error === "badFile" && fileIssue && fileIssue.code !== "format"
+            ? t(fileIssue.code, { row: fileIssue.dataRow ?? 0 })
+            : t(error)}
         </p>
       ) : null}
       {statement ? (

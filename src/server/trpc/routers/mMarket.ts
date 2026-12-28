@@ -124,6 +124,7 @@ export const mMarketRouter = router({
           z.object({
             storeId: z.string().min(1),
             mmarketBranchId: z.string().max(200),
+            expectedBranchId: z.string().max(200).optional(),
           }),
         ),
       }),

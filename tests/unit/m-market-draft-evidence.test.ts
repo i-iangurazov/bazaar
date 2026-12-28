@@ -22,6 +22,25 @@ const sample = {
 const check = (name: string, extra: Partial<typeof sample> = {}) =>
   reconcileDraft(name, ["Клапаны"], { ...sample, ...extra }, true);
 describe("MMarket evidence before draft fill", () => {
+  it("recognizes channel labels across languages and rejects contradictory aliases", () => {
+    const source = {
+      name: "Клапан VX-42 | Тип: Клапан",
+      description: "Өндүрүүчү: ACME; Модели: VX-42",
+      attributeValues: [{ key: "Түсү", value: "Белый" }],
+    };
+    expect(sourceSpecifications(source, sample)).toMatchObject({
+      type: "Клапан",
+      producer: "ACME",
+      model: "VX-42",
+      color: "Белый",
+    });
+    expect(
+      sourceSpecifications(
+        { ...source, description: source.description + "; Производители: OTHER; Цвет: Чёрный" },
+        sample,
+      ),
+    ).toEqual({ makerDeclared: true, type: "Клапан", model: "VX-42" });
+  });
   it("reads explicit product labels, omitting competing variants and unrelated descriptions", () => {
     const spec = (description: string, attributeValues: { key: string; value: unknown }[] = []) =>
       sourceSpecifications({ name: "Клапан VX-42", description, attributeValues }, sample);

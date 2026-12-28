@@ -2,6 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { Moderation } from "@/app/(app)/operations/integrations/m-market/import-review";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { CatalogReview } from "@/app/(app)/operations/integrations/m-market/catalog-review";
 import ru from "../../messages/ru.json";
 
@@ -95,6 +97,36 @@ describe("MMarket seller review", () => {
     mock.send.mockResolvedValue({ job: { status: "QUEUED" } });
   });
   afterEach(cleanup);
+
+  it("opens the exact rejected seller SKU from a combined report without exporting", async () => {
+    const find = vi.fn();
+    const { container } = render(
+      <NextIntlClientProvider locale="ru" messages={ru} timeZone="Asia/Bishkek">
+        <TooltipProvider>
+          <Moderation skus={["00123", "123"]} onFind={find} />
+        </TooltipProvider>
+      </NextIntlClientProvider>,
+    );
+    const csv = [
+      "Артикул продавца;ID филиала;Остаток;Цена;Статус;Причина",
+      "00123;017;4;135;Отклонён;Водяной знак",
+      "123;018;1;135;approved;",
+    ].join("\n");
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const read = (text: string) =>
+      fireEvent.change(input, {
+        target: { files: [{ size: text.length, text: async () => text }] },
+      });
+    read(csv);
+    expect(await screen.findByText("Водяной знак")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Найти в каталоге · 00123/ }));
+    expect(find).toHaveBeenCalledWith("00123");
+    read(csv + "\ninvalid;row");
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Водяной знак")).toBeNull();
+    expect(mock.send).not.toHaveBeenCalled();
+    expect(mock.partial).not.toHaveBeenCalled();
+  });
 
   it("presents both branches and the omission warning before accepting a seller confirmation", async () => {
     mount();

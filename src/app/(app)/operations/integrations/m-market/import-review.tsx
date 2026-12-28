@@ -15,7 +15,9 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { ExternalLinkIcon, UploadIcon } from "@/components/icons";
+import { MMarketCsvError } from "@/lib/mMarketCsv";
+import { IconButton } from "@/components/ui/icon-button";
+import { SearchIcon, ExternalLinkIcon, UploadIcon } from "@/components/icons";
 import { trpc } from "@/lib/trpc";
 import type { MMarketImportWarning } from "@/lib/mMarketReceipt";
 import {
@@ -179,26 +181,36 @@ const states: MMarketModerationStatus[] = [
   "accepted",
   "extra",
 ];
-function Moderation({ skus }: { skus: string[] | null }) {
+export function Moderation({
+  skus,
+  onFind,
+}: {
+  skus: string[] | null;
+  onFind: (sku: string) => void;
+}) {
   const t = useTranslations("mMarketSettings.review");
   const picker = useRef<HTMLInputElement>(null);
   const [result, setResult] = useState<ReturnType<typeof compareMMarketModerationCsv>>();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(false);
+    [error, setError] = useState<string>();
   const [filter, setFilter] = useState<MMarketModerationStatus>("rejected");
   const [limit, setLimit] = useState(25);
   async function read(file: File) {
     setResult(undefined);
     setBusy(true);
-    setError(false);
+    setError(undefined);
     try {
       if (!skus || file.size > MMARKET_MODERATION_MAX_BYTES) throw Error();
       const next = compareMMarketModerationCsv(await file.text(), skus);
       setFilter(states.find((s) => next.counts[s] > 0) ?? "unknown");
       setLimit(25);
       setResult(next);
-    } catch {
-      setError(true);
+    } catch (e) {
+      setError(
+        e instanceof MMarketCsvError && (e.code === "row" || e.code === "columns")
+          ? t(e.code, { row: e.dataRow ?? 0 })
+          : t("invalid"),
+      );
     } finally {
       setBusy(false);
     }
@@ -207,7 +219,7 @@ function Moderation({ skus }: { skus: string[] | null }) {
   return (
     <div className="space-y-4 text-sm">
       <Button asChild variant="link">
-        <a href="https://crm.m-market.kg/" target="_blank" rel="noopener noreferrer">
+        <a href="https://crm.m-market.kg/catalog" target="_blank" rel="noopener noreferrer">
           {t("seller")} <ExternalLinkIcon className="h-4 w-4" />
         </a>
       </Button>
@@ -221,7 +233,8 @@ function Moderation({ skus }: { skus: string[] | null }) {
             ref={picker}
             className="hidden"
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.tsv,text/csv,text/tab-separated-values"
+            disabled={busy}
             aria-label={t("file")}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -235,7 +248,7 @@ function Moderation({ skus }: { skus: string[] | null }) {
           </Button>
           {error ? (
             <p role="alert" className="text-danger">
-              {t("invalid")}
+              {error}
             </p>
           ) : null}
           {result ? (
@@ -263,9 +276,20 @@ function Moderation({ skus }: { skus: string[] | null }) {
               </div>
               <ul className="divide-y divide-border [overflow-wrap:anywhere]">
                 {rows.slice(0, limit).map((r) => (
-                  <li key={r.sku} className="py-2">
-                    <span className="font-medium">{r.sku}</span>
-                    {r.reason ? <p className="text-muted-foreground">{r.reason}</p> : null}
+                  <li key={r.sku} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <span className="font-medium">{r.sku}</span>
+                      {r.reason ? <p className="text-muted-foreground">{r.reason}</p> : null}
+                    </div>
+                    {r.status !== "extra" && r.status !== "accepted" ? (
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        icon={SearchIcon}
+                        label={t("find", { sku: r.sku })}
+                        onClick={() => onFind(r.sku)}
+                      />
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -287,10 +311,12 @@ function Moderation({ skus }: { skus: string[] | null }) {
 export function ImportReview({
   jobId,
   canLookup,
+  onFind,
   onClose,
 }: {
   jobId: string;
   canLookup: boolean;
+  onFind: (sku: string) => void;
   onClose: () => void;
 }) {
   const t = useTranslations("mMarketSettings.review");
@@ -355,7 +381,7 @@ export function ImportReview({
                 ) : null}
               </div>
               <div hidden={!!data && tab !== "moderation"}>
-                <Moderation skus={data?.exportedSkus ?? null} />
+                <Moderation key={jobId} onFind={onFind} skus={data?.exportedSkus ?? null} />
               </div>
             </>
           )}

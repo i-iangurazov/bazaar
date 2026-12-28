@@ -28,7 +28,7 @@ const responseFor = (value: unknown) =>
   Response.json({
     output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
   });
-const evidence = { label: "", brand: "", makerSource: "", rating: "" };
+const evidence = { label: "", brand: "", makerSource: "", overlay: "none", rating: "" };
 const suggestion = {
   category: "Инструменты",
   description: "Ручной инструмент с рукояткой для установки крепёжных элементов.",

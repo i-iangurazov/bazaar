@@ -33,6 +33,7 @@ import {
 import {
   catalogCategory,
   catalogCategoryHint,
+  categoryConflictsWithProduct,
   draftCategories,
   localCatalogCategory,
   proposeCatalogCategory,
@@ -363,6 +364,8 @@ const summary = (
 ): DraftSummary => {
   const brand = brandOf(draft, source);
   const category = draftCategory(draft.category, draft.categoryId);
+  const categoryConflict =
+    category && categoryConflictsWithProduct(category, listingName(draft, source), draft.type);
   const check = pendingCheck(draft);
   const canMatchCategory = !stale && !!proposeFromDraft(draft, source, options);
   const categoryGroup = categoryGroupFor(draft, stale, options, source, canMatchCategory);
@@ -378,7 +381,8 @@ const summary = (
       check?.photo && check.title.length + check.photo.length < 49
         ? check.title + " / " + check.photo
         : null,
-    categoryCheck: !category,
+    categoryCheck: !category || !!categoryConflict,
+    ...(categoryConflict ? { categoryConflict: true } : {}),
     templateCheck: !!category && !options.categorySet.has(draft.category),
     brand,
     canConfirmMaker: canConfirm(draft, stale, brand),
@@ -395,6 +399,7 @@ function workspaceSummary(item: CatalogItem, options: DraftTemplates): DraftSumm
   return {
     ...summary(draft, stale, options, source),
     ...(canReanalyzePhoto(item) ? { photoReanalysis: true } : {}),
+    ...(canInspectPhoto(item) ? { canInspectPhoto: true } : {}),
     canPrepare: localContent(item, options) !== null,
     ...(lead ? { ...lead, canConfirmMaker: true } : {}),
     thumbnail: resolveProductMediaUrls(image).thumbnailUrl ?? image,
@@ -583,6 +588,15 @@ export async function createDrafts(
 
 type CatalogItem = Awaited<ReturnType<typeof sources>>[number];
 
+// An optional single-item inspection never repairs, replaces, or reinterprets existing facts.
+function canInspectPhoto({ draft, stale, source }: CatalogItem) {
+  if (!draft || stale || missingDraftFields(draft).length || pendingCheck(draft)) return false;
+  const review = draft.review ? draftReview.parse(draft.review) : null;
+  if (review?.coverInspection || review?.photoObservation?.overlay) return false;
+  const cover = draft.photoUrls[0] ?? mMarketPhotoSources(source)[0];
+  return !!cover && !!directMMarketPhoto(cover);
+}
+
 function canReanalyzePhoto(item: CatalogItem) {
   const { draft, source, stale, legacyAiRevision } = item;
   if (!draft?.aiAt || stale || draft.makerConfirmation || !draft.review) return false;
@@ -765,6 +779,7 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     if (sourceLeaf && !review?.checks.length) {
       leaf = !leaf || leaf.id === sourceLeaf.id ? sourceLeaf : null;
     }
+    if (leaf && categoryConflictsWithProduct(leaf, source.name, content.type)) leaf = null;
     if (leaf) content.category = leaf.name;
   }
   const resolvedCategoryId = leaf?.id ?? categoryId;
@@ -979,6 +994,9 @@ async function write(
   return { revision: target.revision + 1 };
 }
 
+const isOverlayCheck = ({ kind }: DraftReview["checks"][number]) =>
+  kind === "watermark" || kind === "overlayLogo" || kind === "overlayUnclear";
+
 function freshIdentityReview(
   content: DraftContent,
   pending: DraftReview["checks"],
@@ -1053,7 +1071,17 @@ export async function editDraft(
     throw conflict();
   const reviewed = !!(previous?.verified || draft.makerConfirmation || (draft.aiAt && hasPhoto));
   const reset = changedPhoto || ((stale || changedIdentity) && reviewed);
-  const pending = previous && !previous.verified ? previous.checks : [];
+  const oldCover = draft.photoUrls[0] ?? mMarketPhotoSources(source)[0];
+  const replaced =
+    changedPhoto &&
+    !!oldCover &&
+    !(listing.photoUrls.length ? listing.photoUrls : mMarketPhotoSources(source)).includes(
+      oldCover,
+    );
+  const pending =
+    previous && !previous.verified
+      ? previous.checks.filter((check) => !replaced || !isOverlayCheck(check))
+      : [];
   const filled = previous?.filled?.filter((key) => target.content[key] === draft[key]);
   let review: DraftReview | null | undefined;
   if (reset || (stale && pending.length)) {
@@ -1124,17 +1152,18 @@ export async function fillDraft(scope: Scope, target: Target) {
   );
   const { source, draft, hash, stale } = item;
   const reanalysis = canReanalyzePhoto(item);
+  const inspectOnly = canInspectPhoto(item);
   if (
     !draft ||
     draft.revision !== target.revision ||
     stale ||
-    ((draft.aiAt || pendingCheck(draft)) && !reanalysis)
+    ((draft.aiAt || pendingCheck(draft)) && !reanalysis && !inspectOnly)
   )
     throw conflict();
   const content = contentOf(draft);
   const previousReview = draft.review ? draftReview.parse(draft.review) : null;
   const missing = missingDraftFields(content);
-  if (!missing.length) throw conflict();
+  if (!missing.length && !inspectOnly) throw conflict();
   // Built-in templates use strict public-tree matching, not the local template synonym heuristic.
   const options = await templates(scope.organizationId);
   // Claim one revision without holding a transaction open during inference.
@@ -1163,6 +1192,20 @@ export async function fillDraft(scope: Scope, target: Target) {
       imageUrl: draft.photoUrls[0] ?? mMarketPhotoSources(source)[0],
       categories: options.localCategories.filter((name) => !requiresCategoryContext(name)),
     });
+    if (inspectOnly) {
+      const overlay = proposal.review.photoObservation?.overlay;
+      const [current] = await sources(scope, [target.productId]);
+      if (!overlay || current.hash !== hash) throw conflict();
+      const review: DraftReview = {
+        ...(previousReview ?? { brand: "", makerSource: "", categoryHint: "", checks: [] }),
+        coverInspection: overlay,
+      };
+      if (overlay !== "none") {
+        delete review.verified;
+        review.checks = [{ kind: overlay, title: "", photo: "" }, ...review.checks].slice(0, 12);
+      }
+      return await write(scope, target, hash, content, lease, review, draft.categoryId);
+    }
     if (reanalysis && previousReview) {
       // A new provider attempt can clarify a previously unreadable mark. Keep
       // explicit contradictory observations until the merchant resolves them.
@@ -1210,7 +1253,7 @@ export async function fillDraft(scope: Scope, target: Target) {
         draftCategory(proposal.content.category) ||
         draftCategory(local.category ?? "") ||
         proposeCatalogCategory(name, proposal.content.type || content.type, hint);
-      if (matched) {
+      if (matched && !categoryConflictsWithProduct(matched, name, content.type)) {
         content.category = matched.name;
         categoryId = matched.id;
       }

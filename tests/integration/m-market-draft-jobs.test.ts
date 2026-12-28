@@ -48,6 +48,7 @@ const modelResponse = () =>
               label: "A-16",
               brand: "",
               makerSource: "",
+              overlay: "none",
               rating: "",
             }),
           },
@@ -126,6 +127,7 @@ const sourceSnapshot = () =>
 const describeDb = shouldRunDbTests ? describe : describe.skip;
 describeDb("MMarket durable draft AI batch", () => {
   beforeEach(async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
     await resetDatabase();
     provider.mockReset().mockImplementation(async () => modelResponse());
     config.mockReset().mockReturnValue({ provider: "openai", model: "offline-test" });
@@ -136,7 +138,10 @@ describeDb("MMarket durable draft AI batch", () => {
       }),
     );
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   it("does not queue a batch when the AI provider is unconfigured", async () => {
     const { scope, request } = await setup();

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   catalogCategory,
   catalogCategoryHint,
+  categoryConflictsWithProduct,
   draftCategories,
   proposeCatalogCategory,
   localCatalogCategory,
@@ -10,7 +11,25 @@ import { draftBrandKey, manufacturerInput } from "@/lib/mMarketDraft";
 import tree from "@/server/data/mMarketCategories.json";
 
 describe("public MMarket tree", () => {
+  it("rejects a legacy meter in detector or banknote counter leaves while retaining actual detectors", () => {
+    for (const id of [3928, 3272]) {
+      const leaf = draftCategories.find((item) => item.id === id)!;
+      expect(categoryConflictsWithProduct(leaf, "Счетчик воды СВК-15", "")).toBe(true);
+      expect(categoryConflictsWithProduct(leaf, "Прибор СВК-15", "Счётчик холодной воды")).toBe(
+        true,
+      );
+      expect(categoryConflictsWithProduct(leaf, "Детектор скрытой проводки", "Детектор")).toBe(
+        false,
+      );
+    }
+  });
   it.each([
+    ["Очки защитные строительные", "Защитные очки", "", 4574],
+    ["Очки защитные для плавания", "Защитные очки", "", undefined],
+    ["Душ шланг 360 2м", "Душевой шланг", "", 3949],
+    ["Душ шланг стандарт чёрный", "Шланг", "Автохимия", undefined],
+    ["Удлинитель силовой на катушке 50м", "Силовой удлинитель", "", 3888],
+    ["LED лампочка 30w E27", "Светодиодная лампа", "", 4032],
     ["Инструмент для разметки", "Инструмент", "", undefined],
     ["Смеситель для кухни XX-42", "Смеситель", "", 3944],
     ["Рулетка строительная 5м", "Рулетка", "", 3926],

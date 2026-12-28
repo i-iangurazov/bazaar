@@ -1752,6 +1752,7 @@ export const updateMMarketBranchMappings = async (input: {
   mappings: Array<{
     storeId: string;
     mmarketBranchId: string;
+    expectedBranchId?: string;
   }>;
 }) => {
   await assertMarketplaceFeature(input.organizationId);
@@ -1807,6 +1808,14 @@ export const updateMMarketBranchMappings = async (input: {
         normalizeBranchId(mmarketBranchId),
       ]),
     );
+    // Compare inside the same organization lock as the write. A settings
+    // refresh must never let one operator silently replace another's changes.
+    for (const {storeId, expectedBranchId} of input.mappings) {
+      if (expectedBranchId !== undefined &&
+          (nextMappings.get(normalizeStoreId(storeId)) ?? "") !== normalizeBranchId(expectedBranchId)) {
+        throw new AppError("conflict", "CONFLICT", 409);
+      }
+    }
     const changedMappings = new Map<string, string>();
     const changedBranchIds = new Set<string>();
     for (const [storeId, branchId] of mappingByStoreId) {

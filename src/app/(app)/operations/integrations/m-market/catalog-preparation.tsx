@@ -73,19 +73,20 @@ const ProductIssues = ({ product }: { product: Product }) => {
   );
 };
 type Props = {
+  initialSearch?: string;
   busy: boolean;
   connected: boolean;
   allowReview: boolean;
   configure: () => void;
   exported: () => void;
 };
-function useCatalogWindow() {
+function useCatalogWindow(initialSearch = "") {
   const [workspace, setWorkspace] = useState<{ selection: WorkspaceSelection; failed: boolean }>();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<CatalogFilter>({ status: "all" });
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
   const term = useDebouncedValue(search.trim(), 220);
   const waiting = term !== search.trim();
   const filter: CatalogFilter = { ...filters, search: term || undefined };
@@ -892,7 +893,7 @@ const PreparationResults = ({
 
 export const MMarketCatalogPreparation = (props: Props) => {
   const t = useTranslations("mMarketPreparation");
-  const controls = useCatalogWindow();
+  const controls = useCatalogWindow(props.initialSearch);
   const { workspace, setWorkspace, query, pending, refresh, refreshError } = controls;
   if (workspace)
     return (

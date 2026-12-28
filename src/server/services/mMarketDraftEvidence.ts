@@ -390,19 +390,29 @@ export function declaredProductBrand(
 
 type DeclaredField = "type" | "color" | "manufacturer" | "model";
 const sourceLabels = new Map<string, DeclaredField>([
+  ["тип", "type"],
+  ["type", "type"],
+  ["түрү", "type"],
   ["типтовара", "type"],
   ["типизделия", "type"],
   ["producttype", "type"],
   ["цвет", "color"],
   ["цветтовара", "color"],
+  ["түсү", "color"],
+  ["productcolor", "color"],
+  ["productcolour", "color"],
   ["color", "color"],
   ["colour", "color"],
   ["модель", "model"],
   ["модельтовара", "model"],
+  ["модели", "model"],
+  ["productmodel", "model"],
   ["model", "model"],
   ["modelnumber", "model"],
   ["изготовитель", "manufacturer"],
   ["производитель", "manufacturer"],
+  ["производители", "manufacturer"],
+  ["өндүрүүчү", "manufacturer"],
   ["manufacturer", "manufacturer"],
   ["manufacturername", "manufacturer"],
   ["mmarketmanufacturer", "manufacturer"],
@@ -441,7 +451,9 @@ export function sourceSpecifications(
     entries.set(key, { value, citation });
   };
   for (const attr of source.attributeValues) add(attr.key, attr.value);
-  for (const line of (source.description ?? "").split(/[;|\r\n]/u)) {
+  // A source title can carry a delimited supplier specification block.
+  // Never look for embedded labels such as “для модели” inside free text.
+  for (const line of [source.name, source.description ?? ""].join("\n").split(/[;|\r\n]/u)) {
     const pair = /^\s*([\p{L} _-]{2,45})\s*[:：]\s*(.*)$/u.exec(line);
     if (pair) add(pair[1].trim(), pair[2]);
   }
@@ -523,14 +535,17 @@ export function reconcileDraft(
   raw: Observation,
   hasPhoto: boolean,
 ) {
-  const o = { ...raw };
-  for (const key of Object.keys(o) as (keyof Observation)[]) o[key] = redact(o[key]);
+  const { overlay, ...o } = raw;
+  for (const key of Object.keys(o) as (keyof typeof o)[]) o[key] = redact(o[key]);
   const label = hasPhoto ? o.label : name;
   const checks: DraftReview["checks"] = [];
   const add = (kind: DraftReview["checks"][number]["kind"], title: string, photo: string) => {
     if (checks.length < 12)
       checks.push({ kind, title: title.slice(0, 250), photo: photo.slice(0, 250) });
   };
+  const overlayIssue = hasPhoto && overlay && overlay !== "none" ? overlay : null;
+  // Reserve a review slot before parsing the label, even for a photo with many conflicts.
+  if (overlayIssue) add(overlayIssue, "", "");
   // A verb-led claim already requires a verbatim substring including quotation
   // marks. Token matching alone loses the closing quote before the next line.
   const claim = hasPhoto ? manufacturingClaim(label, o.makerSource) : "";
@@ -540,10 +555,12 @@ export function reconcileDraft(
       ? makerLine
       : "";
   const titleMaker = redact(makerFrom(name));
-  const photoBrand = hasPhoto ? verifiedPhotoBrand(o, label, name) : "";
+  const photoBrand = hasPhoto && !overlayIssue ? verifiedPhotoBrand(o, label, name) : "";
   const markedBrand =
     photoBrand ||
-    (hasPhoto && validTradeBrand(o.brand, o) && supported(label, o.brand) ? o.brand : "");
+    (hasPhoto && !overlayIssue && validTradeBrand(o.brand, o) && supported(label, o.brand)
+      ? o.brand
+      : "");
   const brandInName = sourceBrandHint(name, o);
   const brand = brandInName || markedBrand;
   const titleCodes = [...new Set(codeIn(name))].filter((c) => c.length <= 250);
@@ -628,7 +645,8 @@ export function reconcileDraft(
         add("unreadable", original, values.join("/") + " " + unit);
     }
   }
-  const blocked = checks.some((check) => check.kind !== "brand");
+  // A possible overlay alone does not invalidate the product type, colour or description.
+  const blocked = checks.some((check) => check.kind !== "brand" && check.kind !== overlayIssue);
   const category = matchDraftCategory(name, o.type, o.category, categories);
   // An unreadable variant marking remains reviewable but does not disprove
   // other independently verified facts. Actual identity conflicts block the

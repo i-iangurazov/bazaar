@@ -1,5 +1,11 @@
 # M-маркет Integration
 
+## First connection
+
+Open Integrations → MMarket → Connection. Register with the marketplace if needed. Save the seller token and match each participating store to its branch ID. Unsaved IDs survive the token refresh. A duplicate ID or a concurrent mapping change requires review. Saving settings checks the Bazaar configuration only. Credentials and seller ownership still need a provider-side check.
+
+Open Catalog, prepare the selection, then review the remaining exceptions. Start with the largest brand groups where a confirmation is the final missing decision. Open an individual draft to check its category path or replace its channel photo. A water meter with an incompatible detector category remains blocked, even when its old category ID exists. Do not substitute an unrelated leaf to pass validation.
+
 ## Prerequisites
 
 Before export, each product must satisfy all required fields from the M-маркет import contract:
@@ -22,7 +28,7 @@ Optional fields are omitted if absent (`discount`, `similar_products_sku`) and a
 
 Review covers every mapped store independently of search and filters. A product in six stores is one channel listing with six distinct offers. The totals for items, branch offers, selected offers and eligible offers answer different questions. Keep a single unmodified price per SKU and exact quantities per branch. Resolve different prices, missing prices, ambiguous variants, stale drafts, unresolved photo checks and quantities that would be truncated before sending. Do not choose a store price by order or aggregate different stores.
 
-Use a complete statement of the seller catalog, including listings created outside Bazaar. The operator must verify the organization, seller account, export time and coverage. Normalize the file locally to UTF-8 CSV with the header `sku,branch_id,quantity,price`, one row per pair, integer quantities, prices with up to two decimals and identifiers preserved as text. The limits are 10,000 pairs and 1 MiB. Use a fresh file (up to 30 minutes) captured after the last relevant attempt. File modification time cannot prove the source or completeness of the file. This is a manual attestation. For a first import with no history, an explicitly confirmed empty seller account is allowed.
+Use a complete statement of the seller catalog, including listings created outside Bazaar. The operator must verify the organization, seller account, export time and coverage. Use a UTF-8 comma, semicolon or tab-separated report with seller SKU, branch ID, quantity and price (for example `sku,branch_id,quantity,price`). Supported RU, KG and EN labels can appear in any order. Preserve identifiers as text, with one row per pair, integer quantities and prices with up to two decimal places. Do not substitute the marketplace article number for the seller SKU. The limits are 10,000 pairs and 1 MiB. Use a fresh file (up to 30 minutes) captured after the last relevant attempt. File modification time cannot prove the source or completeness of the file. This is a manual attestation. For a first import with no history, an explicitly confirmed empty seller account is allowed.
 
 Check added, changed, unchanged and omitted pairs. The server checks recorded sends as well as seller data. An omitted offer can lose availability. Resolve omissions or uncertain earlier sends and repeat review before confirming, even for ready-only export. If identity, branch mappings, content or commercial data change, request a fresh preview. The review itself does not send to the seller or upload photos. It cannot establish moderation. A submission can update remote price and availability and requires separate, explicit approval of the full payload.
 
@@ -48,12 +54,18 @@ Drafts are scoped to the organization and accessible mapped stores. Draft action
 
 1. Open History and inspect the receipt. Receipt totals count warnings separately from affected products. A single listing can have several warnings. A receipt acknowledges transport only.
 2. Expand unmatched categories to see which merchant categories await marketplace mapping. For unknown fields or values, check the assigned category first. An authorized operator can request the category guide for a known ID from this receipt. This optional GET supplies suggestions, never a whitelist. It does not run on page load. If unavailable, check the seller portal.
-3. Use Moderation to compare a seller report locally. The UTF-8 CSV needs `sku,status` and can include `reason`. Keep leading zeroes and case. Use explicit decisions such as `approved`, `rejected` and `pending`. Ambiguous acknowledgements, missing, extra and conflicting SKUs remain separate. Do not treat this file as a quantity statement. Old imports with incomplete SKU evidence require manual verification.
+3. Use Moderation to compare a seller report locally. The report needs seller SKU and status, with an optional reason. A complete combined report can serve both checks independently. A rejected row links back to a catalog search for the exact seller SKU. Keep leading zeroes and case. Use explicit decisions such as `approved`, `rejected` and `pending`. Ambiguous acknowledgements, missing, extra and conflicting SKUs remain separate. A status alone cannot establish quantities or completeness. Old imports with incomplete SKU evidence require manual verification.
 4. Correct the isolated listing. Obtain a fresh, complete seller statement and review all mapped branches again before a new full import. An omitted prior branch offer can lose availability. Resolve omissions with the merchant before sending. Never retry automatically.
 
 ### Offline release checks
 
-A six-branch replay included 2,931 distinct in-stock products, 1,572 with photo data. Local validation moved from 100 to 112 listings and from 159 to 182 branch offers. The next pass made zero updates. Checksums of the original catalog, commercial fields, inventory, mappings and inclusion ledger matched. Of 102 remaining manufacturer-only cases, 79 had a brand suggestion across four groups. None were automatically approved. A previous import of 81 SKUs had one missing offer on replay, so the full submission remained blocked.
+A six-branch replay compared two preparations of the same isolated snapshot. Of 5,118 products, 1,572 had stock and photo data. Of these, 1,294 had no missing or conflicting price flag. The starting snapshot passed 100 listings and 159 offers. The earlier preparation passed 112 and 182. The revised preparation passed 114 and 184. A second pass made zero changes. Source table checksums matched across both passes.
+
+On a separate disposable clone, simulating explicit merchant approval of 84 brand suggestions across eight groups produced 198 listings and 370 offers. These are hypothetical decisions, outside the verified result. No customer approvals were recorded.
+
+A synthetic combined report for the 81 previous SKUs and 135 offers reproduced 79 accepted and two rejected decisions. Both export modes stayed blocked because two prior offers would disappear (incompatible category and no remaining stock in one branch). No transmission was attempted.
+
+With explicit consent, photo analysis flags a watermark, a superimposed logo or an uncertain overlay on the first image for review. Physical packaging marks can remain. Existing complete drafts can be screened individually. A local readiness count does not imply every photo has undergone this optional inspection. Offline tests used simulated vision responses.
 
 The stored receipt exercised warning handling. Category GET responses and CSV moderation decisions were simulated. A live guide response, actual moderation and a subsequent authorized update remain separate release checks.
 

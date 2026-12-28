@@ -47,7 +47,7 @@ const responseFor = (value: unknown) =>
   Response.json({
     output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
   });
-const evidence = { label: "", brand: "", makerSource: "", rating: "" };
+const evidence = { label: "", brand: "", makerSource: "", overlay: "none", rating: "" };
 const suggestion = {
   category: "Инструменты",
   description: "Ручной инструмент с рукояткой для установки крепёжных элементов.",
@@ -107,6 +107,22 @@ describeDb("MMarket private drafts", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("holds a legacy water meter mapped to a detector without rewriting the listing or source", async () => {
+    const { api, product, ids } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name: "Счётчик воды СВК-15", category: "Детекторы проводки, труб и конструкций" },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    const item = await api.get({ productId });
+    expect(item).toMatchObject({ categoryConflict: true, categoryCheck: true });
+    expect(item.content.category).toBe("Детекторы проводки, труб и конструкций");
+    expect((await api.preview()).rows[0].reasons).toContain("categoryCheck");
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
+  });
   it("fills the exact category path and explicit specifications only in an untouched draft", async () => {
     const { api, product, ids } = await setup();
     const productId = product.id;
@@ -275,6 +291,7 @@ describeDb("MMarket private drafts", () => {
         label: "ORIO A-5007",
         brand: "ORIO",
         makerSource: "",
+        overlay: "none",
         rating: "",
       }),
     );
@@ -291,13 +308,83 @@ describeDb("MMarket private drafts", () => {
     });
     expect(stored.review).toMatchObject({
       aiRevision: 2,
-      analysisVersion: 3,
+      analysisVersion: 4,
       photoObservation: { brand: "ORIO", label: "ORIO A-5007" },
     });
     expect((await api.preview()).passed).toBe(1);
     expect(provider).toHaveBeenCalledOnce();
     expect(await snapshot()).toEqual(before);
   });
+  it("screens an existing complete cover once, blocks preview and verifies its replacement separately", async () => {
+    const { api, ids, product, org } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Сифон А-5007 ОРИО",
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    const original = await api.get({ productId });
+    const content = {
+      category: "Сифоны, трапы, донные клапаны",
+      type: "Сифон",
+      manufacturer: "ORIO",
+      color: "Белый",
+      model: "A-5007",
+      description: "Сифон для отвода воды и подключения сантехнического оборудования.",
+    };
+    await api.edit({ productId, hash: original.hash, revision: 1, content });
+    const legacy = { ...content, label: "ORIO A-5007", brand: "ORIO", rating: "", makerSource: "" };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId, organizationId: org.id },
+      data: {
+        aiAt: new Date(),
+        review: {
+          brand: "ORIO",
+          categoryHint: "",
+          makerSource: "",
+          checks: [],
+          photoObservation: legacy,
+        },
+      },
+    });
+    expect((await api.summaries(ids))[0].canInspectPhoto).toBe(true);
+    expect((await api.preview()).passed).toBe(1);
+    provider.mockResolvedValueOnce(
+      responseFor({ ...legacy, overlay: "watermark", description: "Do not overwrite" }),
+    );
+    await api.fill({ productId, revision: 2, allowProvider: true });
+    const item = await api.get({ productId });
+    expect(item.content).toEqual(content);
+    expect(item.review?.checks).toEqual([{ kind: "watermark", title: "", photo: "" }]);
+    const stored = await prisma.mMarketDraft.findFirstOrThrow({ where: { productId } });
+    expect(stored.review).toMatchObject({ photoObservation: legacy, coverInspection: "watermark" });
+    expect((await api.preview()).rows[0].reasons).toContain("photoCheck");
+    await expect(api.fill({ productId, revision: 3, allowProvider: true })).rejects.toThrow();
+    const replace = {
+      productId,
+      revision: 3,
+      hash: item.hash,
+      content,
+      listing: { listingTitle: "", photoUrls: ["https://example.invalid/replacement.jpg"] },
+    };
+    await expect(api.edit({ ...replace, photoVerified: true })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await api.edit(replace);
+    const changed = await api.get({ productId });
+    expect(changed.photoCheck).toBe(true);
+    expect(changed.review?.checks.map((check) => check.kind)).toEqual(["identity"]);
+    await api.edit({ ...replace, revision: 4, photoVerified: true });
+    expect((await api.preview()).passed).toBe(1);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("allows one explicitly approved reanalysis of a legacy photo while retaining positive discrepancies", async () => {
     const { api, ids, org, product, adminUser } = await setup();
     const productId = product.id;
@@ -360,6 +447,7 @@ describeDb("MMarket private drafts", () => {
         label: "ORIO A-5007",
         brand: "ORIO",
         makerSource: "",
+        overlay: "none",
         rating: "",
       }),
     );

@@ -436,7 +436,16 @@ async function processItem(job: MMarketDraftJob, token: string, item: MMarketDra
         throw error;
       });
       const [row] = rows;
-      if (!row || row.revision !== item.revision || !canFillDraft(row)) throw conflict();
+      if (!row || row.revision !== item.revision) throw conflict();
+      if (
+        !canFillDraft(row) &&
+        !(
+          row.canInspectPhoto &&
+          item.position === 0 &&
+          (await prisma.mMarketDraftJobItem.count({ where: { jobId: id } })) === 1
+        )
+      )
+        throw conflict();
       // fillDraft repeats scope and revision checks, obtains its own AI lease,
       // reserves allowance, and commits only to the isolated marketplace listing.
       await fillDraft(authorized, { productId: item.productId, revision: item.revision });

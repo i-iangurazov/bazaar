@@ -36,15 +36,14 @@ const observation = {
   label: "ACME VX-42",
   brand: "ACME",
   makerSource: "",
+  overlay: "none",
   rating: "",
 };
 
-const response = () =>
+const response = (value = observation) =>
   Response.json({
     status: "completed",
-    output: [
-      { type: "message", content: [{ type: "output_text", text: JSON.stringify(observation) }] },
-    ],
+    output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
   });
 
 let organizationId: string;
@@ -75,6 +74,36 @@ describe("MMarket independent photo observations", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  it.each(["watermark", "overlayLogo", "overlayUnclear"])(
+    "flags %s while preserving independent photo checks and using one approved request",
+    async (overlay) => {
+      mocks.fetch.mockResolvedValueOnce(response({ ...observation, overlay }));
+      const result = await suggestDraftContent(input({ name: "Клапан VX-27" }));
+      expect(result.review.photoObservation?.overlay).toBe(overlay);
+      expect(result.review.checks.map((item) => item.kind)).toEqual([overlay, "model"]);
+      expect(result.content.manufacturer).toBe("");
+      expect(mocks.fetch).toHaveBeenCalledOnce();
+      const request = mocks.fetch.mock.calls[0][1];
+      expect(request.text.format.schema.required).toContain("overlay");
+      expect(request.text.format.schema.properties.overlay.enum).toContain(overlay);
+      expect(request.input[0].content[0].text).toContain("Физическая маркировка");
+      expect(JSON.stringify(request)).not.toContain("VX-27");
+    },
+  );
+
+  it("rejects unsupported or absent screening output on new photos but accepts physical marks", async () => {
+    mocks.fetch.mockResolvedValueOnce(response({ ...observation, overlay: "unknown" }));
+    await expect(suggestDraftContent(input())).rejects.toThrow("aiDescriptionGenerationFailed");
+    const missing = { ...observation };
+    Reflect.deleteProperty(missing, "overlay");
+    mocks.fetch.mockResolvedValueOnce(response(missing));
+    await expect(suggestDraftContent(input())).rejects.toThrow("aiDescriptionGenerationFailed");
+    const result = await suggestDraftContent(input());
+    expect(result.review.checks).toEqual([]);
+    expect(result.review.photoObservation?.overlay).toBe("none");
+    expect(result.content.manufacturer).toBe("ACME");
   });
 
   it("single-flights the same prepared bytes and reconciles titles separately for each billed unit", async () => {

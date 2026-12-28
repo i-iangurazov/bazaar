@@ -25,7 +25,15 @@ const kinds = [
   ],
   ["rcd", /^(?:узо|устройство защитного отключения)(?:\s|$)/u],
   ["breaker", /^(?:автомат|автоматический выключатель)(?:\s|$)/u],
-  ["angle-grinder", /^(?:болгарка|ушм|угловая шлифовальная машина)(?:\s|$)/u],
+  [
+    "pipe-insulation",
+    /^(?:утеплитель для труб|теплоизоляция для труб|трубная (?:тепло)?изоляция)(?:\s|$)/u,
+  ],
+  [
+    "led-bulb",
+    /^(?:led лампочка|светодиодная лампочка|светодиодная лампа|лампа светодиодная|лампочка led)(?:\s|$)/u,
+  ],
+  ["angle-grinder", /^(?:болгарка|ушм|угловая шлифовальная машина|угловая шлифмашина)(?:\s|$)/u],
   ["tubular-heater", /^(?:тэн|трубчатый (?:электронагреватель|нагревательный элемент))(?:\s|$)/u],
   ["anchor", /^(?:анкер|анкерный болт)(?:\s|$)/u],
   ["tape", /^(?:скотч|клейкая лента|самоклеящаяся лента)(?:\s|$)/u],
@@ -60,6 +68,11 @@ const kinds = [
 type Kind = (typeof kinds)[number][0];
 const kindOf = (value: string): Kind | undefined => {
   const head = value.replace(sewerPrefix, "");
+  if (
+    sewerPrefix.test(value) &&
+    /^(?:универсальный отвод|радиальный отвод|полуотвод)(?:\s|$)/u.test(head)
+  )
+    return "elbow";
   // A transition explicitly named a reducing nipple is still a nipple.
   if (/^переход\s+(?:бочонок|бочата|ниппель)(?:\s|$)/u.test(head)) return "nipple";
   return kinds.find(([, pattern]) => pattern.test(head))?.[0];
@@ -150,6 +163,16 @@ export function matchPhotoProductKind(title: string, type: string, category = ""
   // adapter and a lamp socket is never a pipe coupling.
   if (expected !== observed) return false;
 
+  if (expected === "led-bulb") {
+    // “Lamp” can also describe a luminaire or a complete appliance. Restrict
+    // this alias to standard bulb bases and an independently seen bulb.
+    return (
+      /(?:^| )[eе](?:14|27|40)(?: |$)/u.test(name) &&
+      /^(?:светодиодная лампа|лампа светодиодная|светодиодная лампочка|led лампочка|лампочка led)$/u.test(
+        observedType,
+      )
+    );
+  }
   // A generic bracket may have a different purpose than a sewer pipe clip.
   if (expected === "clip" && /клипса/u.test(name) && !/клипса/u.test(observedType))
     return (

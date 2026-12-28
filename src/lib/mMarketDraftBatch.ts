@@ -38,7 +38,11 @@ export const canFillDraft = (row: DraftSummary) =>
 // The trial and the recommended selection use the SAME selection snapshot as
 // Prepare. Never let a photo pass silently broaden an operator's consent.
 export function draftAiOptions(rows: DraftSummary[], blocked: ReadonlySet<string>) {
-  const all = rows.filter(canFillDraft);
+  // A complete listing can be screened explicitly, never added to a batch of missing fields.
+  const all =
+    rows.length === 1 && rows[0].canInspectPhoto && !rows[0].stale
+      ? rows
+      : rows.filter(canFillDraft);
   const priority = all.filter(
     (row) =>
       !row.categoryCheck && !row.templateCheck && !row.photoMissing && !blocked.has(row.productId),

@@ -250,6 +250,7 @@ function BrandConfirmation({
     ([, a], [, b]) =>
       Number(lastDecision(b[0])) - Number(lastDecision(a[0])) ||
       Number(!!b[0].row.reference) - Number(!!a[0].row.reference) ||
+      b.length - a.length ||
       a[0].row.brand.localeCompare(b[0].row.brand),
   );
   const [selectedGroup, setGroup] = useState(() => choices[0]?.[0] ?? "");
@@ -1041,10 +1042,17 @@ export function Editor({
                     .filter((check) => check.photo || check.kind !== "identity")
                     .map((check, index) => (
                       <p key={index}>
-                        {t(check.kind === "unreadable" && !check.photo ? "unseen" : "comparison", {
-                          title: check.title,
-                          photo: check.photo || t("unclear"),
-                        })}
+                        {check.kind === "watermark" ||
+                        check.kind === "overlayLogo" ||
+                        check.kind === "overlayUnclear"
+                          ? t(check.kind)
+                          : t(
+                              check.kind === "unreadable" && !check.photo ? "unseen" : "comparison",
+                              {
+                                title: check.title,
+                                photo: check.photo || t("unclear"),
+                              },
+                            )}
                       </p>
                     ))}
                   <label className="flex items-center gap-2">
@@ -1053,7 +1061,16 @@ export function Editor({
                       checked={verified}
                       onCheckedChange={(v) => setVerified(v === true)}
                     />
-                    {t("verified")}
+                    {t(
+                      draft.review.checks.some(
+                        (c) =>
+                          c.kind === "watermark" ||
+                          c.kind === "overlayLogo" ||
+                          c.kind === "overlayUnclear",
+                      )
+                        ? "verifiedOverlay"
+                        : "verified",
+                    )}
                   </label>
                 </div>
               ) : null}
@@ -1120,16 +1137,24 @@ export function Editor({
                       )}
                       {key === "category" ? (
                         <span className="mt-1 block break-words text-xs text-muted-foreground">
-                          {draft.categoryOption
-                            ? draft.categoryOption.path.split(" › ").slice(0, -1).join(" › ")
-                            : (draft.review?.categoryHint && !draft.stale) || draft.content.category
-                              ? t("unmatched", {
-                                  name:
-                                    draft.review?.categoryHint && !draft.stale
-                                      ? draft.review.categoryHint
-                                      : draft.content.category,
-                                })
-                              : t("categoryCheck")}
+                          {draft.categoryConflict &&
+                          draft.categoryOption?.id === original?.categoryOption?.id ? (
+                            <span role="alert" className="text-destructive">
+                              {t("categoryConflict")}
+                            </span>
+                          ) : draft.categoryOption ? (
+                            draft.categoryOption.path.split(" › ").slice(0, -1).join(" › ")
+                          ) : (draft.review?.categoryHint && !draft.stale) ||
+                            draft.content.category ? (
+                            t("unmatched", {
+                              name:
+                                draft.review?.categoryHint && !draft.stale
+                                  ? draft.review.categoryHint
+                                  : draft.content.category,
+                            })
+                          ) : (
+                            t("categoryCheck")
+                          )}
                           {draft.categoryOption &&
                           !draft.categories.includes(draft.content.category) ? (
                             <span className="mt-1 block font-medium text-foreground">
@@ -1931,7 +1956,7 @@ function DraftWorkspace({
                 ) : null}
               </span>
             ) : row.categoryCheck ? (
-              t("categoryCheck")
+              t(row.categoryConflict ? "categoryConflict" : "categoryCheck")
             ) : row.templateCheck ? (
               t("templateCheck")
             ) : row.missing.length === 1 && row.missing[0] === "manufacturer" ? (
@@ -1970,7 +1995,7 @@ function DraftWorkspace({
         </div>
         {row ? (
           <div className="flex shrink-0 items-center gap-1">
-            {aiEnabled && photoJob.canStart && canFillDraft(row) ? (
+            {aiEnabled && photoJob.canStart && (canFillDraft(row) || row.canInspectPhoto) ? (
               <Button
                 type="button"
                 size="icon"
@@ -1978,8 +2003,8 @@ function DraftWorkspace({
                 disabled={
                   !!progress || actionLoading || !selectionReady || refreshingRows.has(p.productId)
                 }
-                title={t("one")}
-                aria-label={t("one") + " · " + p.sku}
+                title={t(row.canInspectPhoto ? "inspectPhoto" : "one")}
+                aria-label={t(row.canInspectPhoto ? "inspectPhoto" : "one") + " · " + p.sku}
                 onClick={() => {
                   setSlice("all");
                   setConfirmation([{ row, product: p }]);
@@ -2411,7 +2436,11 @@ function DraftWorkspace({
       >
         <DialogContent>
           <DialogHeader className="sm:pr-16">
-            <DialogTitle>{t("fill", { count: approved.length })}</DialogTitle>
+            <DialogTitle>
+              {approved[0]?.canInspectPhoto
+                ? t("inspectPhoto")
+                : t("fill", { count: approved.length })}
+            </DialogTitle>
             <DialogDescription>{t("disclosure", { count: approved.length })}</DialogDescription>
           </DialogHeader>
           {confirmation ? (

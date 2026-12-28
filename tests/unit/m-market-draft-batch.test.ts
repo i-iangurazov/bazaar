@@ -33,6 +33,15 @@ describe("MMarket draft batch recovery", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+  it("never adds a complete listing to a missing-fields batch for cover inspection", () => {
+    const row = { ...summary("complete"), canInspectPhoto: true, missing: [], aiUsed: true };
+    expect(canFillDraft(row)).toBe(false);
+    expect(draftAiOptions([row], new Set()).all).toEqual([row]);
+    expect(draftAiOptions([{ ...row, stale: true }], new Set()).all).toEqual([]);
+    const other = summary("incomplete");
+    expect(draftAiOptions([row, other], new Set()).all).toEqual([other]);
+  });
+
   it("offers a proven legacy photo revision only through a fresh paid selection", () => {
     const row = { ...summary("legacy"), aiUsed: true, photoCheck: true };
     expect(canFillDraft(row)).toBe(false);
