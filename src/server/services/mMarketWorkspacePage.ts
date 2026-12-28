@@ -155,6 +155,22 @@ async function readSnapshotWorkspacePage(scope: Scope, input: WorkspacePageInput
     toMatch,
     pending,
   } = result;
+  if (input.filter === "photoCheck") {
+    const key = (p: (typeof visible)[number]) =>
+      summaries.get(p.productId)?.coverKey ?? "sku:" + p.productId;
+    const sizes = new Map<string, number>();
+    for (const p of visible) sizes.set(key(p), (sizes.get(key(p)) ?? 0) + 1);
+    for (const p of visible) {
+      const row = summaries.get(p.productId);
+      const coverCount = sizes.get(key(p)) ?? 1;
+      if (row && coverCount > 1) summaries.set(p.productId, { ...row, coverCount });
+    }
+    visible.sort(
+      (a, b) =>
+        sizes.get(key(b))! - sizes.get(key(a))! ||
+        (sizes.get(key(a))! > 1 ? key(a).localeCompare(key(b)) : 0),
+    );
+  }
   const page = Math.min(input.page, Math.max(1, Math.ceil(visible.length / input.pageSize)));
   const rows = visible.slice((page - 1) * input.pageSize, page * input.pageSize).map((product) => ({
     product: productOf(product),

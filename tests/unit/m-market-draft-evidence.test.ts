@@ -658,3 +658,56 @@ it("removes location and product-kind suffixes while keeping a real wordmark", (
   expect(possibleBrand("Хомут пластиковый 5x400 CABLE TIE")).toBe("");
   expect(possibleBrand("Хомут пластиковый 5x400 ACME")).toBe("ACME");
 });
+
+describe("evidence for a short merchandise title", () => {
+  const terminal = {
+    type: "Клеммный блок",
+    category: "Клеммный распределительный блок",
+    model: "",
+    brand: "",
+    manufacturer: "",
+  };
+  it.each([
+    ["CE\n207\nUi 500V", false],
+    ["207 V", true],
+    ["207\n211", true],
+    ["211", true],
+  ])("requires a single literal module designation (%s)", (label, conflict) => {
+    const result = check("Кросс-модуль 207", { ...terminal, label });
+    expect(result.review.checks.some((c) => c.kind === "identity")).toBe(conflict);
+  });
+  it("keeps the full suffix and all independent checks", () => {
+    const heater = {
+      type: "нагревательный элемент",
+      category: "Погружной ТЭН",
+      description: "Металлический трубчатый нагревательный элемент с выводами",
+      label: "WNA-35/2",
+      model: "WNA-35/2",
+      manufacturer: "",
+      brand: "",
+    };
+    expect(check("ТЭН WNA-35/2", heater).review.checks).toEqual([]);
+    expect(check("ТЭН WNA-35/3", heater).review.checks.map((c) => c.kind)).toContain("model");
+    expect(
+      check("ТЭН WNA-35/2", { ...heater, overlay: "watermark" }).review.checks.map((c) => c.kind),
+    ).toEqual(["watermark"]);
+    expect(
+      check("ТЭН WNA-35/2", {
+        ...heater,
+        description: "Керамический нагреватель",
+      }).review.checks.map((c) => c.kind),
+    ).toContain("identity");
+  });
+  it("does not erase an unreadable dimension after identifying a door bolt", () => {
+    const bolt = {
+      ...terminal,
+      type: "задвижка дверная",
+      category: "дверная задвижка",
+      label: "",
+      description: "Накладная задвижка с ригелем",
+    };
+    expect(check("Шпингалет накладной 120*40мм", bolt).review.checks.map((c) => c.kind)).toEqual([
+      "unreadable",
+    ]);
+  });
+});

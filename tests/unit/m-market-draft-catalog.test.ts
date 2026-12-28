@@ -497,3 +497,21 @@ it("requires use-specific photo evidence for conduit and filters", () => {
   expect(filter("Сетчатый фильтр для воды")).toBe(3104);
   expect(filter("Сетчатый фильтр для топлива")).toBeUndefined();
 });
+
+it("uses corroborated leaf hints without treating all heaters as water heater parts", () => {
+  const o = {
+    type: "Нагревательный элемент",
+    category: "Нагревательный элемент водонагревателя",
+    description: "Металлический трубчатый нагревательный элемент с фланцем",
+  };
+  expect(observedApplianceCategory("ТЭН ABC-123/4", o)?.id).toBe(3016);
+  expect(observedApplianceCategory("ТЭН для духовки", o)).toBeNull();
+  expect(observedApplianceCategory("ТЭН ABC-123/4", { ...o, category: "Нагреватель" })).toBeNull();
+  expect(
+    proposeCatalogCategory(
+      "Нано-скотч двусторонний 2смХ2м XB2002",
+      "Нано-скотч",
+      "двусторонняя клейкая лента",
+    )?.id,
+  ).toBe(3212);
+});

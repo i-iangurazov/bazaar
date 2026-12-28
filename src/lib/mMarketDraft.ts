@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
-export const MMARKET_PHOTO_ANALYSIS_VERSION = 11;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 12;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
@@ -51,6 +51,10 @@ export type DraftSummary = {
   photoReanalysis?: boolean;
   canInspectPhoto?: boolean;
   photoCheck: boolean;
+  coverKey?: string;
+  coverCount?: number;
+  observedMark?: string;
+  expectedMark?: string;
   photoIssue?: DraftReview["checks"][number]["kind"];
   photoMissing?: boolean;
   thumbnail?: string | null;

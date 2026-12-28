@@ -105,11 +105,29 @@ export function corroboratesPhotoAlias(
   type: string,
   category: string,
   description = "",
+  label = "",
 ) {
   const name = normalize(title),
     prior = normalize(earlier),
     current = normalize(type),
     group = normalize(category);
+  const connector = /^бочонок нержавейка ([1-9]\d{1,2})\/\1 п\/п$/u.exec(name);
+  if (connector && prior === "штуцер переходной")
+    return (
+      current === "ниппель" &&
+      group === "резьбовой фитинг" &&
+      label.trim() === connector[1] &&
+      description.includes("наружной резьбой с обеих сторон")
+    );
+  if (/^бочонок желтый [1-9]\d{1,2}$/u.test(name) && prior === "штуцер")
+    return (
+      current === "ниппель" &&
+      group === "сантехнический ниппель" &&
+      !label &&
+      description.includes("наружной резьбой на обоих концах")
+    );
+  if (name === "веник" && prior === "метла")
+    return current === name && group === name && description.includes("хозяйственных веников");
   if (/^комб\. уголок с внут\. резьбой /u.test(name))
     return prior === "угольник" && current === "угольник с внутренней резьбой" && group === current;
   if (/^переход .+ [1-9]\d{0,2}\/[1-9]\d{0,2} п\/[пм]$/u.test(name))
@@ -172,6 +190,77 @@ export function corroboratesPhotoAlias(
     );
   if (/^шланг \d+ layflat$/u.test(name))
     return prior === "плоский рукав" && current === "шланг" && group === "плоский шланг";
+  return false;
+}
+
+// A loose label like “element” or “block” is not sufficient on its own.
+// Look for independent structural evidence or a literal designation on the cover.
+export function corroboratedPhotoKind(
+  title: string,
+  observation: { type: string; category: string; description: string; label: string },
+) {
+  const name = normalize(title);
+  const type = normalize(observation.type);
+  const category = normalize(observation.category);
+  const description = normalize(observation.description);
+  if (/(?:^| )(?:для|под|без|вместо|или|насадка|адаптер|ремкомплект)(?: |$)/u.test(name))
+    return false;
+  const code = /^кросс модуль ([1-9]\d{2,3})$/u.exec(name)?.[1];
+  if (
+    code &&
+    /^(?:клеммная колодка|клеммный блок)$/u.test(type) &&
+    /^клеммн(?:ая колодка|ый (?:распределительный )?блок)$/u.test(category)
+  ) {
+    const numbers = observation.label
+      .split(/[\r\n]/u)
+      .map((line) => line.trim())
+      .filter((line) => /^\d{3,4}$/u.test(line));
+    return numbers.length === 1 && numbers[0] === code;
+  }
+  if (/^тэн(?: |$)/u.test(name) && /^(?:погружной )?нагревательный элемент$/u.test(type)) {
+    const model = /^тэн ([a-z]{2,8}) ?(\d{2,6}\/\d{1,3})$/u.exec(name);
+    return (
+      !!model &&
+      normalize(observation.label) === model[1] + " " + model[2] &&
+      /^(?:погружной тэн|(?:тэн|нагревательный элемент) (?:для )?водонагревателя)$/u.test(
+        category,
+      ) &&
+      /(?:^| )трубчатый нагревательный элемент(?: |$)/u.test(description)
+    );
+  }
+  if (/^шпингалет накладной /u.test(name) && type === "задвижка дверная")
+    return (
+      category === "дверная задвижка" &&
+      description.includes("накладная") &&
+      description.includes("ригелем")
+    );
+  if (/^нано скотч двусторонний /u.test(name))
+    return type === "рулон двусторонней клейкой ленты" && category === "двусторонняя клейкая лента";
+  if (/^поплавок железный \d+$/u.test(name))
+    return (
+      type === "поплавковый датчик уровня" &&
+      category === type &&
+      description.startsWith("металлический поплавковый датчик уровня жидкости")
+    );
+  if (/^уголок пластик \d+ (?:45|90)гр\. .*ппр(?: |$)/u.test(name))
+    return (
+      type === "отвод" &&
+      category === "уголок для труб" &&
+      description.includes("пластиковый трубный уголок")
+    );
+  if (/^уголок (?:нержавейка|чугун|латунь) [1-9]\d{1,2} м\/м$/u.test(name))
+    return (
+      type === "угольник" &&
+      category === "угольник резьбовой" &&
+      description.includes("угловой соединительный фитинг с внутренней резьбой на двух концах")
+    );
+  if (/^пробка радиаторная глухая (?:левая|правая)$/u.test(name))
+    return (
+      type === "резьбовая заглушка" &&
+      category === "заглушка резьбовая" &&
+      description.includes("герметичного закрытия резьбового отверстия") &&
+      !/сквозн|проходн/u.test(description)
+    );
   return false;
 }
 

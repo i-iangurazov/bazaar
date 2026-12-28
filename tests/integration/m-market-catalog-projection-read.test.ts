@@ -32,6 +32,100 @@ describeDb("MMarket projected catalog reads", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it("counts shared covers inside the filtered scope before pagination without combining variants", async () => {
+    const { org, store, product, adminUser } = await seedBase({ plan: "ENTERPRISE" });
+    const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };
+    await prisma.mMarketBranchMapping.create({
+      data: { orgId: org.id, storeId: store.id, mmarketBranchId: "101" },
+    });
+    const ids = [];
+    for (const [sku, url] of [
+      ["WRENCH-A", "shared"],
+      ["WRENCH-B", "other"],
+      ["WRENCH-C", "shared"],
+    ] as const) {
+      const row = await prisma.product.create({
+        data: {
+          organizationId: org.id,
+          name: sku,
+          sku,
+          photoUrl: "https://example.invalid/" + url + ".jpg",
+          unit: product.unit,
+          baseUnitId: product.baseUnitId,
+          storeProducts: { create: { organizationId: org.id, storeId: store.id, isActive: true } },
+        },
+      });
+      ids.push(row.id);
+    }
+    await createDrafts(scope, ids);
+    await prisma.mMarketDraft.updateMany({
+      where: { productId: { in: ids } },
+      data: {
+        review: {
+          brand: "",
+          makerSource: "",
+          categoryHint: "",
+          checks: [
+            { kind: "identity", title: "Wrench", photo: "Tool" },
+            { kind: "rating", title: "8 mm", photo: "21 mm" },
+          ],
+        },
+      },
+    });
+    const projectionId = (await startCatalogProjection(scope, { runImmediately: false })).active!
+      .id;
+    await runMMarketCatalogProjectionJob({ jobId: projectionId });
+    const snapshot = await readCatalogPage(scope, { status: "all", page: 1, pageSize: 25 });
+    const choices = [
+      (
+        await readCatalogSelection(scope, {
+          action: "prepare",
+          snapshotId: snapshot.snapshotId,
+          filters: { status: "all" },
+        })
+      ).scope!,
+      (await readCatalogProjectionSelection(scope, projectionId, { status: "all" }, "prepare"))
+        .scope!,
+    ];
+    for (const [index, choice] of choices.entries()) {
+      const read = (page: number, search = "") => {
+        const request: WorkspacePageInput = {
+          selection: {
+            ...(index ? { projection: true as const } : {}),
+            snapshotId: index ? projectionId : snapshot.snapshotId,
+            selectionId: choice.selectionId,
+            count: choice.count,
+            filter: choice.filters,
+          },
+          page,
+          pageSize: 1,
+          filter: "photoCheck",
+          search,
+          checkpoint: [],
+          failures: [],
+        };
+        return index
+          ? readProjectionWorkspacePage(scope, projectionId, request)
+          : readWorkspacePage(scope, request);
+      };
+      const first = await read(1);
+      expect(first.total).toBe(3);
+      expect(first.rows).toHaveLength(1);
+      expect(first.rows[0].row).toMatchObject({
+        coverCount: 2,
+        photoIssue: "rating",
+        expectedMark: "8 mm",
+        observedMark: "21 mm",
+      });
+      expect([first.rows[0].product.sku, (await read(2)).rows[0].product.sku].sort()).toEqual([
+        "WRENCH-A",
+        "WRENCH-C",
+      ]);
+      expect((await read(3)).rows[0].row?.coverCount).toBeUndefined();
+      expect((await read(1, "WRENCH-C")).rows[0].row?.coverCount).toBeUndefined();
+    }
+  });
+
   it("preserves filtered counts and exact workspace membership across indexed and snapshot readers", async () => {
     const { org, store, product, adminUser, managerUser } = await seedBase({ plan: "ENTERPRISE" });
     const scope = { organizationId: org.id, userId: adminUser.id, storeIds: null };

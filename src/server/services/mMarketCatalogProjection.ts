@@ -107,7 +107,7 @@ export const catalogProjectionScopeHash = (scope: Scope) =>
   createHash("sha256")
     .update(
       JSON.stringify([
-        "repeat-v3",
+        "repeat-v4",
         scope.organizationId,
         scope.storeIds === null ? null : sortedStores(scope),
       ]),
@@ -1618,6 +1618,7 @@ export async function cleanupExpiredCatalogProjections(now = new Date(), limit =
 const workspaceOrder = Prisma.sql`"sortName","sortSku","productId"`;
 type WorkspaceInput = WorkspacePageInput | WorkspaceActionInput;
 type WorkspaceRender = {
+  coverCount?: number;
   payload: MarketRow;
   effectiveMatch: MatchRecord | null;
   unavailable: boolean;
@@ -1894,7 +1895,10 @@ const viewProduct = (payload: MarketRow, unavailable: boolean) => ({
 });
 const viewRow = (r: WorkspaceRender) => ({
   product: viewProduct(r.payload, r.unavailable),
-  row: r.payload.draftSummary ?? null,
+  row:
+    r.coverCount && r.coverCount > 1 && r.payload.draftSummary
+      ? { ...r.payload.draftSummary, coverCount: r.coverCount }
+      : (r.payload.draftSummary ?? null),
   hint: r.effectiveMatch ?? null,
   issue: r.issue ?? null,
 });
@@ -2000,6 +2004,12 @@ export async function readProjectionWorkspacePage(
   const total = Number(stats.total);
   const page = Math.min(input.page, Math.max(1, Math.ceil(total / input.pageSize)));
   const boundedSearch = directPage && !complementPage && input.search.trim();
+  // Rank within the actual filtered scope before slicing. Never use shared images
+  // as product identity, and never include a hidden SKU in the displayed count.
+  const groupCovers = input.filter === "photoCheck";
+  const order = groupCovers
+    ? Prisma.sql`"coverCount" DESC, CASE WHEN "coverCount" > 1 THEN "coverKey" END,`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<WorkspaceRender[]>`
     ${
       boundedSearch
@@ -2007,14 +2017,24 @@ export async function readProjectionWorkspacePage(
         : directPage
           ? Prisma.sql`WITH`
           : Prisma.sql`${cte},`
-    } page_rows AS MATERIALIZED (
+    } candidates_page AS (
       ${boundedSearch ? Prisma.sql`SELECT * FROM candidates` : (complementPage ?? directPage ?? Prisma.sql`SELECT "productId","sortName","sortSku","effectiveMatch",unavailable,issue FROM visible`)}
-      ORDER BY ${workspaceOrder} LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}
+    ), page_rows AS MATERIALIZED (
+      ${
+        groupCovers
+          ? Prisma.sql`SELECT g.* FROM (SELECT b.*,count(*) OVER (PARTITION BY b."coverKey")::int AS "coverCount"
+        FROM (SELECT c.*, coalesce(d.payload->'draftSummary'->>'coverKey', 'sku:'||c."productId") AS "coverKey"
+        FROM candidates_page c JOIN "MMarketCatalogReadRow" d
+        ON d."generationId"=${generation.id} AND d."productId"=c."productId") b) g`
+          : Prisma.sql`SELECT * FROM candidates_page`
+      }
+      ORDER BY ${order} ${workspaceOrder} LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}
     )
     SELECT d.payload,coalesce(v."effectiveMatch",d."matchRecord") AS "effectiveMatch",v.unavailable,v.issue
+      ${groupCovers ? Prisma.sql`,v."coverCount"` : Prisma.empty}
     FROM page_rows v JOIN "MMarketCatalogReadRow" d
       ON d."generationId"=${generation.id} AND d."productId"=v."productId"
-    ORDER BY v."sortName",v."sortSku",v."productId"
+    ORDER BY ${order} v."sortName",v."sortSku",v."productId"
   `;
   await assertCurrentView(scope, generation);
   return {

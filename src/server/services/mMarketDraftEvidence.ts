@@ -8,7 +8,7 @@ import {
   type DraftReview,
 } from "@/lib/mMarketDraft";
 import { normalizeSpecLabel } from "./mMarketCatalogFields";
-import { matchPhotoProductKind } from "./mMarketPhotoIdentity";
+import { corroboratedPhotoKind, matchPhotoProductKind } from "./mMarketPhotoIdentity";
 
 export const draftObservation = draftPhotoObservation;
 
@@ -736,7 +736,7 @@ export function reconcileDraft(
         (sameType(name, o.category) && categoryTerms(o.category).length === 1));
     if (
       !o.type ||
-      !sameFamily ||
+      (!sameFamily && !corroboratedPhotoKind(name, o)) ||
       (purpose(name) && purpose(o.type) && !overlaps(purpose(name), purpose(o.type))) ||
       (form(name) && form(o.type) && form(name) !== form(o.type))
     )

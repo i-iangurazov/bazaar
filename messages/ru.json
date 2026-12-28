@@ -2302,6 +2302,9 @@
     "applyCategory": "Подтвердить категорию · {count}",
     "openPhoto": "Открыть фото",
     "recheckPhoto": "Перепроверить фото с ИИ",
+    "marks": "В карточке {expected} · На фото {observed}",
+    "seen": "На фото {observed}",
+    "sharedCover": "Одно фото на {count} SKU",
     "photoIssues": {
       "rating": "Сверить размер или номинал",
       "model": "Сверить модель",

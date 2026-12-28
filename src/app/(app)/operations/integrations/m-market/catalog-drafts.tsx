@@ -1936,7 +1936,10 @@ function DraftWorkspace({
         <div className="grid min-w-0 flex-1 gap-1 text-sm sm:grid-cols-2 sm:items-center sm:gap-4">
           <div className="min-w-0 break-words font-medium">
             {p.name}
-            <span className="block text-xs font-normal text-muted-foreground">{p.sku}</span>
+            <span className="block text-xs font-normal text-muted-foreground">
+              {p.sku}
+              {row?.coverCount ? " · " + t("sharedCover", { count: row.coverCount }) : null}
+            </span>
           </div>
           <div className="min-w-0 break-words text-muted-foreground">
             {issue ? (
@@ -1960,12 +1963,18 @@ function DraftWorkspace({
             ) : row.photoMissing ? (
               t("photoMissing")
             ) : row.photoCheck ? (
-              <span className="inline-flex flex-wrap items-baseline gap-x-2">
+              <span className="flex min-w-0 flex-col">
                 <span className="font-medium text-foreground">
                   {row.photoIssue ? t(`photoIssues.${row.photoIssue}`) : t("photoCheck")}
                 </span>
-                {row.difference ? (
-                  <span className="text-xs tabular-nums">{row.difference}</span>
+                {row.observedMark ? (
+                  <span className="text-xs tabular-nums">
+                    {row.expectedMark
+                      ? t("marks", { expected: row.expectedMark, observed: row.observedMark })
+                      : t("seen", { observed: row.observedMark })}
+                  </span>
+                ) : row.expectedMark || row.difference ? (
+                  <span className="text-xs tabular-nums">{row.expectedMark || row.difference}</span>
                 ) : null}
               </span>
             ) : row.categoryCheck ? (

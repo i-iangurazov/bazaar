@@ -734,6 +734,12 @@ function observedCategory(text: string, type: string, hint: string) {
     )
   )
     return catalogCategory("Комплектующие для смесителей", 3949);
+  if (
+    /^нано-скотч двусторонний /u.test(text) &&
+    (kind === "нано-скотч" || kind === "рулон двусторонней клейкой ленты") &&
+    group === "двусторонняя клейкая лента"
+  )
+    return catalogCategory("Скотч", 3212);
   const rule = observedFamilies.find(
     ([title, item, label]) => title.test(text) && item.test(kind) && label.test(group),
   );
@@ -750,6 +756,13 @@ export function observedApplianceCategory(
   const kind = photo.type.trim().toLowerCase();
   const hint = photo.category.trim().toLowerCase();
   const text = photo.description.toLowerCase();
+  if (
+    /^тэн [a-z]{2,8}\s*-\s*\d{2,6}\/\d{1,3}$/u.test(title) &&
+    /^(?:тэн|(?:трубчатый )?нагревательный элемент)$/u.test(kind) &&
+    /^(?:нагревательный элемент (?:для )?водонагревателя|тэн для водонагревателя)$/u.test(hint) &&
+    /трубчатый нагревательный элемент/u.test(text)
+  )
+    return catalogCategory("Аксессуары и расходники для водонагревателей", 3016);
   if (
     /^фильтр косой [1-9]\d{1,2}(?: желтый| латунь белый)$/u.test(title.replace(/ё/g, "е")) &&
     /^(?:косой |сетчатый )?фильтр$/u.test(kind) &&

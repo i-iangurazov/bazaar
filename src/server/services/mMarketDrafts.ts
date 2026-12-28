@@ -251,7 +251,15 @@ async function templates(organizationId: string, db: Prisma.TransactionClient = 
 function pendingCheck(draft: MMarketDraft) {
   if (!draft.review) return null;
   const evidence = draftReview.parse(draft.review);
-  return evidence.verified ? null : (evidence.checks[0] ?? null);
+  if (evidence.verified) return null;
+  // Show the most concrete discrepancy first, keeping every check in the editor.
+  return (
+    evidence.checks.find((c) => ["watermark", "overlayLogo", "overlayUnclear"].includes(c.kind)) ??
+    evidence.checks.find((c) => c.kind === "rating" || c.kind === "model") ??
+    evidence.checks.find((c) => c.kind === "brand" || c.kind === "maker" || c.kind === "color") ??
+    evidence.checks[0] ??
+    null
+  );
 }
 
 // AI and review must inspect the title that would actually be published.
@@ -387,6 +395,8 @@ const summary = (
   const categoryConflict =
     category && categoryConflictsWithProduct(category, listingName(draft, source), draft.type);
   const check = pendingCheck(draft);
+  const cover =
+    check && !stale ? (draft.photoUrls[0] ?? mMarketPhotoSources(source)[0]) : undefined;
   const canMatchCategory = !stale && !!proposeFromDraft(draft, source, options);
   const categoryGroup = categoryGroupFor(draft, stale, options, source, canMatchCategory);
   return {
@@ -397,6 +407,19 @@ const summary = (
     stale,
     photoCheck: !!check,
     ...(check ? { photoIssue: check.kind } : {}),
+    ...(check?.photo && check.photo.length <= 70 ? { observedMark: check.photo } : {}),
+    ...(check?.title &&
+    check.title.length <= 35 &&
+    ["model", "rating", "brand", "maker", "unreadable"].includes(check.kind)
+      ? { expectedMark: check.title }
+      : {}),
+    ...(cover && directMMarketPhoto(cover)
+      ? {
+          coverKey: createHash("sha256")
+            .update(JSON.stringify([draft.organizationId, cover]))
+            .digest("hex"),
+        }
+      : {}),
     photoMissing: !draft.photoUrls.length && !mMarketPhotoSources(source).some(directMMarketPhoto),
     difference:
       check?.photo && check.title.length + check.photo.length < 49
@@ -814,31 +837,6 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     categoryConflictsWithProduct(savedLeaf, source.name, initial.type)
       ? localCatalogCategory(source.name, initial.type)
       : null;
-  // Earlier automatic passes put threaded caps in the coupling family.
-  // Only migrate the exact automatic revision with its own saved observation.
-  const plug =
-    automaticAi &&
-    savedLeaf?.id === 3949 &&
-    previous?.filled?.includes("category") &&
-    previous.photoObservation?.type.trim().toLowerCase() === "заглушка" &&
-    previous.checks.length === 0 &&
-    initial.type.trim().toLowerCase() === "заглушка" &&
-    /^заглушка [мп] (?:ж[её]лтый|латунь) [1-9]\d{1,2}$/iu.test(source.name.trim()) &&
-    !/[›>]/u.test(source.category ?? "")
-      ? proposeCatalogCategory(source.name, initial.type, previous.photoObservation.category)
-      : null;
-  const correctedPlug = plug?.id === 3946 ? plug : null;
-  const canClassify =
-    !!correctedPlug ||
-    !!accessory ||
-    !initial.category ||
-    (draft
-      ? inheritedCategory(draft, source, options) ||
-        (automaticAi &&
-          !categoryId &&
-          initial.category === source.category?.trim() &&
-          !draftCategory(initial.category))
-      : !categoryId && !options.labels.has(initial.category));
   const content = { ...initial };
   let review = previous;
   let photoType = "";
@@ -866,6 +864,7 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
                   previous.photoObservation.type,
                   previous.photoObservation.category,
                   previous.priorObservation ? "" : previous.photoObservation.description,
+                  previous.photoObservation.label,
                 )))
           ) &&
           !(
@@ -949,6 +948,31 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     if (checks.length !== review.checks.length) review = { ...review, checks };
   }
   if (selected && review) review = checkSelectedBrand(initial.manufacturer, review);
+  // Earlier automatic passes put threaded caps in the coupling family.
+  // Only migrate the exact automatic revision with its own saved observation.
+  const plug =
+    automaticAi &&
+    savedLeaf?.id === 3949 &&
+    previous?.filled?.includes("category") &&
+    previous.photoObservation?.type.trim().toLowerCase() === "заглушка" &&
+    review?.checks.length === 0 &&
+    initial.type.trim().toLowerCase() === "заглушка" &&
+    /^заглушка [мп] (?:ж[её]лтый|латунь) [1-9]\d{1,2}$/iu.test(source.name.trim()) &&
+    !/[›>]/u.test(source.category ?? "")
+      ? proposeCatalogCategory(source.name, initial.type, previous.photoObservation.category)
+      : null;
+  const correctedPlug = plug?.id === 3946 ? plug : null;
+  const canClassify =
+    !!correctedPlug ||
+    !!accessory ||
+    !initial.category ||
+    (draft
+      ? inheritedCategory(draft, source, options) ||
+        (automaticAi &&
+          !categoryId &&
+          initial.category === source.category?.trim() &&
+          !draftCategory(initial.category))
+      : !categoryId && !options.labels.has(initial.category));
   const facts = localDraftFacts(source.name, canClassify ? { ...content, category: "" } : content);
   const declared =
     !review?.checks.length &&

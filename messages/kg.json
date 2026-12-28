@@ -2302,6 +2302,9 @@
     "applyCategory": "Категорияны ырастоо · {count}",
     "openPhoto": "Сүрөттү ачуу",
     "recheckPhoto": "Сүрөттү ЖИ менен кайра текшерүү",
+    "marks": "Карточкада {expected} · Сүрөттө {observed}",
+    "seen": "Сүрөттө {observed}",
+    "sharedCover": "{count} SKU үчүн бир сүрөт",
     "photoIssues": {
       "rating": "Өлчөмүн же номиналын текшерүү",
       "model": "Моделин текшерүү",

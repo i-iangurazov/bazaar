@@ -124,3 +124,23 @@ it("requires corroboration for the earlier alias and keeps contradictory fitting
     false,
   );
 });
+
+it("uses the actual printed size when reconciling earlier connector names", () => {
+  const test = (
+    name: string,
+    label: string,
+    description = "Деталь с наружной резьбой с обеих сторон",
+  ) =>
+    corroboratesPhotoAlias(
+      name,
+      "штуцер переходной",
+      "ниппель",
+      "резьбовой фитинг",
+      description,
+      label,
+    );
+  expect(test("Бочонок нержавейка 20/20 п/п", "20")).toBe(true);
+  expect(test("Бочонок нержавейка 15/15 п/п", "20")).toBe(false);
+  expect(test("Бочонок нержавейка 20/15 п/п", "20")).toBe(false);
+  expect(test("Бочонок нержавейка 20/20 п/п", "20", "Штуцер с наружной резьбой")).toBe(false);
+});

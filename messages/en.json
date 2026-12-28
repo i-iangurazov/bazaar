@@ -2302,6 +2302,9 @@
     "applyCategory": "Confirm category · {count}",
     "openPhoto": "Open photo",
     "recheckPhoto": "Recheck photo with AI",
+    "marks": "Listing {expected} · Photo {observed}",
+    "seen": "Photo shows {observed}",
+    "sharedCover": "Same photo on {count} SKUs",
     "photoIssues": {
       "rating": "Check size or rating",
       "model": "Check model",
