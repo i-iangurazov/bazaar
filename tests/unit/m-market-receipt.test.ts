@@ -92,6 +92,19 @@ describe("MMarket receipt projection", () => {
     expect(JSON.stringify(result)).not.toContain("private");
   });
 
+  it("keeps full counts and marks the summary as truncated without adding a fictitious warning", () => {
+    const summary = [{ code: "NO_CATEGORY_V2", products: 3 }, { truncated_groups: 2 }];
+    const result = projectMMarketReceipt(
+      {
+        ...receipt,
+        characteristics: { warnings_count: 9, products_with_warnings: 6, summary },
+      },
+      "PROD",
+    );
+    expect(result).toMatchObject({ warningCount: 9, productsWithWarnings: 6, truncated: true });
+    expect(result?.warnings).toHaveLength(1);
+  });
+
   it.each([
     null,
     { success: true },

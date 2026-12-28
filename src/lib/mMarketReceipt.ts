@@ -66,10 +66,9 @@ function projectWarning(value: unknown): MMarketImportWarning | null {
 
 // An accepted import is evidence of submission only. Totals are independent:
 // one product can trigger several warnings in the same or different groups.
-export function projectMMarketReceipt(
+export function parseMMarketReceipt(
   value: unknown,
-  environment: MMarketEnvironment,
-): MMarketImportReceipt | null {
+): Omit<MMarketImportReceipt, "environment"> | null {
   const body = record(value);
   const id = receiptCount(body?.import_log_id);
   if (
@@ -84,23 +83,54 @@ export function projectMMarketReceipt(
   const productsWithWarnings = receiptCount(diagnostics?.products_with_warnings);
   const summary = diagnostics?.summary;
   const warnings: MMarketImportWarning[] = [];
+  let truncated = false;
   if (body.characteristics !== undefined) {
     if (warningCount === null || productsWithWarnings === null || !Array.isArray(summary))
       return null;
-    for (const group of summary) {
+    if (
+      !diagnostics ||
+      Object.keys(diagnostics).some(
+        (key) => !["summary", "warnings_count", "products_with_warnings"].includes(key),
+      )
+    )
+      return null;
+    for (const [index, group] of summary.entries()) {
+      // Large imports end the summary with a count of omitted groups, not a warning.
+      const marker = record(group);
+      if (marker && "truncated_groups" in marker) {
+        const count = receiptCount(marker.truncated_groups);
+        if (
+          !count ||
+          count > warningCount ||
+          index === 0 ||
+          index !== summary.length - 1 ||
+          Object.keys(marker).length !== 1
+        )
+          return null;
+        truncated = true;
+        continue;
+      }
       const warning = projectWarning(group);
       if (!warning) return null;
       warnings.push(warning);
     }
   }
   return {
-    environment,
     importLogId: id,
     warningCount,
     productsWithWarnings,
     warnings,
     truncated:
-      warningCount !== null &&
-      warnings.reduce((total, warning) => total + warning.products, 0) < warningCount,
+      truncated ||
+      (warningCount !== null &&
+        warnings.reduce((total, warning) => total + warning.products, 0) < warningCount),
   };
+}
+
+export function projectMMarketReceipt(
+  value: unknown,
+  environment: MMarketEnvironment,
+): MMarketImportReceipt | null {
+  const receipt = parseMMarketReceipt(value);
+  return receipt && { environment, ...receipt };
 }

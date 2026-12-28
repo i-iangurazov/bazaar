@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { assertExternalProviderCallAllowed } from "@/server/config/runtime";
 import {
+  isMMarketAcceptance,
   MMARKET_IMPORT_ENDPOINTS,
   MMARKET_REQUEST_TIMEOUT_MS,
   MMarketRemoteError,
@@ -53,6 +54,37 @@ const mockResponse = (response: Response) => {
 };
 
 describe("MMarket import transport", () => {
+  it("accepts a shortened warning summary without resending the import", async () => {
+    const summary = [...importReceipt.characteristics.summary, { truncated_groups: 120 }];
+    const body = {
+      ...importReceipt,
+      characteristics: { summary, warnings_count: 724, products_with_warnings: 530 },
+    };
+    const send = mockResponse(Response.json(body));
+    await expect(sendMMarketPayload(request)).resolves.toEqual({ status: 200, body });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    [
+      [{ truncated_groups: 1 }],
+      [{ truncated_groups: 1 }, { code: "OTHER", products: 1 }],
+      [{ code: "OTHER", products: 1 }, { truncated_groups: -1 }],
+      [
+        { code: "OTHER", products: 1 },
+        { truncated_groups: 1, error: true },
+      ],
+      [{ code: "OTHER", products: 1 }, { truncated_groups: 1 }, { truncated_groups: 1 }],
+    ].map((summary) => ({ summary })),
+  )("rejects malformed truncation markers", ({ summary }) => {
+    expect(
+      isMMarketAcceptance({
+        ...importReceipt,
+        characteristics: { ...importReceipt.characteristics, summary },
+      }),
+    ).toBe(false);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -94,7 +126,10 @@ describe("MMarket import transport", () => {
 
   it("accepts the new import receipt and preserves characteristic warnings", async () => {
     const fetchMock = mockResponse(Response.json(importReceipt));
-    await expect(sendMMarketPayload(request)).resolves.toEqual({ status: 200, body: importReceipt });
+    await expect(sendMMarketPayload(request)).resolves.toEqual({
+      status: 200,
+      body: importReceipt,
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
