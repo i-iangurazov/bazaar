@@ -150,6 +150,7 @@ const resolveReportStoreScope = async (
 
 export const reportsRouter = router({
   enterMissingSalesCosts: reportsProcedure
+    .use(requirePermission("viewProductCost"))
     .input(z.object({ scope: salesReportSchema, costs: manualSalesCosts }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
