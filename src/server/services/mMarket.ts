@@ -1,3 +1,5 @@
+import { MMARKET_MODERATION_MAX_ROWS, validMMarketReceiptSku } from "@/lib/mMarketModeration";
+import { projectMMarketReceipt, receiptCount } from "@/lib/mMarketReceipt";
 import type { MMarketSellerSnapshot } from "@/lib/mMarketSeller";
 import {
   compareSellerCoverage,
@@ -11,6 +13,7 @@ import {
   type CatalogReason,
   type UnavailableSelection,
 } from "./mMarketDraftPreview";
+import { catalogUtcTimestamp } from "./mMarketCatalogProjection";
 import { mMarketSellingPrices } from "./mMarketSellingPrice";
 import {
   fingerprintMMarketPlan,
@@ -486,6 +489,8 @@ const decryptToken = (encrypted: string) => {
   const decrypted = Buffer.concat([decipher.update(fromBase64Url(dataPart)), decipher.final()]);
   return decrypted.toString("utf8");
 };
+
+export { decryptToken as decryptMMarketToken };
 
 const resolveStoredIntegrationStatus = (input: {
   hasToken: boolean;
@@ -1974,6 +1979,14 @@ export const runMMarketPreflight = async (
   return plan.preflight;
 };
 
+const historyScope = (accessibleStoreIds?: string[] | null) =>
+  accessibleStoreIds
+    ? Prisma.sql`AND "storeId" IN (${Prisma.join(accessibleStoreIds)})
+        AND jsonb_typeof("payloadStatsJson"->'catalogStoreIds') = 'array'
+        AND ("payloadStatsJson"->'catalogStoreIds') <> '[]'::jsonb
+        AND ("payloadStatsJson"->'catalogStoreIds') <@ ${JSON.stringify(accessibleStoreIds)}::jsonb`
+    : Prisma.empty;
+
 export const listMMarketExportJobs = async (
   organizationId: string,
   limit = 50,
@@ -1996,13 +2009,8 @@ export const listMMarketExportJobs = async (
   // The polling list needs counters, warnings and actionable errors only. Never
   // load the full catalog, worker lease or raw provider response into memory.
   // Enforce the same complete-scope rule as report download before pagination.
-  const scope = accessibleStoreIds
-    ? Prisma.sql`AND "storeId" IN (${Prisma.join(accessibleStoreIds)})
-        AND jsonb_typeof("payloadStatsJson"->'catalogStoreIds') = 'array'
-        AND ("payloadStatsJson"->'catalogStoreIds') <> '[]'::jsonb
-        AND ("payloadStatsJson"->'catalogStoreIds') <@ ${JSON.stringify(accessibleStoreIds)}::jsonb`
-    : Prisma.empty;
-  const jobs = await prisma.$queryRaw<HistoryEntry[]>`
+  const scope = historyScope(accessibleStoreIds);
+  const jobs = await prisma.$queryRaw<(HistoryEntry & { providerWarningCount: unknown })[]>`
     SELECT id, "storeId", environment::text AS environment, "createdAt", "finishedAt", "startedAt", status::text AS status,
       CASE WHEN jsonb_typeof("payloadStatsJson")='object' THEN
         jsonb_strip_nulls(jsonb_build_object(
@@ -2015,6 +2023,7 @@ export const listMMarketExportJobs = async (
           'branchNames', "payloadStatsJson"->'branchNames',
           'catalogStoreIds', "payloadStatsJson"->'catalogStoreIds'
         )) END AS "payloadStatsJson",
+      "payloadStatsJson"->'providerWarningCount' AS "providerWarningCount",
       CASE WHEN "errorReportJson" IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
         'reason', LEFT(COALESCE("errorReportJson"->>'reason',"errorReportJson"#>>'{error,message}'),160),
         'photoIssue', "errorReportJson"->'photoIssue',
@@ -2022,7 +2031,9 @@ export const listMMarketExportJobs = async (
       )) END AS "errorReportJson"
     FROM "MMarketExportJob" WHERE "orgId"=${organizationId} ${scope}
     ORDER BY "createdAt" DESC, id DESC LIMIT ${take}`;
-  return jobs.filter((job) => canReadMMarketReport(job.payloadStatsJson, accessibleStoreIds));
+  return jobs
+    .filter((job) => canReadMMarketReport(job.payloadStatsJson, accessibleStoreIds))
+    .map((job) => ({ ...job, providerWarningCount: receiptCount(job.providerWarningCount) }));
 };
 export function canReadMMarketReport(stats: unknown, allowed?: string[] | null) {
   const ids = asRecord(stats)?.catalogStoreIds;
@@ -2033,6 +2044,112 @@ export function canReadMMarketReport(stats: unknown, allowed?: string[] | null) 
       ids.every((id) => typeof id === "string" && allowed.includes(id)))
   );
 }
+
+// Never substitute the current product SKU. Older jobs recorded only product IDs,
+// so require every one to match the exact branch ledger timestamp of this import.
+async function getExportedSkus(
+  organizationId: string,
+  row: { exported: unknown; productCount: unknown; finishedAt: Date | null; storeIds: unknown },
+) {
+  const count = receiptCount(row.productCount);
+  if (
+    !count ||
+    count > MMARKET_MODERATION_MAX_ROWS ||
+    !Array.isArray(row.exported) ||
+    row.exported.length !== count
+  )
+    return null;
+  const byProduct = new Map<string, string | null>();
+  for (const pair of row.exported) {
+    if (!Array.isArray(pair)) return null;
+    const [id, sku] = pair;
+    if (
+      typeof id !== "string" ||
+      !id ||
+      byProduct.has(id) ||
+      (sku !== null && !validMMarketReceiptSku(sku))
+    )
+      return null;
+    byProduct.set(id, sku);
+  }
+  const legacy = [...byProduct].filter(([, sku]) => sku === null).map(([id]) => id);
+  if (legacy.length) {
+    if (
+      legacy.length !== count ||
+      !row.finishedAt ||
+      !Array.isArray(row.storeIds) ||
+      !row.storeIds.every((id) => typeof id === "string" && !!id)
+    )
+      return null;
+    const entries = await prisma.mMarketIncludedProduct.findMany({
+      where: {
+        orgId: organizationId,
+        productId: { in: legacy },
+        storeId: { in: row.storeIds },
+        lastExportedAt: row.finishedAt,
+        sentBranchId: { not: null },
+      },
+      select: { productId: true, sentSku: true, sentBranchId: true },
+    });
+    for (const { productId, sentSku, sentBranchId } of entries) {
+      const previous = byProduct.get(productId);
+      if (
+        !sentBranchId?.trim() ||
+        !validMMarketReceiptSku(sentSku) ||
+        (previous !== null && previous !== sentSku)
+      )
+        return null;
+      byProduct.set(productId, sentSku);
+    }
+  }
+  const skus = [...byProduct.values()].filter(validMMarketReceiptSku);
+  return new Set(skus).size === count ? skus : null;
+}
+
+// Read one receipt on demand. Keep the full product-results array off the
+// application server, and apply the very same multi-store scope as history.
+export async function getMMarketImportReceipt(
+  organizationId: string,
+  jobId: string,
+  accessibleStoreIds?: string[] | null,
+) {
+  if (accessibleStoreIds && !accessibleStoreIds.length) return null;
+  const scope = historyScope(accessibleStoreIds);
+  const [row] = await prisma.$queryRaw<
+    {
+      environment: MMarketEnvironment;
+      body: unknown;
+      storeIds: unknown;
+      productCount: unknown;
+      finishedAt: Date | null;
+      exported: unknown;
+    }[]
+  >`
+    SELECT environment::text AS environment, "responseJson"->'body' AS body, "finishedAt",
+      "payloadStatsJson"->'catalogStoreIds' AS "storeIds",
+      "payloadStatsJson"->'productCount' AS "productCount",
+      CASE WHEN jsonb_typeof("responseJson"->'productResults') = 'array' THEN (
+        SELECT jsonb_agg(jsonb_build_array(items.item->'productId', items.item->'sku'))
+        FROM (
+          SELECT item FROM jsonb_array_elements("responseJson"->'productResults') AS entries(item)
+          WHERE item->>'status' = 'exported' LIMIT ${MMARKET_MODERATION_MAX_ROWS + 1}
+        ) items
+      ) END AS exported
+    FROM "MMarketExportJob"
+    WHERE "orgId" = ${organizationId} AND id = ${jobId}
+      AND status IN ('DONE', 'COMPLETED_WITH_ERRORS') ${scope}
+    LIMIT 1`;
+  if (
+    !row ||
+    !canReadMMarketReport({ catalogStoreIds: row.storeIds }, accessibleStoreIds) ||
+    !isMMarketAcceptance(row.body)
+  )
+    return null;
+  const receipt = projectMMarketReceipt(row.body, row.environment);
+  if (!receipt) return null;
+  return { ...receipt, exportedSkus: await getExportedSkus(organizationId, row) };
+}
+
 export const getMMarketExportJob = async (
   organizationId: string,
   jobId: string,
@@ -2489,6 +2606,7 @@ export const runMMarketExportJob = async (
     });
 
     const exportedAt = new Date();
+    const sentSkus = new Map(plan.identities.map(({ productId, sku }) => [productId, sku]));
     const productResults = [
       ...plan.preflight.failedProducts.map((product) => ({
         productId: product.productId,
@@ -2499,7 +2617,7 @@ export const runMMarketExportJob = async (
       })),
       ...plan.exportedProductIds.map((productId) => ({
         productId,
-        sku: null,
+        sku: sentSkus.get(productId) ?? null,
         name: null,
         status: "exported",
         reason: null,
@@ -2525,6 +2643,8 @@ export const runMMarketExportJob = async (
           payloadStatsJson: toJson({
             ...completedPlan.payloadStats,
             httpStatus: remoteResult.status,
+            providerWarningCount:
+              projectMMarketReceipt(remoteResult.body, job.environment)?.warningCount ?? null,
           }),
           errorReportJson: completedWithErrors
             ? toJson({ ...completedPlan.errorReport, productResults })
@@ -2548,7 +2668,8 @@ export const runMMarketExportJob = async (
           skipDuplicates: true,
         });
         await tx.$executeRaw`UPDATE "MMarketIncludedProduct" AS i
-          SET "lastExportedAt"=${exportedAt},"sentSku"=x.sku,"sentBranchId"=x."branchId","updatedAt"=${exportedAt}
+          SET "lastExportedAt"=${catalogUtcTimestamp(exportedAt)},"sentSku"=x.sku,
+              "sentBranchId"=x."branchId","updatedAt"=${catalogUtcTimestamp(exportedAt)}
           FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) AS x("storeId" text,"productId" text,sku text,"branchId" text)
           WHERE i."orgId"=${job.orgId} AND i."storeId"=x."storeId" AND i."productId"=x."productId"`;
       }

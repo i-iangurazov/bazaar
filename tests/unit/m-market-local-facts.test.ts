@@ -18,6 +18,25 @@ const blank: DraftContent = Object.freeze({
 
 describe("MMarket local draft facts", () => {
   it.each([
+    [
+      "Кабель силовой ПВС 4х6мм ACME WIRE",
+      "Кабели провода",
+      "Кабель",
+      "ACME WIRE",
+      "Вариант ПВС 4х6мм",
+    ],
+    [
+      "Бокорезы (диагональные кусачки) 6’’ ACME",
+      "Плоскогубцы и пассатижи",
+      "Бокорезы",
+      "ACME",
+      "Размер 6’’",
+    ],
+    ["Колер голубой 140г ACME", "Строительные краски", "Колер", "ACME", "Вариант голубой 140г"],
+    ["Бита PH2x50мм ACME", "Биты", "Бита", "ACME", "Вариант PH2x50мм"],
+    ["Уровень строительный 600 мм ACME", "Строительные уровни", "Уровень", "ACME", "Размер 600 мм"],
+    ["Ножовка по дереву 450мм ACME", "Ручные ножовки", "Ножовка", "ACME", "Размер 450мм"],
+    ["Рулетка строительная 5м×19мм ACME", "Рулетки", "Рулетка", "ACME", "Размер 5м×19мм"],
     ["Прожектор 200w FAN", "Прожекторы", "Прожектор", "FAN", "Мощность 200w"],
     [
       "Трап металлический Villagio 70см",
@@ -45,6 +64,23 @@ describe("MMarket local draft facts", () => {
       expect(verifiedTitleDesignation(title, { ...content, manufacturer: "" })).toBe("");
     },
   );
+  it("keeps explicit weight and shade while the leaf is pending, never normalizing conflicts away", () => {
+    const item = { ...blank, type: "Колер", manufacturer: "ACME" };
+    expect(verifiedTitleDesignation("Колер бежевый 110г ACME", item)).toBe("Вариант бежевый 110г");
+    expect(verifiedTitleDesignation("Колер бежевый 110г ACME", { ...item, color: "Красный" })).toBe(
+      "",
+    );
+    expect(
+      verifiedTitleDesignation("Колер бежевый 110г ACME", { ...item, category: "Прожекторы" }),
+    ).toBe("");
+    expect(
+      verifiedTitleDesignation("Кисть 3 синяя ручка", {
+        ...item,
+        category: "Кисти",
+        type: "Кисть",
+      }),
+    ).toBe("");
+  });
   it("does not assign variants from ambiguous, unrelated or accessory titles", () => {
     const content = { ...blank, category: "Прожекторы", type: "Прожектор", manufacturer: "FAN" };
     expect(verifiedTitleDesignation("Прожектор 200W или 150W FAN", content)).toBe("");
@@ -85,6 +121,9 @@ describe("MMarket local draft facts", () => {
     ["Канал. Крестовина 75x50x50 90°", "Размер 75x50x50 90°"],
     ["ПП-Труба 50/250 (Оранж)", "Размер 50/250"],
     ["Канал. труба 50/1000", "Размер 50/1000"],
+    ["Канал. Заглушка 110 (сер) ПРИМЕР", "Размер 110"],
+    ["Канал. Переходник короткий 110х50 (сер) ПРИМЕР", "Размер 110х50"],
+    ["Коронка алмазная по керамике Ф60 ПРИМЕР", "Размер Ф60"],
     ["Труба ДУ20", "Размер ДУ20"],
     ["Фланец DN 50", "Размер DN 50"],
     ["Муфта диаметр 25 мм", "Размер диаметр 25 мм"],

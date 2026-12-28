@@ -10,6 +10,7 @@ import {
   MMarketLastSyncStatus,
 } from "@prisma/client";
 
+import { compareMMarketModerationCsv } from "@/lib/mMarketModeration";
 import { prisma } from "@/server/db/prisma";
 import { runJob } from "@/server/jobs";
 import {
@@ -19,6 +20,7 @@ import {
   getMMarketSettings,
   listMMarketExportJobs,
   getMMarketExportJob,
+  getMMarketImportReceipt,
   listMMarketProducts,
   requestMMarketExport as queueCatalog,
   runMMarketExportJob,
@@ -742,6 +744,106 @@ describeDb("m-market integration", () => {
     expect(await listMMarketExportJobs("other-organization")).toEqual([]);
   });
 
+  it("reads stored receipts only for the owning organization with access to all exported stores", async () => {
+    const { org, store, adminUser } = await prepareReadyMMarketData();
+    const other = await prisma.store.create({
+      data: { organizationId: org.id, name: "Second", code: "B" },
+    });
+    const both = [store.id, other.id];
+    const body = {
+      success: true,
+      import_log_id: 74,
+      import_status_url: "/api/crm/products/import-logs/74/",
+      characteristics: {
+        summary: [
+          { code: "NO_CATEGORY_V2", products: 2, merchant_category: "Биты", hint: "private" },
+        ],
+        warnings_count: 2,
+        products_with_warnings: 2,
+      },
+    };
+    const job = await prisma.mMarketExportJob.create({
+      data: {
+        orgId: org.id,
+        storeId: store.id,
+        environment: "DEV",
+        status: "COMPLETED_WITH_ERRORS",
+        requestedById: adminUser.id,
+        requestIdempotencyKey: "stored-receipt",
+        payloadStatsJson: { catalogStoreIds: both, warningCount: 1 },
+        responseJson: { httpStatus: 200, body, productResults: [{ sku: "private" }] },
+      },
+    });
+    const [summary] = await listMMarketExportJobs(org.id, 50, both);
+    expect(summary.providerWarningCount).toBeNull();
+    expect(summary).not.toHaveProperty("responseJson");
+    expect(await getMMarketImportReceipt(org.id, job.id, [])).toBeNull();
+    expect(await getMMarketImportReceipt(org.id, job.id, [store.id])).toBeNull();
+    expect(await getMMarketImportReceipt("other-org", job.id, both)).toBeNull();
+    const result = await getMMarketImportReceipt(org.id, job.id, both);
+    expect(result).toMatchObject({
+      environment: "DEV",
+      importLogId: 74,
+      warningCount: 2,
+      productsWithWarnings: 2,
+      warnings: [{ merchantCategory: "Биты", products: 2 }],
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
+    await prisma.mMarketExportJob.update({ where: { id: job.id }, data: { status: "FAILED" } });
+    expect(await getMMarketImportReceipt(org.id, job.id, both)).toBeNull();
+  });
+
+  it("reconstructs legacy SKUs only from the same receipt timestamp and exact exported set", async () => {
+    const { org, store, adminUser, product } = await prepareReadyMMarketData();
+    const finishedAt = new Date("2026-12-10T13:05:07.718Z");
+    const body = {
+      success: true,
+      import_log_id: 91,
+      import_status_url: "/api/crm/products/import-logs/91/",
+    };
+    const productResults = [
+      { productId: product.id, status: "exported", sku: null },
+      { productId: "not-sent", status: "skipped", sku: "ignore" },
+    ];
+    const job = await prisma.mMarketExportJob.create({
+      data: {
+        orgId: org.id,
+        storeId: store.id,
+        environment: "DEV",
+        status: "DONE",
+        finishedAt,
+        requestedById: adminUser.id,
+        requestIdempotencyKey: "legacy-receipt",
+        payloadStatsJson: { catalogStoreIds: [store.id], productCount: 1 },
+        responseJson: { httpStatus: 200, body, productResults },
+      },
+    });
+    const read = async () =>
+      (await getMMarketImportReceipt(org.id, job.id, [store.id]))?.exportedSkus;
+    expect(await read()).toBeNull();
+    const where = { orgId: org.id, productId: product.id, storeId: store.id };
+    await prisma.mMarketIncludedProduct.updateMany({
+      where,
+      data: { lastExportedAt: finishedAt, sentSku: "00097", sentBranchId: "branch-main" },
+    });
+    expect(await read()).toEqual(["00097"]);
+    await prisma.mMarketIncludedProduct.updateMany({
+      where,
+      data: { lastExportedAt: new Date(finishedAt.getTime() + 1) },
+    });
+    expect(await read()).toBeNull();
+    await prisma.mMarketIncludedProduct.updateMany({
+      where,
+      data: { lastExportedAt: finishedAt, sentBranchId: null },
+    });
+    expect(await read()).toBeNull();
+    await prisma.mMarketExportJob.update({
+      where: { id: job.id },
+      data: { payloadStatsJson: { catalogStoreIds: [store.id], productCount: 2 } },
+    });
+    expect(await read()).toBeNull();
+  });
+
   it("prevents second export request within the 15-minute cooldown window", async () => {
     const { org, adminUser } = await prepareReadyMMarketData();
 
@@ -936,17 +1038,35 @@ describeDb("m-market integration", () => {
       expect(results.filter((result) => result.status === "skipped")).toHaveLength(1);
       expect(refreshed.status).toBe(MMarketExportJobStatus.DONE);
       expect(refreshed.responseJson).toMatchObject({ httpStatus: 200, body: acknowledgement });
+      const [summary] = await listMMarketExportJobs(org.id);
+      expect(summary.providerWarningCount).toBe(1);
+      expect(summary).not.toHaveProperty("responseJson");
+      expect(await getMMarketImportReceipt(org.id, refreshed.id)).toMatchObject({
+        importLogId: 12345,
+        exportedSkus: [product.sku],
+        warnings: [{ value: "Чёрный", products: 1 }],
+      });
       expect(refreshed.errorReportJson).toBeNull();
-      expect(await prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } }))
-        .toMatchObject({ lastSyncStatus: MMarketLastSyncStatus.SUCCESS });
-      expect(await prisma.mMarketIncludedProduct.count({
-        where: { orgId: org.id, productId: product.id, sentSku: product.sku, lastExportedAt: { not: null } },
-      })).toBe(1);
-      expect(await Promise.all([
-        prisma.product.findUniqueOrThrow({ where: { id: product.id } }),
-        prisma.inventorySnapshot.findMany({ where: { productId: product.id } }),
-        prisma.storePrice.findMany({ where: { productId: product.id } }),
-      ])).toEqual(before);
+      expect(
+        await prisma.mMarketIntegration.findUniqueOrThrow({ where: { orgId: org.id } }),
+      ).toMatchObject({ lastSyncStatus: MMarketLastSyncStatus.SUCCESS });
+      expect(
+        await prisma.mMarketIncludedProduct.count({
+          where: {
+            orgId: org.id,
+            productId: product.id,
+            sentSku: product.sku,
+            lastExportedAt: { not: null },
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await Promise.all([
+          prisma.product.findUniqueOrThrow({ where: { id: product.id } }),
+          prisma.inventorySnapshot.findMany({ where: { productId: product.id } }),
+          prisma.storePrice.findMany({ where: { productId: product.id } }),
+        ]),
+      ).toEqual(before);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       if (previousSpecsEndpoint === undefined) {
@@ -1185,6 +1305,115 @@ describeDb("m-market integration", () => {
       } else {
         process.env.MMARKET_SPECS_KEYS_ENDPOINT_DEV = previousSpecsEndpoint;
       }
+    }
+  });
+
+  it("reconciles a mocked receipt, corrects the listing and revalidates a second full import", async () => {
+    const { org, store, product, adminUser, scope, content } = await prepareReadyMMarketData();
+    const sources = () =>
+      Promise.all([
+        prisma.product.findMany(),
+        prisma.inventorySnapshot.findMany(),
+        prisma.storePrice.findMany(),
+        prisma.storePriceTypes.findMany(),
+        prisma.productImage.findMany(),
+      ]);
+    const before = await sources();
+    let id = 180;
+    const provider = vi.fn(async (_url: unknown, _opts: RequestInit) => {
+      id++;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          import_log_id: id,
+          import_status_url: "/api/crm/products/import-logs/" + id + "/",
+          characteristics:
+            id === 181
+              ? {
+                  summary: [{ code: "VALUE_NOT_FOUND", products: 1 }],
+                  warnings_count: 1,
+                  products_with_warnings: 1,
+                }
+              : { summary: [], warnings_count: 0, products_with_warnings: 0 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", provider);
+    const action = { organizationId: org.id, storeId: store.id, actorId: adminUser.id };
+    const first = await requestMMarketExport({ ...action, requestId: "test-initial" });
+    await runMMarketExportJob({ jobId: first.job.id });
+    // The receipt and ledger must describe the same instant in every DB timezone.
+    const completed = await prisma.mMarketExportJob.findUniqueOrThrow({
+      where: { id: first.job.id },
+    });
+    const ledger = await prisma.mMarketIncludedProduct.findFirstOrThrow({
+      where: { orgId: org.id, productId: product.id },
+    });
+    expect(ledger.lastExportedAt).toEqual(completed.finishedAt);
+    const receipt = await getMMarketImportReceipt(org.id, first.job.id, [store.id]);
+    expect(receipt).toMatchObject({
+      importLogId: 181,
+      warningCount: 1,
+      exportedSkus: [product.sku],
+    });
+    const rejected = compareMMarketModerationCsv(
+      "sku,status,reason\n" + product.sku + ",rejected,Color",
+      receipt!.exportedSkus!,
+    );
+    expect(rejected.counts.rejected).toBe(1);
+    const draft = await readDraft(scope, product.id);
+    await editDraft(scope, {
+      productId: product.id,
+      hash: draft.hash,
+      revision: draft.revision,
+      categoryId: 4273,
+      content: { ...content, color: "Серый металлик" },
+    });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect((await runMMarketPreflight(org.id, store.id)).canExport).toBe(false);
+    // Only advance the test clock. The real 15-minute gate remains active.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 16 * 60 * 1000);
+      const snapshot = {
+        ...firstSnapshot(),
+        rows: [{ sku: product.sku, branch_id: "branch-main", quantity: 5, price: 1200 }],
+      };
+      const second = await requestMMarketExport({
+        ...action,
+        requestId: "test-correction",
+        snapshot,
+      });
+      expect(second.job.status).toBe("QUEUED");
+      await runMMarketExportJob({ jobId: second.job.id });
+      expect(provider).toHaveBeenCalledTimes(2);
+      const payloads = provider.mock.calls.map(
+        ([, options]) => JSON.parse(String(options.body)).products,
+      );
+      expect(payloads[1]).toMatchObject([
+        { sku: product.sku, price: 1200, stock: [{ branch_id: "branch-main", quantity: 5 }] },
+      ]);
+      expect(JSON.stringify(payloads[1])).toContain("Серый металлик");
+      expect(JSON.stringify(payloads[0])).not.toContain("Серый металлик");
+      const revised = await getMMarketImportReceipt(org.id, second.job.id, [store.id]);
+      expect(revised).toMatchObject({
+        importLogId: 182,
+        warningCount: 0,
+        exportedSkus: [product.sku],
+      });
+      expect(
+        compareMMarketModerationCsv(
+          "sku,status\n" + product.sku + ",approved",
+          revised!.exportedSkus!,
+        ).counts.accepted,
+      ).toBe(1);
+      expect(
+        (await getMMarketImportReceipt(org.id, first.job.id, [store.id]))?.exportedSkus,
+      ).toEqual([product.sku]);
+      expect(await sources()).toEqual(before);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

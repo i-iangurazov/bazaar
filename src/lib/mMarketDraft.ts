@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
-export const MMARKET_PHOTO_ANALYSIS_VERSION = 2;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 3;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
@@ -71,7 +71,9 @@ export const draftReview = z
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),
     brand: z.string().max(250),
     makerSource: z.string().max(500),
-    makerKind: z.enum(["label-brand", "label-manufacturer", "source-manufacturer"]).optional(),
+    makerKind: z
+      .enum(["label-brand", "label-manufacturer", "source-manufacturer", "source-brand"])
+      .optional(),
     categoryHint: z.string().max(250),
     checks: z
       .array(

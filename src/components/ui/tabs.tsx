@@ -78,7 +78,7 @@ export const TabsTrigger = React.forwardRef<HTMLButtonElement, TabsTriggerProps>
         data-state={isActive ? "active" : "inactive"}
         tabIndex={tabIndex ?? (isActive ? 0 : -1)}
         className={cn(
-          "es-tabs__tab relative inline-flex min-h-10 shrink-0 items-center justify-center border-b-2 border-transparent px-0 text-sm font-medium text-muted-foreground transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
+          "es-tabs__tab relative inline-flex min-h-10 shrink-0 items-center justify-center border-b-2 border-transparent px-1.5 text-sm font-medium text-muted-foreground transition motion-reduce:transition-none focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
           isActive
             ? "border-primary bg-transparent text-primary shadow-none"
             : "hover:text-foreground",

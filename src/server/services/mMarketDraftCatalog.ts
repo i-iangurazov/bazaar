@@ -32,6 +32,7 @@ export const catalogCategory = (name: string, id?: number | null) => {
 // Keep explicit per-listing choices, never import a path from the label alone.
 const ambiguous = new Set(
   [
+    "Инструменты",
     "Электрика",
     "Освещение",
     "Тройники",
@@ -108,6 +109,72 @@ type CatalogFamily = [RegExp, RegExp, number, string];
 // A precise product name can identify a leaf even before a type has been
 // entered. An existing type must still agree. Accessories need their own leaf.
 const explicitFamilies: CatalogFamily[] = [
+  [
+    /^(?:смеситель для (?:ванн(?:ы|ой)|душа|кухни|раковины|мойки|умывальника)|кухонный смеситель)(?: |$)(?!.*(?:запчаст|ремкомплект|картридж|запасн|адаптер))/u,
+    /^(?:кухонный |однорычажный |двухвентильный )?смеситель(?: для (?:ванн(?:ы|ой)|душа|кухни|раковины|мойки|умывальника))?$/u,
+    3944,
+    "Смесители",
+  ],
+  [
+    /^(?:рулетка (?:строительная|измерительная)|строительная рулетка)(?: |$)(?!.*(?:чехол|футляр|лазерн))/u,
+    /^(?:строительная |измерительная )?рулетка(?: строительная| измерительная)?$/u,
+    3926,
+    "Рулетки",
+  ],
+  [
+    /^(?:шпатель (?:фасадный|малярный|зубчатый)|(?:резиновый|фасадный|малярный|зубчатый) шпатель)(?: |$)(?!.*(?:кухонн|кондитер|медицин|косметич))/u,
+    /^(?:резиновый |фасадный |малярный |зубчатый )?шпатель(?: малярный| фасадный| зубчатый)?$/u,
+    3923,
+    "Шпатели",
+  ],
+  [
+    /^(?:стамеска (?:столярная|по дереву)|столярная стамеска)(?: |$)/u,
+    /^(?:столярная )?стамеска(?: столярная| по дереву)?$/u,
+    3921,
+    "Стамески",
+  ],
+  [
+    /^(?:уровень строительный|строительный уровень)(?: |$)/u,
+    /^(?:строительный )?уровень(?: строительный)?$/u,
+    3927,
+    "Строительные уровни",
+  ],
+  [
+    /^(?:мультиметр|индикаторная отвертка|тестер напряжения|индикатор напряжения)(?: |$)(?!.*(?:чехол|щуп|держатель|запчаст))/u,
+    /^(?:мультиметр|индикаторная отвертка|отвертка-индикатор|тестер напряжения|индикатор напряжения)$/u,
+    4563,
+    "Мультиметры и электрические тестеры",
+  ],
+  [
+    /^(?:перчатки|рукавицы) (?:рабочие|строительные|защитные|сварочные)(?: |$)/u,
+    /^(?:рабочие |строительные |защитные |сварочные )?(?:перчатки|рукавицы)(?: рабочие| строительные| защитные| сварочные)?$/u,
+    4575,
+    "Перчатки и рукавицы",
+  ],
+  [
+    /^(?:(?:универсальный )?силикон(?:овый)? герметик|герметик (?:акриловый|силиконовый|полиуретановый))(?: |$)(?!.*(?:авто|двигател|шин |пистолет|удалител|очистител))/u,
+    /^(?:силиконовый |акриловый |полиуретановый )?герметик$/u,
+    4572,
+    "Герметики и клеи",
+  ],
+  [
+    /^холодная сварка (?:клей|эпоксидная)(?: |$)/u,
+    /^(?:холодная сварка|(?:эпоксидный )?клей)$/u,
+    4572,
+    "Герметики и клеи",
+  ],
+  [
+    /^(?:насос циркуляционный|циркуляционный насос)(?: |$)(?!.*(?:авто|двигател|масл|топлив|посудомоеч|стиральн|ремкомплект))/u,
+    /^(?:насос циркуляционный|циркуляционный насос|водяной насос)$/u,
+    3931,
+    "Водяные насосы",
+  ],
+  [
+    /^(?:длинногубцы|тонкогубцы)(?:\(| |$)/u,
+    /^(?:длинногубцы|тонкогубцы|плоскогубцы с удлиненными губками)$/u,
+    3919,
+    "Плоскогубцы и пассатижи",
+  ],
   [
     /^(?:(?:силовой|электрический|установочный|монтажный) (?:кабель|провод)|(?:кабель|провод) (?:силовой|электрический|установочный|монтажный|ввг(?:[- ]?нг)?|апунп|пвс|шввп|нум|nym))(?: |$)(?!.*(?:удлинител|наконечник|гильз|скоб|крепеж|переходник))/u,
     /^(?:(?:силовой|электрический|установочный|монтажный) )?(?:кабель|провод)(?: (?:силовой|электрический|установочный|монтажный))?$/u,
@@ -357,8 +424,12 @@ export function localCatalogCategory(title: string, type: string) {
 // A broad family word (e.g. a cosmetic mask) must not match unrelated protective equipment.
 const indexed = new Map<string, Array<{ c: DraftCategory; terms: string[] }>>();
 for (const c of draftCategories) {
-  // The new electrical leaves require the precise contextual rules above.
-  if (requiresCategoryContext(c.name) || [4555, 4556, 4557, 4558, 4559].includes(c.id)) continue;
+  // Cross-department names require precise contextual rules above.
+  if (
+    requiresCategoryContext(c.name) ||
+    [4555, 4556, 4557, 4558, 4559, 4563, 4567, 4572, 4575].includes(c.id)
+  )
+    continue;
   const terms = categoryTerms(c.name);
   if (!terms.length) continue;
   const group = indexed.get(terms[0]) ?? [];
@@ -375,7 +446,55 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
     leaf && compatibleHint(leaf, title, type, hint) ? leaf : null;
   const sewer = sewerCategory(text, type, hint);
   if (sewer !== undefined) return sewer;
+  if (
+    /^(?:пена клей|клей-пена) [а-яa-z0-9-]+$/u.test(text) &&
+    /^(?:пена|клей-пена)$/iu.test(type.trim()) &&
+    /^клей-пена$/iu.test(hint.trim())
+  )
+    return catalogCategory("Герметики и клеи", 4572);
+  // Short-form PP drain pipe: require all three signals, including the
+  // diameter/length series. Never route a pressure pipe or a generic "ПП".
+  // https://mmarket.kg/product/truba-kanalizatsionnaia-naruzhnaia-tebo-pp-rastrubnaia-s-koltsom-110-kh-500-mm-stenka-34/
+  if (
+    /^пп-труба (?:50|75|110|160)\/(?:250|500|1000|2000|3000) \((?:оранж|оранжевый|сер|серый)\)(?: [а-яa-z]{3,24})?$/u.test(
+      text,
+    ) &&
+    !/(?:кабел|вентиляц|напор|водопровод|ппр|ppr|газ|электр)/u.test(text) &&
+    /^полипропиленовая труба$/iu.test(type.trim()) &&
+    /^(?:канализационн(?:ая|ые) )?труб[аы]$/iu.test(hint.trim())
+  )
+    return catalogCategory("Сифоны, трапы, донные клапаны", 3946);
+  // Short titles such as "Индикатор" and "Перчатки" cross departments.
+  // Require a precise, independently observed use before resolving them.
+  if (
+    /^индикатор [a-zа-я]+-?\d{3,}(?: |$)/u.test(text) &&
+    /^индикатор(?: напряжения)?$/iu.test(type.trim()) &&
+    /^индикатор напряжения$/iu.test(hint.trim())
+  )
+    return catalogCategory("Мультиметры и электрические тестеры", 4563);
+  if (
+    /^перчатк[аи] /u.test(text) &&
+    !/медицин|бокс|спорт|садов|хозяйств|зимн/u.test(text) &&
+    /^перчатк[аи]$/iu.test(type.trim()) &&
+    /^(?:рабочие перчатки|перчатки рабочие)$/iu.test(hint.trim())
+  )
+    return catalogCategory("Перчатки и рукавицы", 4575);
+  // MMarket sells inline ball valves under this leaf, including threaded
+  // valves. Require a plumbing connection and the recognized valve type.
+  // https://mmarket.kg/product/kran-sharovoi-s-termometrom-priamoi-tebo-vnnar-1-chernaia-babochka/
+  if (
+    /^кран (?:разъем \d{1,3} \(американка\)|(?:кредит|шаровой|шаровый|водопроводный) \d{1,3}[мп]\/\d{1,3}[мп](?: оригинал| эконом)?)$/u.test(
+      text,
+    ) &&
+    /^кран$/iu.test(type.trim()) &&
+    /^(?:шаров[оы]й кран|кран шаров[оы]й)$/iu.test(hint.trim())
+  )
+    return catalogCategory("Комплектующие для смесителей", 3949);
   const explicit = explicitCategory(text, type);
+  // A bare "клей" is also a stationery leaf. A specific construction
+  // adhesive in the title and product type takes precedence over that word.
+  if (explicit?.id === 4572 && /^холодная сварка /u.test(text) && /^клей$/iu.test(hint.trim()))
+    return explicit;
   if (explicit !== undefined) return supported(explicit);
   // Published mounting foam in this channel uses the insulation-material leaf.
   // Examples: Strong Fix A1 and Maximum 2в1 (public MMarket product pages).
@@ -439,6 +558,8 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   // term therefore identifies a complete, much smaller candidate set.
   const candidates = [...seen].flatMap((term) => indexed.get(term) ?? []);
   const matches = candidates.filter(({ terms, c }) => {
+    // The generic “tools” leaf is automotive. A ruler is not an auto part.
+    if (c.id === 2941 && !/(?:автомобил|автосервис|автоинструмент|для авто(?: |$))/u.test(text)) return false;
     if (exactHint && exactHint.id !== c.id) return false;
     if (/^(?:аксессуары|расходники|комплектующие|запчасти) /iu.test(c.name)) return false;
     if (c.id === 3903 || (c.id === 3904 && !/бур по (?:бетону|камню|кирпичу)/u.test(text)))

@@ -152,6 +152,7 @@ export const mMarketDraftRouter = router({
           targets,
           brand: z.string().trim().min(1).max(250),
           manufacturer: manufacturerInput,
+          useBrand: z.literal(true).optional(),
           confirmed: z.literal(true),
           references: z
             .array(

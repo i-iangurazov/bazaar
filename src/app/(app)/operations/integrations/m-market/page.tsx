@@ -31,9 +31,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { IconButton } from "@/components/ui/icon-button";
+import { ImportReview } from "./import-review";
 import { FormActions, FormGrid } from "@/components/form-layout";
 import { useConfirmDialog } from "@/components/ui/use-confirm-dialog";
-import { IntegrationsIcon } from "@/components/icons";
+import { IntegrationsIcon, ViewIcon, DownloadIcon } from "@/components/icons";
 
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
@@ -233,6 +235,7 @@ const MMarketSettingsPage = () => {
   };
 
   const c = useTranslations("mMarketDrafts.channel");
+  const [reviewJob, setReviewJob] = useState<string>();
   const [tab, setTab] = useState<string>();
   const current = tab ?? (settingsQuery.data?.integration.configured ? "catalog" : "connection");
   if (!canView) {
@@ -268,6 +271,13 @@ const MMarketSettingsPage = () => {
   return (
     <div className="space-y-6">
       {confirmDialog}
+      {reviewJob ? (
+        <ImportReview
+          jobId={reviewJob}
+          canLookup={canEdit}
+          onClose={() => setReviewJob(undefined)}
+        />
+      ) : null}
       <PageHeader compactMobile title={t("title")} />
       <MarketplacePlanNotice canManage={role === "ADMIN"} />
       <TabsList aria-label={t("title")}>
@@ -555,7 +565,6 @@ const MMarketSettingsPage = () => {
       ) : (
         <Card>
           <CardContent className="pt-4">
-            {" "}
             <div>
               <p className="mb-2 text-sm font-medium text-foreground">{t("history.title")}</p>
               {jobsQuery.isLoading ? (
@@ -566,71 +575,86 @@ const MMarketSettingsPage = () => {
               ) : jobsQuery.error ? (
                 <QueryErrorState error={jobsQuery.error} onRetry={() => void jobsQuery.refetch()} />
               ) : jobsQuery.data?.length ? (
-                <div className="bazaar-admin-table-shell">
-                  <div className="bazaar-admin-table-scroll">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>{t("history.columns.createdAt")}</TableHead>
-                          <TableHead>{t("history.columns.status")}</TableHead>
-                          <TableHead>{t("history.columns.summary")}</TableHead>
-                          <TableHead>{t("history.columns.actions")}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {jobsQuery.data.map((job) => {
-                          const stats =
-                            job.payloadStatsJson &&
-                            typeof job.payloadStatsJson === "object" &&
-                            !Array.isArray(job.payloadStatsJson)
-                              ? (job.payloadStatsJson as Record<string, unknown>)
-                              : {};
-                          const productCount =
-                            typeof stats.productCount === "number" ? stats.productCount : 0;
-                          const storeName =
-                            stats.branchNames && typeof stats.branchNames === "string"
-                              ? stats.branchNames
-                              : typeof stats.storeName === "string" && stats.storeName.trim()
-                                ? stats.storeName
-                                : job.storeId || "-";
-                          const summaryText = t("history.summary", { products: productCount });
+                <ul className="divide-y divide-border">
+                  {jobsQuery.data.map((job) => {
+                    const stats =
+                      job.payloadStatsJson &&
+                      typeof job.payloadStatsJson === "object" &&
+                      !Array.isArray(job.payloadStatsJson)
+                        ? (job.payloadStatsJson as Record<string, unknown>)
+                        : {};
+                    const productCount =
+                      typeof stats.productCount === "number" ? stats.productCount : 0;
+                    const storeName =
+                      stats.branchNames && typeof stats.branchNames === "string"
+                        ? stats.branchNames
+                        : typeof stats.storeName === "string" && stats.storeName.trim()
+                          ? stats.storeName
+                          : job.storeId || "-";
+                    const summaryText = t("history.summary", { products: productCount });
 
-                          return (
-                            <TableRow key={job.id}>
-                              <TableCell className="text-xs text-muted-foreground">
-                                {formatDateTime(job.createdAt, locale)}
-                              </TableCell>
-                              <TableCell>
-                                <Badge variant={statusBadgeVariant(job.status)}>
-                                  {t(`history.status.${job.status}`)}
-                                </Badge>
-                                <MarketplaceSubscriptionFailure report={job.errorReportJson} />
-                                <MMarketPhotoIssue report={job.errorReportJson} />
-                              </TableCell>
-                              <TableCell className="text-xs text-muted-foreground">
-                                {`${summaryText} - ${storeName}`}
-                              </TableCell>
-                              <TableCell>
-                                {job.errorReportJson ? (
-                                  <a
-                                    className="text-xs font-medium text-primary underline-offset-2 hover:underline"
-                                    href={`/api/m-market/jobs/${job.id}/error-report`}
-                                  >
-                                    {t("history.downloadError")}
-                                  </a>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">
-                                    {t("history.noError")}
-                                  </span>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </div>
+                    const sent =
+                      job.status === MMarketExportJobStatus.DONE ||
+                      job.status === MMarketExportJobStatus.COMPLETED_WITH_ERRORS;
+                    const date = formatDateTime(job.createdAt, locale);
+                    return (
+                      <li
+                        key={job.id}
+                        className="flex items-start gap-2 py-4 sm:items-center sm:gap-5"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="text-sm font-medium">{summaryText}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {date} ·{" "}
+                              {t(
+                                job.environment === "DEV"
+                                  ? "connection.envDev"
+                                  : "connection.envProd",
+                              )}
+                            </span>
+                          </div>
+                          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                            {storeName}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={statusBadgeVariant(job.status)}>
+                              {t(`history.status.${job.status}`)}
+                            </Badge>
+                            {job.providerWarningCount ? (
+                              <Badge variant="warning">
+                                {t("review.count", { count: job.providerWarningCount })}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {job.status === MMarketExportJobStatus.TIMED_OUT ? (
+                            <p className="text-sm">{t("history.timedOutHint")}</p>
+                          ) : null}
+                          <MarketplaceSubscriptionFailure report={job.errorReportJson} />
+                          <MMarketPhotoIssue report={job.errorReportJson} />
+                        </div>
+                        <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+                          {sent ? (
+                            <IconButton
+                              icon={ViewIcon}
+                              label={t("review.title") + " · " + date}
+                              variant="secondary"
+                              onClick={() => setReviewJob(job.id)}
+                            />
+                          ) : null}
+                          {job.errorReportJson ? (
+                            <IconButton
+                              icon={DownloadIcon}
+                              label={t("history.downloadError")}
+                              variant="ghost"
+                              href={`/api/m-market/jobs/${job.id}/error-report`}
+                            />
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               ) : (
                 <div className="bazaar-admin-empty min-h-[8rem]">{t("history.empty")}</div>
               )}

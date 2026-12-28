@@ -7,11 +7,13 @@ import {
   readCatalogReviewPage,
   reviewPageSchema,
 } from "@/server/services/mMarketCatalogReview";
+import { lookupMMarketCharacteristics } from "@/server/services/mMarketCharacteristics";
 import { mMarketDraftRouter } from "./mMarketDrafts";
 import {
   getMMarketOverview,
   getMMarketSettings,
   getMMarketExportJob,
+  getMMarketImportReceipt,
   previewMMarketPhotos,
   listMMarketProductIds,
   listMMarketProducts,
@@ -367,6 +369,36 @@ export const mMarketRouter = router({
           input?.limit ?? 50,
           accessibleStoreIds,
         );
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  receipt: managerProcedure
+    .input(z.object({ jobId: z.string().min(1).max(128) }).strict())
+    .query(async ({ ctx, input }) => {
+      try {
+        const stores = await resolveCommerceAccessibleStoreIds(ctx.prisma, ctx.user);
+        return await getMMarketImportReceipt(ctx.user.organizationId, input.jobId, stores);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
+
+  // Opt-in only. Neither history polling nor editor hydration contacts the provider.
+  characteristics: catalogProcedure
+    .use(rateLimit({ windowMs: 60_000, max: 20, prefix: "mmarket-characteristics" }))
+    .input(
+      z
+        .object({
+          jobId: z.string().min(1).max(128),
+          categoryV2Id: z.number().int().positive().safe(),
+        })
+        .strict(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await lookupMMarketCharacteristics(ctx.user.organizationId, input);
       } catch (error) {
         throw toTRPCError(error);
       }

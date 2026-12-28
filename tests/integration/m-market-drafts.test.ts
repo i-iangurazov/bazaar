@@ -107,6 +107,68 @@ describeDb("MMarket private drafts", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("fills the exact category path and explicit specifications only in an untouched draft", async () => {
+    const { api, product, ids } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Инструмент для разметки",
+        category: "Строительство и ремонт > Измерительные инструменты > Линейки и угольники",
+        description:
+          "Производитель: ООО «Пример»\nТип товара: Инструмент\nЦвет: Чёрный\nМодель: DEMO-13",
+      },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    await api.prepare({ targets: [{ productId, revision: 1 }] });
+    const prepared = await api.get({ productId });
+    expect(prepared.content).toMatchObject({
+      category: "Линейки и угольники",
+      manufacturer: "ООО «Пример»",
+      type: "Инструмент",
+      color: "Чёрный",
+      model: "DEMO-13",
+    });
+    expect(prepared.review).toMatchObject({
+      makerKind: "source-manufacturer",
+      makerSource: "Производитель: ООО «Пример»",
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: prepared.revision }] })).toEqual({
+      created: 0,
+      updated: 0,
+      filled: 0,
+    });
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it("uses a declared brand in the isolated listing once, without reusing a title suffix as proof", async () => {
+    const { api, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Насос циркуляционный ACME 25-8-180",
+        description: "Бренд: ACME\nЦиркуляционный насос для замкнутого контура отопления.",
+      },
+    });
+    const before = await snapshot();
+    await api.prepare({ targets: [{ productId, revision: 0 }] });
+    const item = await api.get({ productId });
+    expect(item.content.manufacturer).toBe("ACME");
+    expect(item.review).toMatchObject({
+      makerKind: "source-brand",
+      brand: "ACME",
+      makerSource: "Бренд: ACME",
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: item.revision }] })).toEqual({
+      created: 0,
+      updated: 0,
+      filled: 0,
+    });
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
+  });
   it("recovers a proven legacy AI revision locally and keeps real photo conflicts and manual edits", async () => {
     const { api, product, org, ids, adminUser } = await setup();
     const productId = product.id;
@@ -229,7 +291,7 @@ describeDb("MMarket private drafts", () => {
     });
     expect(stored.review).toMatchObject({
       aiRevision: 2,
-      analysisVersion: 2,
+      analysisVersion: 3,
       photoObservation: { brand: "ORIO", label: "ORIO A-5007" },
     });
     expect((await api.preview()).passed).toBe(1);
@@ -1064,6 +1126,15 @@ describeDb("MMarket private drafts", () => {
     });
     expect(all.find((r) => r.productId === productIds[4])?.manufacturer).toBe("Existing");
     expect(all.find((r) => r.productId === productIds[2])?.manufacturer).toBe("");
+    const branded = { ...request, targets: [targets[2]], useBrand: true as const };
+    await expect(api.confirmManufacturer(branded)).rejects.toThrow();
+    const verified = { ...branded, manufacturer: "NORTH" };
+    expect(await api.confirmManufacturer(verified)).toEqual({ updated: 1 });
+    await expect(api.confirmManufacturer(verified)).rejects.toThrow();
+    expect(
+      (await prisma.mMarketDraft.findFirstOrThrow({ where: { productId: productIds[2] } }))
+        .makerConfirmation,
+    ).toMatchObject({ kind: "confirmed-brand", brand: "NORTH", by: adminUser.id });
     expect(await snapshot()).toEqual(before);
     expect(fetch).not.toHaveBeenCalled();
   });

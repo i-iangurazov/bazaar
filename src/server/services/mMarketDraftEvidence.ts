@@ -137,7 +137,7 @@ const modelKey = (v: string) =>
 const codeIn = (text: string) =>
   Array.from(
     normalize(text).matchAll(
-      /(?<![\p{L}\d])[a-zа-я]{1,10}\d*[a-zа-я]*-?\d{2,}[a-zа-я\d]*(?:-[a-zа-я\d]+)*(?![\p{L}\d])/gu,
+      /(?<![\p{L}\d])[a-zа-я]{1,10}\d*[a-zа-я]*-?\d{2,}[a-zа-я\d]*(?:-[a-zа-я\d]+)*(?:\/\d+)?(?![\p{L}\d/])/gu,
     ),
   )
     .map((m) => m[0].toUpperCase())
@@ -339,6 +339,158 @@ function declaredTradeBrand(label: string) {
       )?.[1]
       ?.trim() ?? ""
   );
+}
+
+// An explicit product declaration is independent of the recognition hint.
+// A bare title suffix or the same suffix repeated in a legacy review isn't proof.
+export function declaredProductBrand(
+  source: {
+    name: string;
+    description: string | null;
+    attributeValues: { key: string; value: unknown }[];
+  },
+  content: Pick<Observation, "model" | "type" | "category" | "color">,
+  hint: string,
+) {
+  const declarations = new Map<string, { brand: string; citation: string }>();
+  const record = (brand: string, citation: string) => {
+    if (
+      !validTradeBrand(brand, content) ||
+      citation.length > 500 ||
+      !/^[\p{L}\d][\p{L}\d &.’'-]{1,60}$/u.test(brand) ||
+      /(?:^| )(?:или|для|аналог|совместим\p{L}*|or|for|and|и|не|not)(?: |$)/iu.test(brand)
+    )
+      return false;
+    declarations.set(normalize(brand), { brand, citation });
+    return true;
+  };
+  for (const { key, value } of source.attributeValues) {
+    if (!/^(?:бренд|торговаямарка|brand|brandname|trademark)$/u.test(normalizeSpecLabel(key)))
+      continue;
+    if (typeof value !== "string" || !record(value.trim(), key + ": " + value.trim())) return;
+  }
+  for (const text of [source.name, source.description ?? ""]) {
+    for (const part of text.split(/[;|\n\r]/u)) {
+      const line = part.trim();
+      if (!/^(?:бренд|торговая марка|brand|trademark|trade mark)\s*[:：]/iu.test(line)) continue;
+      const value = declaredTradeBrand(line);
+      if (!value || !line.endsWith(value) || !record(value, line)) return;
+    }
+  }
+  if (declarations.size !== 1) return;
+  const [declaration] = declarations.values();
+  if (
+    hint &&
+    normalize(hint) !== normalize(declaration.brand) &&
+    !sameTransliteratedBrand(hint, declaration.brand)
+  )
+    return;
+  return declaration;
+}
+
+type DeclaredField = "type" | "color" | "manufacturer" | "model";
+const sourceLabels = new Map<string, DeclaredField>([
+  ["типтовара", "type"],
+  ["типизделия", "type"],
+  ["producttype", "type"],
+  ["цвет", "color"],
+  ["цветтовара", "color"],
+  ["color", "color"],
+  ["colour", "color"],
+  ["модель", "model"],
+  ["модельтовара", "model"],
+  ["model", "model"],
+  ["modelnumber", "model"],
+  ["изготовитель", "manufacturer"],
+  ["производитель", "manufacturer"],
+  ["manufacturer", "manufacturer"],
+  ["manufacturername", "manufacturer"],
+  ["mmarketmanufacturer", "manufacturer"],
+]);
+
+// Use only explicit labels from the unchanged source. A variant, a partial
+// citation and a second, competing value are not disambiguated by row order.
+export function sourceSpecifications(
+  source: {
+    name: string;
+    description: string | null;
+    attributeValues: { key: string; value: unknown }[];
+  },
+  content: Pick<Observation, "model" | "type" | "category" | "color">,
+) {
+  const entries = new Map<DeclaredField, { value: string; citation: string } | null>();
+  const add = (label: string, raw: unknown) => {
+    const key = sourceLabels.get(normalizeSpecLabel(label));
+    if (!key) return;
+    const value = typeof raw === "string" ? redact(raw.trim()) : "";
+    const citation = label + ": " + value;
+    const previous = entries.get(key);
+    if (previous === null) return;
+    if (
+      value.length < 2 ||
+      value.length > 120 ||
+      citation.length > 500 ||
+      /(?:^|\s)(?:или|аналог|совместим\p{L}*|or|not|не|нет|без|разные|ассортимент|none|mixed|unknown|уточняется|отсутствует)(?:\s|$)|[<>;,|+\r\n]/iu.test(
+        value,
+      ) ||
+      (previous && normalize(previous.value) !== normalize(value))
+    ) {
+      entries.set(key, null);
+      return;
+    }
+    entries.set(key, { value, citation });
+  };
+  for (const attr of source.attributeValues) add(attr.key, attr.value);
+  for (const line of (source.description ?? "").split(/[;|\r\n]/u)) {
+    const pair = /^\s*([\p{L} _-]{2,45})\s*[:：]\s*(.*)$/u.exec(line);
+    if (pair) add(pair[1].trim(), pair[2]);
+  }
+  const result: {
+    type?: string;
+    color?: string;
+    model?: string;
+    producer?: string;
+    citation?: string;
+    makerDeclared: boolean;
+  } = {
+    makerDeclared: entries.has("manufacturer"),
+  };
+  const type = entries.get("type")?.value;
+  if (type && /^[\p{L} -]+$/u.test(type) && supported(source.name, type)) result.type = type;
+  const color = entries.get("color")?.value;
+  if (
+    color &&
+    /^[\p{L}]{3,24}(?:-[\p{L}]{3,24})?$/u.test(color) &&
+    !/^(?:любой|разноцвет|различн|случайн|микс|выбор|ассорти|random|various|multicolor)/iu.test(
+      color,
+    )
+  ) {
+    const titleColor = colorToken(source.name);
+    if (!titleColor || titleColor === colorToken(color)) result.color = color;
+  }
+  const model = entries.get("model")?.value;
+  if (
+    model &&
+    /^[\p{L}\d]+(?:[-.][\p{L}\d]+)*(?:\/\d+)?$/u.test(model) &&
+    /\d/u.test(model) &&
+    /\p{L}/u.test(model) &&
+    !ratings(model).size &&
+    !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|M|М|Ф|AC|DC)[-\s]*\d/iu.test(model) &&
+    codeIn(source.name).every((candidate) => modelKey(candidate) === modelKey(model))
+  ) {
+    result.model = model;
+  }
+  const maker = entries.get("manufacturer");
+  if (
+    maker &&
+    /^[\p{L}\d][\p{L}\d &.«»"’'-]+$/u.test(maker.value) &&
+    validTradeBrand(maker.value, { ...content, ...result }) &&
+    !/(?:^| )(?:для|for|and|и|страна|country)(?: |$)/iu.test(maker.value)
+  ) {
+    result.producer = maker.value;
+    result.citation = maker.citation;
+  }
+  return result;
 }
 
 function verifiedPhotoBrand(observation: Observation, label: string, title: string) {

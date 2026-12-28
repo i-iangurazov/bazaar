@@ -32,6 +32,7 @@ import {
 } from "./mMarketCatalogFields";
 import {
   catalogCategory,
+  catalogCategoryHint,
   draftCategories,
   localCatalogCategory,
   proposeCatalogCategory,
@@ -44,7 +45,13 @@ import {
   verifiedTitleDesignation,
 } from "./mMarketLocalFacts";
 import { publicDraftReference } from "./mMarketPublicReferences";
-import { possibleBrand, reconcileDraft, sameTransliteratedBrand } from "./mMarketDraftEvidence";
+import {
+  declaredProductBrand,
+  sourceSpecifications,
+  possibleBrand,
+  reconcileDraft,
+  sameTransliteratedBrand,
+} from "./mMarketDraftEvidence";
 import { suggestDraftContent } from "./mMarketDraftAi";
 import { normalizeProductImageUrl } from "./productImageStorage";
 import { directMMarketPhoto, mMarketPhotoSources } from "./mMarketPhotoSource";
@@ -638,7 +645,25 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
       for (const key of draftFields) {
         if (!content[key] && result.content[key]) content[key] = result.content[key];
       }
-      review = { ...previous, ...result.review, photoObservation: previous.photoObservation };
+      // Re-analysis cannot erase an earlier, distinct conflict carried over from a paid retry.
+      const retained = previous.checks.filter(
+        (check) =>
+          !(
+            check.kind === "identity" &&
+            check.title === source.name &&
+            check.photo === previous.photoObservation?.type
+          ) &&
+          !result.review.checks.some(
+            (next) =>
+              next.kind === check.kind && next.title === check.title && next.photo === check.photo,
+          ),
+      );
+      review = {
+        ...previous,
+        ...result.review,
+        checks: [...result.review.checks, ...retained].slice(0, 12),
+        photoObservation: previous.photoObservation,
+      };
       if (initial.manufacturer) {
         review.brand = previous.brand;
         review.makerSource = previous.makerSource;
@@ -672,14 +697,49 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
       }
     }
   }
+  // Older parsers cut the suffix from WNA-157/5. Only reconcile a literal
+  // three-way match of the source, saved observation and truncated prefix.
+  const serial = /^тэн (WNA-\d{2,4}\/\d{1,2})$/iu.exec(source.name.trim())?.[1];
+  if (
+    automaticAi &&
+    review &&
+    serial &&
+    (!content.model || content.model.toUpperCase() === serial.toUpperCase())
+  ) {
+    const checks = review.checks.filter(
+      (check) =>
+        !(
+          check.kind === "model" &&
+          check.title.toUpperCase() === serial.split("/")[0].toUpperCase() &&
+          check.photo.toUpperCase() === serial.toUpperCase()
+        ),
+    );
+    if (checks.length !== review.checks.length) review = { ...review, checks };
+  }
   const facts = localDraftFacts(source.name, canClassify ? { ...content, category: "" } : content);
+  const declared =
+    !review?.checks.length &&
+    (!content.manufacturer || !content.model || !content.color || !content.type)
+      ? sourceSpecifications(source, content)
+      : undefined;
   const ref = publicDraftReference(source.name, initial, barcodes?.map((b) => b.value) ?? []);
   for (const field of ["type", "model", "description", "color"] as const) {
     if (content[field]) continue;
-    if (review?.checks.length && !review.verified) continue;
+    if (review?.checks.length && !review.verified) {
+      // A missing or conflicting brand is not evidence against a size or colour
+      // explicitly stated in the title. Keep the check and exclude references.
+      if (
+        review.checks.every((check) => check.kind === "brand" || check.kind === "maker") &&
+        (field === "model" || field === "color") &&
+        facts[field]
+      )
+        content[field] = facts[field];
+      continue;
+    }
     // Retailer colors are offered alongside their sources for explicit review.
     const exact = field === "color" && ref?.colorSources ? "" : ref?.[field];
-    const value = exact || facts[field] || (field === "type" ? photoType : "");
+    const literal = field !== "description" ? declared?.[field] : undefined;
+    const value = exact || facts[field] || (field === "type" ? photoType : "") || literal;
     if (value && draftContent.shape[field].safeParse(value).success) content[field] = value;
   }
   let leaf = null;
@@ -698,10 +758,51 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
       );
       if (suggestion) leaf = suggestion;
     }
+    // Full category paths survive homonyms in other departments. A title
+    // classification that contradicts the source path needs a human decision.
+    const path = source.category?.trim() ?? "";
+    const sourceLeaf = /[›>]/u.test(path) ? catalogCategoryHint(path) : null;
+    if (sourceLeaf && !review?.checks.length) {
+      leaf = !leaf || leaf.id === sourceLeaf.id ? sourceLeaf : null;
+    }
     if (leaf) content.category = leaf.name;
   }
   const resolvedCategoryId = leaf?.id ?? categoryId;
-  if (automaticAi && review && !review.checks.length && !content.model) {
+  if (!content.manufacturer && !review?.checks.length && !review?.makerSource) {
+    if (declared?.producer && declared.citation) {
+      content.manufacturer = declared.producer;
+      review = {
+        categoryHint: "",
+        checks: [],
+        brand: "",
+        ...review,
+        makerSource: declared.citation,
+        makerKind: "source-manufacturer",
+      };
+    }
+    const declaration =
+      !declared?.makerDeclared &&
+      declaredProductBrand(source, content, review?.brand || possibleBrand(source.name));
+    if (declaration) {
+      content.manufacturer = declaration.brand;
+      review = {
+        categoryHint: "",
+        checks: [],
+        ...review,
+        brand: declaration.brand,
+        makerSource: declaration.citation,
+        makerKind: "source-brand",
+      };
+    }
+  }
+  if (
+    (automaticAi ||
+      review?.makerKind === "source-brand" ||
+      review?.makerKind === "source-manufacturer") &&
+    review &&
+    !review.checks.length &&
+    !content.model
+  ) {
     content.model = verifiedTitleDesignation(source.name, content, resolvedCategoryId);
   }
   const filled = draftFields.filter((key) => content[key] !== initial[key]);
@@ -1133,7 +1234,7 @@ export async function fillDraft(scope: Scope, target: Target) {
       proposalReview.checks.length < 12
     ) {
       proposalReview.checks.push({
-        kind: makerKind === "label-brand" ? "brand" : "maker",
+        kind: makerKind === "label-brand" || makerKind === "source-brand" ? "brand" : "maker",
         title: draft.manufacturer,
         photo: proposal.content.manufacturer,
       });
@@ -1214,6 +1315,7 @@ export async function confirmDraftManufacturer(
     brand: string;
     manufacturer: string;
     confirmed: true;
+    useBrand?: true;
     references?: { productId: string; sourceUrl: string; variant: string; color: string }[];
   },
   entry?: ReviewedCatalogueEntry,
@@ -1226,6 +1328,8 @@ export async function confirmDraftManufacturer(
   }
   const brand = draftBrandKey(input.brand),
     manufacturer = manufacturerInput.parse(input.manufacturer);
+  if (input.useBrand && (entry || input.references || draftBrandKey(manufacturer) !== brand))
+    throw conflict();
   const revisions = new Map(input.targets.map((t) => [t.productId, t.revision]));
   return prisma.$transaction(
     async (tx) => {
@@ -1328,6 +1432,7 @@ export async function confirmDraftManufacturer(
             by: scope.userId,
             at: at.toISOString(),
             ...(entry ? { catalogue: entry } : {}),
+            ...(input.useBrand ? { kind: "confirmed-brand" } : {}),
           },
         },
       });

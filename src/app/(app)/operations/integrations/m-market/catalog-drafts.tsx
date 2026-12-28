@@ -215,7 +215,17 @@ const resolvedByReference = (row: DraftSummary) =>
   !row.photoMissing &&
   row.missing.every((k) => k === "manufacturer" || (k === "color" && !!row.reference?.color));
 const lastDecision = ({ row, product }: Member) =>
-  resolvedByReference(row) && !blockedOffer(product);
+  (resolvedByReference(row) ||
+    (!row.reference &&
+      row.canConfirmMaker &&
+      !row.categoryCheck &&
+      !row.templateCheck &&
+      !row.photoMissing &&
+      !row.photoCheck &&
+      !row.difference &&
+      row.missing.length === 1 &&
+      row.missing[0] === "manufacturer")) &&
+  !blockedOffer(product);
 function BrandConfirmation({
   members,
   close,
@@ -242,15 +252,14 @@ function BrandConfirmation({
       Number(!!b[0].row.reference) - Number(!!a[0].row.reference) ||
       a[0].row.brand.localeCompare(b[0].row.brand),
   );
-  const [selectedGroup, setGroup] = useState(
-    () => choices.find(([, members]) => members[0].row.reference)?.[0] ?? "",
-  );
+  const [selectedGroup, setGroup] = useState(() => choices[0]?.[0] ?? "");
   const [manual, setManual] = useState("");
   const [checked, setChecked] = useState<string[]>([]);
   const group = groups.get(selectedGroup) ?? [];
   const brand = group[0]?.row.brand;
   const suggested = group[0]?.row.reference?.manufacturer;
-  const maker = suggested ?? manual;
+  const [useBrand, setUseBrand] = useState(false);
+  const maker = suggested ?? (useBrand ? (brand ?? "") : manual);
   const available = group.slice(0, draftBatchLimit);
   const selection = available.filter((m) => checked.includes(m.row.productId));
   const failed = mutation.isError;
@@ -261,6 +270,7 @@ function BrandConfirmation({
       await mutation.mutateAsync({
         brand,
         manufacturer: maker.trim(),
+        ...(useBrand ? { useBrand: true as const } : {}),
         confirmed: true,
         targets: selection.map((m) => asTarget(m.row)),
         ...(suggested
@@ -298,6 +308,7 @@ function BrandConfirmation({
             disabled={busy || failed}
             onValueChange={(v) => {
               setGroup(v);
+              setUseBrand(false);
               setManual("");
               setChecked([]);
             }}
@@ -326,17 +337,29 @@ function BrandConfirmation({
                   {t("manufacturer")} · <strong>{suggested}</strong>
                 </p>
               ) : (
-                <label className="block text-sm">
-                  {t("manufacturer")}
-                  <Input
-                    className="mt-1"
-                    value={maker}
-                    maxLength={250}
-                    disabled={busy || failed}
-                    placeholder={t("makerFromLabel")}
-                    onChange={(e) => setManual(e.target.value)}
-                  />
-                </label>
+                <>
+                  <label className="flex items-center gap-3 text-sm">
+                    <Checkbox
+                      disabled={busy || failed || !manufacturerInput.safeParse(brand).success}
+                      checked={useBrand}
+                      onCheckedChange={(value) => setUseBrand(value === true)}
+                    />
+                    {t("useBrand", { brand })}
+                  </label>
+                  {!useBrand ? (
+                    <label className="block text-sm">
+                      {t("manufacturer")}
+                      <Input
+                        className="mt-1"
+                        value={maker}
+                        maxLength={250}
+                        disabled={busy || failed}
+                        placeholder={t("makerFromLabel")}
+                        onChange={(e) => setManual(e.target.value)}
+                      />
+                    </label>
+                  ) : null}
+                </>
               )}
               {group.length > available.length ? (
                 <p className="text-xs text-muted-foreground">

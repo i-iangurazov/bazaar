@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   draftObservation,
+  declaredProductBrand,
+  sourceSpecifications,
   matchDraftCategory,
   reconcileDraft,
 } from "@/server/services/mMarketDraftEvidence";
@@ -20,6 +22,72 @@ const sample = {
 const check = (name: string, extra: Partial<typeof sample> = {}) =>
   reconcileDraft(name, ["Клапаны"], { ...sample, ...extra }, true);
 describe("MMarket evidence before draft fill", () => {
+  it("reads explicit product labels, omitting competing variants and unrelated descriptions", () => {
+    const spec = (description: string, attributeValues: { key: string; value: unknown }[] = []) =>
+      sourceSpecifications({ name: "Клапан VX-42", description, attributeValues }, sample);
+    expect(
+      spec("Производитель: ООО «Альфа»\nТип товара: Клапан\nМодель: VX-42", [
+        { key: "color", value: "Чёрный" },
+      ]),
+    ).toEqual({
+      producer: "ООО «Альфа»",
+      citation: "Производитель: ООО «Альфа»",
+      makerDeclared: true,
+      type: "Клапан",
+      model: "VX-42",
+      color: "Чёрный",
+    });
+    expect(spec("Страна-производитель: Китай\nДля модели: X-42\nЦвет ручки: Красный")).toEqual({
+      makerDeclared: false,
+    });
+    expect(
+      spec("Производитель: Китай\nМодель: VX-45\nЦвет: синий\nТип товара: Насос", [
+        { key: "цвет", value: "красный" },
+      ]),
+    ).toEqual({ makerDeclared: true });
+    expect(
+      spec("Manufacturer: NORTH\nИзготовитель: SOUTH\nМодель: IP67", [
+        { key: "color", value: ["red", "green"] },
+      ]),
+    ).toEqual({ makerDeclared: true });
+  });
+  it("requires a literal trade brand and rejects competing, generic or unsupported claims", () => {
+    const source = { name: "Клапан VX-42 ACME", description: null, attributeValues: [] };
+    const declared = (description: string | null, hint = "ACME") =>
+      declaredProductBrand({ ...source, description }, sample, hint);
+    expect(declared(null)).toBeUndefined();
+    expect(declared("Бренд: ACME")).toEqual({ brand: "ACME", citation: "Бренд: ACME" });
+    expect(
+      declaredProductBrand(
+        { ...source, attributeValues: [{ key: "brand", value: "ACME" }] },
+        sample,
+        "ACME",
+      )?.brand,
+    ).toBe("ACME");
+    expect(declared("Бренд: ACME", "OTHER")).toBeUndefined();
+    expect(declared("Бренд: ACME\nBrand: OTHER")).toBeUndefined();
+    expect(declared("Не бренд: ACME")).toBeUndefined();
+    expect(declared("Бренд: ACME или OTHER", "")).toBeUndefined();
+    expect(declared("Бренд: ППР", "")).toBeUndefined();
+  });
+  it("keeps slash suffixes when checking models on photos", () => {
+    const compare = (model: string) =>
+      check("ТЭН WNA-157/5", {
+        model,
+        label: model,
+        brand: "",
+        manufacturer: "",
+        rating: "",
+        type: "ТЭН",
+        category: "ТЭН",
+      }).review.checks;
+    expect(compare("WNA-157/5")).toEqual([]);
+    expect(compare("WNA-157/6")).toContainEqual({
+      kind: "model",
+      title: "WNA-157/5",
+      photo: "WNA-157/6",
+    });
+  });
   it("requires a unique configured match and handles plural, ё, lists and ambiguity", () => {
     expect(
       matchDraftCategory("Счётчик воды мокрый", "счетчик воды", "приборы", [
