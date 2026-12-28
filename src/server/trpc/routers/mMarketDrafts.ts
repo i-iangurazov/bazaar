@@ -1,3 +1,4 @@
+import { MMARKET_DRAFT_JOB_LIMIT } from "@/lib/mMarketDraftBatch";
 import { startDraftJob, readDraftJob, cancelDraftJob } from "@/server/services/mMarketDraftJobs";
 import { assertAiConsent } from "@/server/services/aiPrivacy";
 import { previewDraftCatalog } from "@/server/services/mMarketDraftPreview";
@@ -222,7 +223,7 @@ export const mMarketDraftRouter = router({
           targets: z
             .array(target)
             .min(1)
-            .max(2000)
+            .max(MMARKET_DRAFT_JOB_LIMIT)
             .refine((items) => new Set(items.map((item) => item.productId)).size === items.length),
           allowProvider: z.literal(true),
         })

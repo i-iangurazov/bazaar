@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as AiProvider from "@/server/services/aiProvider";
 import type * as ProductAiImages from "@/server/services/productAiImages";
+import { MMARKET_PHOTO_ANALYSIS_VERSION } from "@/lib/mMarketDraft";
 import { AI_PRIVACY_CONSENT_VERSION } from "@/lib/aiPrivacy";
 import { prisma } from "@/server/db/prisma";
 import { getLogger } from "@/server/logging";
@@ -267,6 +268,236 @@ describeDb("MMarket private drafts", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it("classifies by the stored type on the first replay even when the photo type is more specific", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Кран 15м/15п оригинал",
+        category: null,
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    await api.create(ids);
+    const before = await snapshot();
+    const photo = {
+      ...evidence,
+      category: "шаровой кран",
+      type: "шаровой кран с резьбой",
+      description: "Металлический кран с рычажной рукояткой для перекрытия воды в трубопроводе.",
+      color: "Серый",
+      brand: "",
+      manufacturer: "",
+      model: "",
+    };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId },
+      data: {
+        revision: 2,
+        aiAt: new Date(),
+        category: "",
+        categoryId: null,
+        type: "Кран",
+        manufacturer: "",
+        review: {
+          aiRevision: 2,
+          analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION - 1,
+          brand: "",
+          makerSource: "",
+          categoryHint: "шаровой кран",
+          checks: [],
+          photoObservation: photo,
+        },
+      },
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: 2 }] })).toMatchObject({
+      updated: 1,
+    });
+    const item = await api.get({ productId });
+    expect(item.categoryOption?.id).toBe(3949);
+    expect(item.content.type).toBe("Кран");
+    expect(await api.prepare({ targets: [{ productId, revision: item.revision }] })).toMatchObject({
+      updated: 0,
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("replays only the authorized automatic revision after an explicit brand assignment", async () => {
+    const { api, ids, product, adminUser } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Заглушка м желтый 15",
+        category: null,
+        photoUrl: "https://example.invalid/plug.png",
+        basePriceKgs: 103,
+      },
+    });
+    await api.create(ids);
+    const before = await snapshot();
+    const photo = {
+      ...evidence,
+      category: "Резьбовая заглушка",
+      type: "заглушка",
+      description: "Резьбовая сантехническая заглушка для закрытия отвода трубы.",
+      color: "Жёлтый",
+      manufacturer: "",
+      model: "",
+    };
+    const proof = {
+      kind: "selected-brand",
+      by: adminUser.id,
+      at: new Date().toISOString(),
+      brand: "ACME",
+      manufacturer: "Acme",
+    };
+    const prior = {
+      aiRevision: 2,
+      analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION - 1,
+      brand: "",
+      makerSource: "",
+      categoryHint: photo.category,
+      checks: [],
+      photoObservation: photo,
+      filled: ["category"],
+    };
+    const replace = async (extra: Prisma.MMarketDraftUpdateManyMutationInput) =>
+      prisma.mMarketDraft.updateMany({
+        where: { productId },
+        data: {
+          category: "Комплектующие для смесителей",
+          categoryId: 3949,
+          aiAt: new Date(),
+          updatedById: adminUser.id,
+          manufacturer: "Acme",
+          type: "Заглушка",
+          model: "",
+          revision: 3,
+          review: prior,
+          makerConfirmation: proof,
+          ...extra,
+        },
+      });
+    const run = (revision: number) => api.prepare({ targets: [{ productId, revision }] });
+    await replace({ revision: 4 });
+    expect(await run(4)).toMatchObject({ updated: 0 });
+    await replace({ makerConfirmation: { ...proof, by: "other" } });
+    expect(await run(3)).toMatchObject({ updated: 0 });
+    await replace({ review: { ...prior, checks: [{ kind: "rating", title: "15", photo: "25" }] } });
+    await run(3);
+    const disputed = await api.get({ productId });
+    expect(disputed.photoCheck).toBe(true);
+    expect(disputed.categoryOption?.id).toBe(3949);
+    await replace({});
+    expect(await run(3)).toMatchObject({ updated: 1 });
+    const result = await api.get({ productId });
+    expect(result.categoryOption?.id).toBe(3946);
+    expect(result.content.manufacturer).toBe("Acme");
+    expect(await run(result.revision)).toMatchObject({ updated: 0 });
+    const saved = await prisma.mMarketDraft.findFirstOrThrow({ where: { productId } });
+    expect(saved.makerConfirmation).toEqual(proof);
+    expect(saved.review).toMatchObject({ photoObservation: photo });
+    await replace({
+      review: { ...prior, photoObservation: { ...photo, brand: "Other", label: "Other" } },
+    });
+    await run(3);
+    const mismatch = await api.get({ productId });
+    expect(mismatch.content.manufacturer).toBe("Acme");
+    expect(mismatch.photoCheck).toBe(true);
+    const mismatchRow = await prisma.mMarketDraft.findFirstOrThrow({ where: { productId } });
+    expect(mismatchRow.review).toMatchObject({
+      checks: [{ kind: "brand", title: "Acme", photo: "Other" }],
+    });
+
+    expect(provider).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("uses the same observed category after recognition and on an unpaid local replay", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Индукционная плита 3500w S-211 ACME",
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    provider.mockResolvedValueOnce(
+      responseFor({
+        ...evidence,
+        category: "индукционная плитка",
+        type: "индукционная плитка",
+        description:
+          "Настольная индукционная плитка с гладкой стеклянной поверхностью и сенсорным управлением.",
+        color: "Чёрный",
+        manufacturer: "",
+        model: "S-211",
+        label: "ACME S-211 3500 W",
+        brand: "ACME",
+        rating: "3500 W",
+      }),
+    );
+    await api.fill({ productId, revision: 1, allowProvider: true });
+    const item = await api.get({ productId });
+    expect(item.categoryOption?.id).toBe(4553);
+    expect(item.photoCheck).toBe(false);
+    await prisma.mMarketDraft.updateMany({
+      where: { productId },
+      data: { category: "", categoryId: null },
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: item.revision }] })).toMatchObject({
+      updated: 1,
+    });
+    const result = await api.get({ productId });
+    expect(result.categoryOption?.id).toBe(4553);
+    expect(
+      await api.prepare({ targets: [{ productId, revision: result.revision }] }),
+    ).toMatchObject({ updated: 0 });
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
+  it("retains the source size but keeps a photographed diameter conflict out of the export", async () => {
+    const { api, ids, product } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Канал. Крестовина 50х50х50 90 градусов (сер) ACME",
+        photoUrl: "https://example.invalid/photo.jpg",
+        basePriceKgs: 103,
+      },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    provider.mockResolvedValueOnce(
+      responseFor({
+        ...evidence,
+        category: "Канализационная крестовина",
+        type: "Крестовина",
+        description: "Серая пластиковая крестовина для соединения канализационных труб.",
+        color: "Серый",
+        manufacturer: "",
+        model: "",
+        label: "DN 110x110x110x87°",
+        brand: "",
+      }),
+    );
+    await api.fill({ productId, revision: 1, allowProvider: true });
+    const result = await api.get({ productId });
+    expect(result.photoCheck).toBe(true);
+    expect(result.content.model).toBe("Размер 50х50х50 90 градусов");
+    expect((await api.preview()).passed).toBe(0);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
   it("saves an independent AI observation and produces a ready draft without changing goods", async () => {
     const { api, ids, product, org } = await setup();
     const productId = product.id;
@@ -308,7 +539,7 @@ describeDb("MMarket private drafts", () => {
     });
     expect(stored.review).toMatchObject({
       aiRevision: 2,
-      analysisVersion: 4,
+      analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION,
       photoObservation: { brand: "ORIO", label: "ORIO A-5007" },
     });
     expect((await api.preview()).passed).toBe(1);
@@ -381,6 +612,90 @@ describeDb("MMarket private drafts", () => {
     expect(changed.review?.checks.map((check) => check.kind)).toEqual(["identity"]);
     await api.edit({ ...replace, revision: 4, photoVerified: true });
     expect((await api.preview()).passed).toBe(1);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("offers one paid label check on a filled draft, preserving brand proof and the previous observation", async () => {
+    const { api, ids, org, product, adminUser } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        name: "Бур по бетону 6*300 ACME",
+        photoUrl: "https://example.invalid/marked.jpg",
+        basePriceKgs: 105,
+      },
+    });
+    await api.create(ids);
+    const proof = {
+      kind: "selected-brand",
+      brand: "ACME",
+      manufacturer: "Acme",
+      by: adminUser.id,
+      at: new Date().toISOString(),
+    };
+    const photo = {
+      type: "Бур по бетону",
+      category: "Буры",
+      label: "ACME",
+      color: "Серый",
+      description: "Бур по бетону с рабочим наконечником и спиральной канавкой.",
+      manufacturer: "",
+      model: "",
+      brand: "ACME",
+      makerSource: "",
+      rating: "",
+      overlay: "none",
+    };
+    const old = {
+      aiRevision: 2,
+      analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION,
+      brand: "ACME",
+      makerSource: "",
+      categoryHint: "Буры",
+      checks: [{ kind: "unreadable", title: "6×300", photo: "" }],
+      photoObservation: photo,
+    };
+    const where = { productId, organizationId: org.id };
+    const replace = (revision: number, review: typeof old) =>
+      prisma.mMarketDraft.updateMany({
+        where,
+        data: {
+          revision,
+          aiAt: new Date(),
+          review,
+          updatedById: adminUser.id,
+          manufacturer: "Acme",
+          makerConfirmation: proof,
+          category: "Буры",
+          type: photo.type,
+          color: photo.color,
+          model: "Размер 6×300",
+          description: photo.description,
+        },
+      });
+    await replace(4, old);
+    expect((await api.summaries(ids))[0].photoReanalysis).toBeUndefined();
+    await replace(3, { ...old, checks: [{ kind: "rating", title: "6×300", photo: "6×200" }] });
+    expect((await api.summaries(ids))[0].photoReanalysis).toBeUndefined();
+    await replace(3, old);
+    expect((await api.summaries(ids))[0]).toMatchObject({
+      photoReanalysis: true,
+      photoIssue: "unreadable",
+      missing: [],
+    });
+    const before = await snapshot();
+    provider.mockResolvedValueOnce(responseFor({ ...photo, label: "ACME 6×300" }));
+    await api.fill({ productId, revision: 3, allowProvider: true });
+    expect((await api.summaries(ids))[0]).toMatchObject({ photoCheck: false, revision: 4 });
+    expect((await api.get({ productId })).review).not.toHaveProperty("priorObservation");
+    expect(await prisma.mMarketDraft.findFirstOrThrow({ where })).toMatchObject({
+      makerConfirmation: proof,
+      manufacturer: "Acme",
+      review: { labelRecheck: true, priorObservation: photo },
+    });
+    await expect(api.fill({ productId, revision: 4, allowProvider: true })).rejects.toThrow();
     expect(provider).toHaveBeenCalledOnce();
     expect(await snapshot()).toEqual(before);
   });
@@ -1247,6 +1562,76 @@ describeDb("MMarket private drafts", () => {
     await api.fill({ productId, revision: 1, allowProvider: true });
     expect((await api.get({ productId })).categoryOption?.name).toBe("Розетки");
     expect(await snapshot()).toEqual(before);
+  });
+  it("fills blank fields after brand-only confirmation and preserves that proof", async () => {
+    const { api, product, ids } = await setup();
+    const productId = product.id;
+    await prisma.product.update({
+      where: { id: productId },
+      data: { name: "Заливной шланг ПЗ-300 ACME", category: null },
+    });
+    const before = await snapshot();
+    await api.create(ids);
+    const hint = "шланг для стиральной машины";
+    const observation = {
+      category: hint,
+      type: "шланг",
+      brand: "",
+      manufacturer: "",
+      makerSource: "",
+      model: "",
+      label: "",
+      color: "серый",
+      description: "Заливной шланг для подачи воды в стиральную машину.",
+      rating: "",
+      overlay: "none",
+    };
+    await prisma.mMarketDraft.updateMany({
+      where: { productId },
+      data: {
+        revision: 2,
+        aiAt: new Date(),
+        category: "",
+        categoryId: null,
+        type: "Заливной шланг",
+        model: "ПЗ-300",
+        manufacturer: "",
+        review: {
+          aiRevision: 2,
+          analysisVersion: MMARKET_PHOTO_ANALYSIS_VERSION - 1,
+          brand: "ACME",
+          makerSource: "",
+          categoryHint: hint,
+          checks: [],
+          photoObservation: observation,
+        },
+      },
+    });
+    await api.confirmManufacturer({
+      brand: "ACME",
+      manufacturer: "ACME",
+      confirmed: true,
+      useBrand: true,
+      targets: [{ productId, revision: 2 }],
+    });
+    const saved = () => prisma.mMarketDraft.findFirstOrThrow({ where: { productId } });
+    const proof = (await saved()).makerConfirmation;
+    expect((await api.list(ids))[0].canPrepare).toBe(true);
+    expect(await api.prepare({ targets: [{ productId, revision: 3 }] })).toMatchObject({
+      updated: 1,
+    });
+    expect(await saved()).toMatchObject({
+      makerConfirmation: proof,
+      manufacturer: "ACME",
+      model: "ПЗ-300",
+      categoryId: 3087,
+      revision: 4,
+    });
+    expect(await api.prepare({ targets: [{ productId, revision: 4 }] })).toMatchObject({
+      updated: 0,
+    });
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
   });
   it("matches an inherited category using type evidence but never overwrites a manual label", async () => {
     const { api, product, ids } = await setup();

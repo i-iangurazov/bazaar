@@ -1,3 +1,4 @@
+import { coverOverlay, draftPhotoObservation } from "@/lib/mMarketDraft";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ProviderExpense from "@/server/billing/providerExpense";
 const mocks = vi.hoisted(() => ({ guard: vi.fn(), fetch: vi.fn(), expense: vi.fn(), settle: vi.fn() }));
@@ -99,12 +100,12 @@ describe("MMarket's explicit OpenAI listing observation", () => {
     model: MMARKET_OPENAI_VISION_MODEL, url: "https://api.openai.com/v1/responses",
   };
   const body = () => {
-    const keys = ["category", "description", "type", "color", "manufacturer", "model", "label", "brand", "makerSource", "rating"];
+    const keys = Object.keys(draftPhotoObservation.shape);
     return {
       max_output_tokens: 1300,
       text: { format: { type: "json_schema", name: "mmarket_draft", strict: true,
         schema: { type: "object", additionalProperties: false, required: keys,
-          properties: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) },
+          properties: Object.fromEntries(keys.map((key) => [key, key === "overlay" ? { type: "string", enum: [...coverOverlay.options] } : { type: "string" }])) },
       } },
       input: [
         { role: "system", content: [{ type: "input_text", text: "Synthetic instruction" }] },
@@ -125,6 +126,18 @@ describe("MMarket's explicit OpenAI listing observation", () => {
       service_tier: "default", model: MMARKET_OPENAI_VISION_MODEL,
       usage: { input_tokens: 1000, output_tokens: 1000 },
     }));
+  });
+
+  it("rejects a stale or unrecognized photo overlay schema before any provider charge", async () => {
+    const stale = body();
+    delete stale.text.format.schema.properties.overlay;
+    stale.text.format.schema.required = stale.text.format.schema.required.filter((key) => key !== "overlay");
+    await expect(attempt(stale)).rejects.toThrow("billingAiProviderUnavailable");
+    const malformed = body();
+    malformed.text.format.schema.properties.overlay = { type: "string" };
+    await expect(attempt(malformed)).rejects.toThrow("billingAiProviderUnavailable");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.expense).not.toHaveBeenCalled();
   });
 
   it("reserves the conservative vision estimate at the standard price and settles actual tokens", async () => {

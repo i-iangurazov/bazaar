@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const MMARKET_MIN_DESCRIPTION_LEN = 50;
-export const MMARKET_PHOTO_ANALYSIS_VERSION = 4;
+export const MMARKET_PHOTO_ANALYSIS_VERSION = 10;
 
 // Deliberately disjoint from the product-update and export inputs.
 export const draftContent = z
@@ -51,6 +51,7 @@ export type DraftSummary = {
   photoReanalysis?: boolean;
   canInspectPhoto?: boolean;
   photoCheck: boolean;
+  photoIssue?: DraftReview["checks"][number]["kind"];
   photoMissing?: boolean;
   thumbnail?: string | null;
   difference: string | null;
@@ -72,6 +73,9 @@ export const draftReview = z
     // Keep the scoped recognition facts on this listing so rule improvements can
     // reuse the already paid observation without calling the provider again.
     photoObservation: draftPhotoObservation.optional(),
+    // One explicit close reading per photo revision. Local Prepare never spends a credit.
+    labelRecheck: z.literal(true).optional(),
+    priorObservation: draftPhotoObservation.optional(),
     coverInspection: coverOverlay.optional(),
     filled: z.array(draftContent.keyof()).max(draftFields.length).optional(),
     verified: z.object({ userId: z.string(), at: z.string().datetime() }).strict().optional(),

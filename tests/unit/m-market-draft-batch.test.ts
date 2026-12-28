@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DraftSummary } from "@/lib/mMarketDraft";
 import {
   draftAiOptions,
+  MMARKET_DRAFT_JOB_LIMIT,
   canFillDraft,
   draftCheckpointKey,
   readDraftCheckpoint,
@@ -20,6 +21,7 @@ const summary = (productId: string): DraftSummary => ({
   stale: false,
   aiUsed: false,
   photoCheck: false,
+  photoMissing: false,
   categoryCheck: true,
   templateCheck: false,
   difference: null,
@@ -33,6 +35,20 @@ describe("MMarket draft batch recovery", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+  it("selects complete drafts only for server-approved pending photo rechecks", () => {
+    const retry = {
+      ...summary("retry"),
+      photoIssue: "unreadable" as const,
+      missing: [],
+      photoCheck: true,
+      photoReanalysis: true,
+      aiUsed: true,
+    };
+    expect(canFillDraft(retry)).toBe(true);
+    expect(canFillDraft({ ...retry, stale: true })).toBe(false);
+    expect(canFillDraft({ ...retry, photoCheck: false })).toBe(false);
+    expect(canFillDraft({ ...retry, photoReanalysis: undefined })).toBe(false);
+  });
   it("never adds a complete listing to a missing-fields batch for cover inspection", () => {
     const row = { ...summary("complete"), canInspectPhoto: true, missing: [], aiUsed: true };
     expect(canFillDraft(row)).toBe(false);
@@ -40,6 +56,18 @@ describe("MMarket draft batch recovery", () => {
     expect(draftAiOptions([{ ...row, stale: true }], new Set()).all).toEqual([]);
     const other = summary("incomplete");
     expect(draftAiOptions([row, other], new Set()).all).toEqual([other]);
+  });
+
+  it("keeps the exact photo cohort across thousands of uncategorized listings", () => {
+    const rows = targets(3284).map(({ productId }) => summary(productId));
+    const options = draftAiOptions(
+      [...rows, { ...summary("text"), photoMissing: true }],
+      new Set(["item-0"]),
+    );
+    expect(options.photos).toEqual(rows);
+    expect(options.photos.length).toBeLessThanOrEqual(MMARKET_DRAFT_JOB_LIMIT);
+    expect(options.priority).toEqual(rows.slice(1));
+    expect(options.sample).toEqual(rows.slice(1, 11));
   });
 
   it("offers a proven legacy photo revision only through a fresh paid selection", () => {
@@ -55,8 +83,11 @@ describe("MMarket draft batch recovery", () => {
     rows[0].aiUsed = true;
     rows[1].photoCheck = true;
     rows[2].stale = true;
-    rows[3].templateCheck = true;
+    rows[3].photoMissing = true;
+    rows[5].templateCheck = true;
+    rows[6].categoryCheck = true;
     const selected = draftAiOptions(rows, new Set(["item-4"]));
+    expect(selected.photos).toEqual(rows.slice(4));
     expect(selected.priority).toEqual(rows.slice(5));
     expect(selected.sample).toEqual(rows.slice(5, 15));
     expect(selected.all).toEqual(rows.slice(3));

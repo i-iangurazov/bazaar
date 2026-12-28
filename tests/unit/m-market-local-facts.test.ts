@@ -5,7 +5,7 @@ import {
   localDraftFacts,
   verifiedTitleDesignation,
 } from "@/server/services/mMarketLocalFacts";
-import { catalogCategory } from "@/server/services/mMarketDraftCatalog";
+import { catalogCategory, proposeCatalogCategory } from "@/server/services/mMarketDraftCatalog";
 
 const blank: DraftContent = Object.freeze({
   type: "",
@@ -17,6 +17,71 @@ const blank: DraftContent = Object.freeze({
 });
 
 describe("MMarket local draft facts", () => {
+  it.each([
+    ["Коронка по гипсокартону 80мм ACME", "Коронка", "Размер 80мм", 3906],
+    ["Коронка по дереву Ф45", "Коронка", "Размер Ф45", 3906],
+    ["Кровельный шуруп зелёный 4,8х42", "Кровельный шуруп", "Размер 4,8х42", 4570],
+    ["Уголок крепёжный усиленный 40*40*20мм (белый)", "Уголок", "Размер 40*40*20мм", undefined],
+    ["Молоток-киянка 500г", "Киянка", undefined, 3917],
+    ["Рулетка 7.5м ACME", "Рулетка", "Размер 7.5м", 3926],
+    ["Шпатель фасадный 300мм", "Шпатель", "Размер 300мм", 3923],
+    ["Бита двухсторонняя 65мм", "Бита", "Размер 65мм", 3903],
+    ["Круг шлифовальный Ø125мм", "Шлифовальный круг", undefined, 3909],
+    ["Включатель внутренний 2", "Выключатель", undefined, 3883],
+    ["Автомат С25 ДВОЙНОЙ", "Автоматический выключатель", undefined, undefined],
+    ["LED-лампа 12w", "Светодиодная лампа", undefined, 4032],
+  ] as const)(
+    "prepares %s without implying a maker or a model code",
+    (title, type, model, leaf) => {
+      const facts = localDraftFacts(title, blank);
+      expect(facts.type).toBe(type);
+      expect(facts.description?.length).toBeGreaterThanOrEqual(MMARKET_MIN_DESCRIPTION_LEN);
+      expect(facts.model).toBe(model);
+      expect(facts).not.toHaveProperty("manufacturer");
+      expect(proposeCatalogCategory(title, type, "")?.id).toBe(leaf);
+      expect(localDraftFacts(title, { ...blank, ...facts })).toEqual({});
+    },
+  );
+  it("respects contradictory product kinds, accessories and ambiguous sizes", () => {
+    expect(localDraftFacts("Коронка по дереву Ф40 Ф50", blank).model).toBeUndefined();
+    expect(localDraftFacts("Рулетка 5м для собак", blank).description).toBeUndefined();
+    expect(localDraftFacts("Розетка наружная RJ45", blank).description).toBeUndefined();
+    expect(localDraftFacts("Шпатель 40мм стоматологический", blank).description).toBeUndefined();
+    expect(localDraftFacts("Коронка по бетону 50мм", { ...blank, type: "Ключ" })).toEqual({});
+    expect(proposeCatalogCategory("Молоток-киянка 500г", "Перчатка", "")).toBeNull();
+    expect(proposeCatalogCategory("LED-лампа 12w для авто", "Светодиодная лампа", "")).toBeNull();
+    expect(proposeCatalogCategory("Рулетка 5м для собак", "Поводок", "")).toBeNull();
+  });
+  it.each([
+    ["Тройник для розетки ACME KE30121", "KE30121"],
+    ["Вилка переходник KE30120 ACME", "KE30120"],
+    ["Фонарь налобный GD-G010 ACME", "GD-G010"],
+    ["Фонарь налобный YD-811 LED", "YD-811"],
+    ["Вилка прямая PNTTR-29 ACME", "PNTTR-29"],
+    ["Бита двусторонняя 65мм черная ACME", "Размер 65мм"],
+    ["Бита магнитная 100мм ACME", "Размер 100мм"],
+    ["Перчатки оранж/черн 301#", "Вариант 301#"],
+    ["Сверло по кафельной плитке золотистый 10мм", "Размер 10мм"],
+    ["Утеплитель для труб 32", "Размер 32"],
+  ])(
+    "keeps literal model codes and unitless sizes from an unambiguous title %s",
+    (title, model) => {
+      expect(localDraftFacts(title, blank).model).toBe(model);
+      expect(localDraftFacts(title, { ...blank, model: "Manual" }).model).toBeUndefined();
+      expect(localDraftFacts(title + " KE12345", blank).model).toBeUndefined();
+    },
+  );
+  it.each([
+    "Чехол для фонаря GD-G010",
+    "Тройник для розетки ACME KE30121 KE30120",
+    "Фонарь налобный ISO-9001",
+    "Перчатки 300",
+    "Перчатки 200# 300#",
+    "Утеплитель для труб 32 или 43",
+    "Бита магнитная 100мм комплект 2шт",
+  ])("skips an accessory, standard or compound designation %s", (title) => {
+    expect(localDraftFacts(title, blank).model).toBeUndefined();
+  });
   it.each([
     [
       "Вилка угловая чёрная ACME",
@@ -78,6 +143,21 @@ describe("MMarket local draft facts", () => {
     ["Бита PH2x50мм ACME", "Биты", "Бита", "ACME", "Вариант PH2x50мм"],
     ["Уровень строительный 600 мм ACME", "Строительные уровни", "Уровень", "ACME", "Размер 600 мм"],
     ["Ножовка по дереву 450мм ACME", "Ручные ножовки", "Ножовка", "ACME", "Размер 450мм"],
+    ["Розетка двухместная 2904 МАНЕВР", "Розетки", "Розетка", "Манёвр", "Вариант двухместная 2904"],
+    [
+      "Кран пласт. с пласт.шар. 20 ППР ACME",
+      "Комплектующие для смесителей",
+      "Кран",
+      "ACME",
+      "Размер 20",
+    ],
+    [
+      "Сифон раковины со стаканчиком 32001 ACME",
+      "Сифоны, трапы, донные клапаны",
+      "Сифон",
+      "ACME",
+      "Вариант 32001",
+    ],
     ["Рулетка строительная 5м×19мм ACME", "Рулетки", "Рулетка", "ACME", "Размер 5м×19мм"],
     ["Прожектор 200w FAN", "Прожекторы", "Прожектор", "FAN", "Мощность 200w"],
     [
@@ -124,6 +204,14 @@ describe("MMarket local draft facts", () => {
     ).toBe("");
   });
   it("does not assign variants from ambiguous, unrelated or accessory titles", () => {
+    expect(
+      verifiedTitleDesignation("Розетка двухместная 2904 2905 ACME", {
+        ...blank,
+        category: "Розетки",
+        type: "Розетка",
+        manufacturer: "ACME",
+      }),
+    ).toBe("");
     const content = { ...blank, category: "Прожекторы", type: "Прожектор", manufacturer: "FAN" };
     expect(verifiedTitleDesignation("Прожектор 200W или 150W FAN", content)).toBe("");
     expect(verifiedTitleDesignation("Крепление для прожектора 200W FAN", content)).toBe("");
@@ -169,6 +257,12 @@ describe("MMarket local draft facts", () => {
     ["Канал. Переходник короткий 110х50 (сер) ПРИМЕР", "Размер 110х50"],
     ["Коронка алмазная по керамике Ф60 ПРИМЕР", "Размер Ф60"],
     ["Труба ДУ20", "Размер ДУ20"],
+    ["Фланец стальной PN16 DN80", "Вариант PN16 DN80"],
+    ["Тэн 3х фазный 220v-380v 3000w Ф32", "Вариант 3х фазный 220v-380v 3000w Ф32"],
+    ["Канал. Клипса 110 (сер) ПРИМЕР", "Размер 110"],
+    ["Муфта стальная 32", "Размер 32"],
+    ["Тройник сварной 40", "Размер 40"],
+    ["Переход желтый 20/25 п/м", "Размер 20/25 п/м"],
     ["Фланец DN 50", "Размер DN 50"],
     ["Муфта диаметр 25 мм", "Размер диаметр 25 мм"],
     ["Перчатки размер 10", "Размер 10"],
@@ -280,6 +374,10 @@ describe("MMarket local draft facts", () => {
     "Труба DN20 или DN25",
     "Канал. Отвод 5045гр",
     "Тройник 15",
+    "Фланец стальной PN10 DN25 DN32",
+    "Тэн 3х фазный 3000w или 6000w Ф32",
+    "Муфта стальная 32 40",
+    "Переход желтый 20/25 п/м комплект",
     "Кран 100 Вт",
     "Тэн 1500W",
     "Водонагреватель 1500 Вт",
@@ -315,4 +413,57 @@ describe("MMarket local draft facts", () => {
   ])("leaves unsupported titles unchanged: %s", (title) => {
     expect(localDraftFacts(title, blank)).toEqual({});
   });
+});
+
+it.each([
+  ["Кран сварной 25 КИТАЙ", "Размер 25"],
+  ["Заглушка сварная 32", "Размер 32"],
+  ["Удлинитель нержавейка 15/10мм", "Размер 15/10мм"],
+  ["Кабель силовой ПВС 2х1.5мм DEMO WIRE", "Вариант ПВС 2х1.5мм"],
+  ["Шина нулевая 4", "Размер 4"],
+  ["Водонагреватель 10л ACME", "Вариант 10л"],
+  ["Трос сантех. 2,5м тонкий 9мм ACME РОССИЯ", "Размер 2,5м тонкий 9мм"],
+  ["Прокладка стиральной машины 25*47*10/12", "Размер 25*47*10/12"],
+  ["Кран сварной 25 или 32", undefined],
+  ["Кабель силовой ПВС 2х1.5мм 4х4мм", undefined],
+  ["Прокладка стиральной машины 25*47*10*/12", undefined],
+  ["Шина нулевая 4 и 8", undefined],
+])("preserves exact source variant and existing edits for %s", (name, variant) => {
+  expect(localDraftFacts(name, blank).model).toBe(variant);
+  expect(localDraftFacts(name, { ...blank, model: "ARCHIVE-1" }).model).toBeUndefined();
+});
+
+it.each([
+  ["Переход (бочонок) нержавейка 20/15 п/п", "Резьбовой переход", "Размер 20/15 п/п"],
+  ["Переход (бочонок) нержавейка 20/15 п/п", "Кабель", undefined],
+  ["Воздуховод 100ВА ACME РОССИЯ", "Воздуховод", "Вариант 100ВА"],
+  ["Газовая горелка для казана 7 КИТАЙ", "Газовая горелка", "Вариант для казана 7"],
+  ["Газовая горелка для казана 7 или 9", "Газовая горелка", undefined],
+  ["Маслостойкий шланг 16/0.63", "Маслостойкий шланг", undefined],
+  ["Солнечный LED-прожектор T1", "Прожектор", "Вариант T1"],
+  ["Кабель силовой ВВГ-НГ 2x1.5мм HAS KABLO", "Силовой кабель", "Вариант ВВГ-НГ 2x1.5мм"],
+  ["Хомут пластиковый 6х500 CABLE TIE", "Пластиковый хомут", "Размер 6х500"],
+  ["Скотч прозрачный 501200", "Клейкая лента", "Вариант 501200"],
+  ["Скотч прозрачный 501200 601200", "Клейкая лента", undefined],
+])("retains literal option text for %s (%s)", (name, type, model) => {
+  expect(localDraftFacts(name, { ...blank, type }).model).toBe(model);
+  expect(localDraftFacts(name, { ...blank, type, model: "Custom" }).model).toBeUndefined();
+});
+
+it.each([
+  ["Тэн для фритюрницы 230v 2500w", "Вариант для фритюрницы 230v 2500w"],
+  ["Тэн для духовки 1400w11", undefined],
+  ["Прокладка стиральной машины 37*66*9.5/13", "Размер 37*66*9.5/13"],
+  ["Прокладка стиральной машины 25*47*10*/12", undefined],
+  ["Заглушка нержавейка 20 м", "Вариант 20 м"],
+  ["Хомут пластиковый 5x400 CABLE TIE", "Размер 5x400"],
+  ["Сварочные электроды ACME 3мм оригинал", "Размер 3мм"],
+  ["Кран радиат. угловой 15/15 латунь ACME", "Размер 15/15 латунь"],
+  ["Кран разъем 20 двусторонний ППР ACME", "Размер 20 двусторонний ППР"],
+  ["Ведро белый 18л", "Вариант белый 18л"],
+  ["Черенок топора средний-большой", "Вариант средний-большой"],
+  ["Черенок топора средний или большой", undefined],
+  ["Шланг 50 LAYFLAT", "Размер 50"],
+])("does not invent units or truncate the designation in %s", (name, expected) => {
+  expect(localDraftFacts(name, blank).model).toBe(expected);
 });

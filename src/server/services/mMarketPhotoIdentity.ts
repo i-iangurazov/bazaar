@@ -27,7 +27,7 @@ const kinds = [
   ["breaker", /^(?:автомат|автоматический выключатель)(?:\s|$)/u],
   [
     "pipe-insulation",
-    /^(?:утеплитель для труб|теплоизоляция для труб|трубная (?:тепло)?изоляция)(?:\s|$)/u,
+    /^(?:утеплитель для труб|теплоизоляция для труб|трубная (?:тепло)?изоляция|трубная теплоизоляционная оболочка)(?:\s|$)/u,
   ],
   [
     "led-bulb",
@@ -38,9 +38,12 @@ const kinds = [
   ["anchor", /^(?:анкер|анкерный болт)(?:\s|$)/u],
   ["tape", /^(?:скотч|клейкая лента|самоклеящаяся лента)(?:\s|$)/u],
   ["nipple", /^(?:бочата|бочонок|ниппель|резьбовой ниппель)(?:\s|$)/u],
-  ["bushing", /^(?:футорка|резьбовая втулка|втулка резьбовая)(?:\s|$)/u],
-  ["adapter", /^(?:переход|переходник|трубный переходник)(?:\s|$)/u],
-  ["reducer", /^(?:редуктор|редукционный фитинг|редукционная муфта)(?:\s|$)/u],
+  ["bushing", /^(?:футорка|резьбовая (?:переходная )?втулка|втулка резьбовая)(?:\s|$)/u],
+  ["adapter", /^(?:переход|переходник|трубный переходник|резьбовой переходник)(?:\s|$)/u],
+  [
+    "reducer",
+    /^(?:редуктор|трубная редукция|редукция трубная|редукционный фитинг|редукционная муфта)(?:\s|$)/u,
+  ],
   ["extension", /^(?:удлинитель|резьбовой удлинитель)(?:\s|$)/u],
   ["hose-barb", /^(?:ерш|резьбовой штуцер|штуцер)(?:\s|$)/u],
   ["elbow", /^(?:отвод|колено|трубное колено)(?:\s|$)/u],
@@ -94,13 +97,113 @@ const busPurpose = (value: string) =>
       ? "ground"
       : undefined;
 
+// A later reading can provide a more specific term for the same part. Both
+// readings and the title must corroborate it. Never equate arbitrary fittings.
+export function corroboratesPhotoAlias(
+  title: string,
+  earlier: string,
+  type: string,
+  category: string,
+) {
+  const name = normalize(title),
+    prior = normalize(earlier),
+    current = normalize(type),
+    group = normalize(category);
+  if (
+    /^футорка (?:латунная|желтый|чугунная|нержавейка) [1-9]\d{0,2}[/×хx][1-9]\d{0,2}$/u.test(name)
+  )
+    return (
+      /^(?:переходная втулка|резьбовой переходник)$/u.test(prior) &&
+      current === "резьбовая переходная втулка" &&
+      group === "редукционная втулка"
+    );
+  if (/^уголок (?:чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп])?$/u.test(name))
+    return prior === "угольник" && current === "трубный отвод" && group === "резьбовой отвод";
+  if (/^насадка миксер спиральная(?: |$)/u.test(name))
+    return (
+      prior === "мешалка" && current === "строительная насадка миксер" && group === "насадка миксер"
+    );
+  if (/^заглушка \d+ ппр(?: |$)/u.test(name))
+    return prior === "колпачок" && current === "заглушка" && group === "заглушка для трубы";
+  if (/^вентиль (?:ромбик|запорный) \d+$/u.test(name))
+    return prior === "клапан запорный" && current === "вентиль" && group === "запорный вентиль";
+  if (/^шина нулевая \d+$/u.test(name))
+    return (
+      prior === "клеммная колодка" &&
+      current === "клеммная шина" &&
+      group === "нулевая клеммная шина"
+    );
+  if (/^шланг \d+ layflat$/u.test(name))
+    return prior === "плоский рукав" && current === "шланг" && group === "плоский шланг";
+  return false;
+}
+
 export function matchPhotoProductKind(title: string, type: string, category = ""): boolean | null {
   const name = normalize(title);
   const observedType = normalize(type);
   const observedCategory = normalize(category);
   const expected = kindOf(name);
   const observed = kindOf(observedType);
+  if (
+    sewerPrefix.test(name) &&
+    /воздуховод|вентиляц|кабельн|электрическ/u.test(observedType + " " + observedCategory)
+  )
+    return false;
+  if (
+    expected === "breaker" &&
+    observedCategory === "автоматический выключатель" &&
+    /^автомат [сcbвd]\d{1,3} тройной(?: [a-zа-я0-9-]+){0,4}$/u.test(name)
+  )
+    return (
+      observedType === "трехполюсный автоматический выключатель" ||
+      observedType === "автоматический выключатель"
+    );
+  if (expected === "clip" && sewerPrefix.test(name) && observedType === "деталь крепления трубы")
+    return observedCategory === "кронштейн для крепления трубы";
+  if (
+    expected === "angle" &&
+    /^уголок (?:чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп])?$/u.test(name) &&
+    observedType === "трубный отвод"
+  )
+    return observedCategory === "резьбовой отвод";
+  if (/^колосник для печи(?: |$)/u.test(name) && observedType === "решетка")
+    return observedCategory === "колосниковая решетка";
+  if (/^редуктор давления(?: |$)/u.test(name) && observedType === "клапан")
+    return /^(?:редуктор давления воды|редукционный клапан)$/u.test(observedCategory);
+  if (/^тэн wna-?\d+\/\d+$/u.test(name) && observedType === "нагревательный элемент")
+    return observedCategory === "погружной тэн";
+  if (/^электрическая лента пвх(?: |$)/u.test(name) && observedType === "изолента")
+    return observedCategory === "изолента";
   if (!expected || !observed) return null;
+
+  // A reduction is a pipe fitting only in the pipe context. Keep the
+  // source connection method and both sizes, never infer them from the photo.
+  if (expected === "adapter" && /^(?:трубная редукция|редукция трубная)(?: |$)/u.test(observedType))
+    return (
+      /^переход (?:сварной|стальной|чугунный) [1-9]\d{0,2}[/х×x][1-9]\d{0,2}$/u.test(name) &&
+      /^(?:трубная редукция|редукция трубная)$/u.test(observedType) &&
+      /^(?:трубная редукция|редукция трубная|трубные фитинги|фитинги для труб)$/u.test(
+        observedCategory,
+      )
+    );
+  if (expected === "adapter" && /^резьбовой переходник(?: |$)/u.test(observedType))
+    return (
+      isPlainTransition(name) &&
+      twoSizes.test(name) &&
+      /(?:^| )[мп]\/[мп]$/u.test(name) &&
+      !electricalContext.test(observedCategory) &&
+      pipeContext.test(observedCategory)
+    );
+  if (expected === "bushing" && observedType === "резьбовая переходная втулка")
+    return (
+      twoSizes.test(name) &&
+      /^(?:редукционная втулка|резьбовая втулка|трубные фитинги)$/u.test(observedCategory)
+    );
+  if (expected === "pipe-insulation" && observedType === "трубная теплоизоляционная оболочка")
+    return (
+      /^утеплитель для труб [1-9]\d{0,2}(?: мм)?$/u.test(name) &&
+      observedCategory === "теплоизоляция для труб"
+    );
 
   // “Переход” denotes a fitting in plumbing catalogs, but it is not
   // interchangeable with an arbitrary reducer, pressure regulator or nipple.
@@ -117,6 +220,24 @@ export function matchPhotoProductKind(title: string, type: string, category = ""
     return (
       !electricalContext.test(observedType) &&
       (isPlumbingTitle(name) || twoSizes.test(name) || pipeContext.test(observedType))
+    );
+
+  // Single-size metal fittings use the nominal bore without a unit.
+  // Require independent fitting evidence so a brush, bracket or ruler cannot pass.
+  if (
+    expected === "hose-barb" &&
+    observed === "hose-barb" &&
+    /^ерш (?:стальной|латунный) [1-9]\d{1,2}$/u.test(name) &&
+    /^штуцер(?: для шланга)?$/u.test(observedType)
+  )
+    return /^(?:фитинги?|трубные фитинги|штуцеры|штуцер переходной)$/u.test(observedCategory);
+  if (
+    expected === "angle" &&
+    observed === "angle" &&
+    /^уголок (?:чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп])?$/u.test(name)
+  )
+    return /^(?:угольник|уголок) (?:резьбовой|трубный|с (?:внутренней|наружной) резьбой)$/u.test(
+      observedType,
     );
 
   if (expected === "hose-barb" && observed === "hose-barb" && /^ерш(?:\s|$)/u.test(name))
@@ -180,6 +301,12 @@ export function matchPhotoProductKind(title: string, type: string, category = ""
       (pipeContext.test(observedType) || pipeContext.test(observedCategory))
     );
 
+  if (
+    expected === "nipple" &&
+    observedType === "ниппель" &&
+    /^бочонок желтый [1-9]\d{1,2}$/u.test(name)
+  )
+    return observedCategory === "сантехнический ниппель";
   // An ordinary barrel and a threaded pipe nipple are different objects.
   if (
     expected === "nipple" &&

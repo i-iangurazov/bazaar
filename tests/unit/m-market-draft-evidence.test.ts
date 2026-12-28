@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   draftObservation,
+  possibleBrand,
   declaredProductBrand,
   sourceSpecifications,
   matchDraftCategory,
@@ -19,9 +20,91 @@ const sample = {
   model: "VX-42",
   description: "Металлический клапан служит для управления потоком воды в трубопроводе.",
 };
-const check = (name: string, extra: Partial<typeof sample> = {}) =>
+const check = (name: string, extra: Partial<Parameters<typeof reconcileDraft>[2]> = {}) =>
   reconcileDraft(name, ["Клапаны"], { ...sample, ...extra }, true);
 describe("MMarket evidence before draft fill", () => {
+  it("checks both concrete drill dimensions against the label even without mm", () => {
+    const read = (size: string, label: string) =>
+      check("Бур по бетону " + size + " ACME", {
+        category: "Буры",
+        type: "Бур по бетону",
+        model: "",
+        rating: "14x160",
+        label,
+      }).review.checks;
+    for (const size of ["14*160", "14х160мм", "14 × 160 mm"]) {
+      expect(read(size, "ACME size 7x160")).toContainEqual({
+        kind: "rating",
+        title: "14×160",
+        photo: "7×160",
+      });
+      expect(read(size, "ACME size 14x160")).toEqual([]);
+      expect(read(size, "ACME 160 мм").some((x) => x.kind === "unreadable")).toBe(true);
+      expect(read(size, "ACME 14x160 7x160").some((x) => x.kind === "unreadable")).toBe(true);
+    }
+    expect(read("6,5×210", "ACME size 6.5 x 210")).toEqual([]);
+  });
+
+  it("requires an explicit unambiguous model field for a numeric code", () => {
+    const read = (label: string) => check("Клапан ACME", { label, model: "00805" });
+    expect(read("ACME\nМодель: 00805").content.model).toBe("00805");
+    for (const label of [
+      "00805",
+      "Для модели: 00805",
+      "Model: 00805 W",
+      "Model: 00805\nModel: 850",
+    ]) {
+      expect(read(label).content.model).toBe("");
+    }
+    expect(
+      check("Клапан VX-42", { label: "Model: 00805", model: "00805" }).review.checks,
+    ).toContainEqual({ kind: "model", title: "VX-42", photo: "00805" });
+    const source = {
+      name: "Клапан",
+      description: null,
+      attributeValues: [{ key: "Модель", value: "00805" }],
+    };
+    expect(sourceSpecifications(source, sample).model).toBe("00805");
+    expect(sourceSpecifications({ ...source, name: "Клапан VX-42" }, sample).model).toBeUndefined();
+  });
+  it("checks both wrench openings against the printed sizes, independent of the suggested rating", () => {
+    const compare = (size: string, label: string) =>
+      check("Комбинированный рожковый ключ " + size, {
+        category: "Ключи",
+        type: "Рожковый ключ",
+        brand: "",
+        manufacturer: "",
+        model: "",
+        rating: "7 mm",
+        label,
+      });
+    const mismatch = compare("7х7 мм", "21mm");
+    expect(mismatch.review.checks).toContainEqual({
+      kind: "rating",
+      title: "7 mm",
+      photo: "21 mm",
+    });
+    expect(mismatch.content.type).toBe("");
+    expect(compare("21x21 mm", "21mm").review.checks).toEqual([]);
+    expect(compare("7 × 8 мм", "8х7 мм").review.checks).toEqual([]);
+    for (const label of ["", "7 mm", "7x8 mm 10mm"]) {
+      expect(compare("7х8 мм", label).review.checks).toContainEqual(
+        expect.objectContaining({ kind: "unreadable" }),
+      );
+    }
+    expect(check("Клапан 7х7 мм", { label: "ACME VX-42 21mm" }).review.checks).toEqual([]);
+  });
+  it("preserves observed appearance without accepting an unreadable technical marking", () => {
+    const result = check("Клапан VX-42 ACME 220V");
+    expect(result.review.checks.map((c) => c.kind)).toEqual(["unreadable"]);
+    expect(result.content).toMatchObject({
+      type: sample.type,
+      color: sample.color,
+      description: "",
+    });
+    const conflict = check("Клапан VX-42 ACME 220V", { label: "ACME VX-42 110V", rating: "110V" });
+    expect(conflict.content).toMatchObject({ type: "", color: "", description: "" });
+  });
   it("recognizes channel labels across languages and rejects contradictory aliases", () => {
     const source = {
       name: "Клапан VX-42 | Тип: Клапан",
@@ -170,6 +253,30 @@ describe("MMarket evidence before draft fill", () => {
     expect(check("Клапан VX-42", { manufacturer: "", label: "ACME" }).content.manufacturer).toBe(
       "ACME",
     );
+  });
+  it("can extract one literal wordmark without borrowing a title brand", () => {
+    const read = (label: string, title = "Клапан VX-42") =>
+      check(title, { label, brand: "", manufacturer: "" });
+    const verified = read("HAN FU®\nVX-42");
+    expect(verified.content.manufacturer).toBe("HAN FU");
+    expect(verified.review.makerKind).toBe("label-brand");
+    expect(read("ACME™ | VX-42").content.manufacturer).toBe("ACME");
+    for (const label of [
+      "Для ACME®",
+      "For:\nACME®",
+      "ACME™\nOTHER®",
+      "ACME",
+      "LED®",
+      "ПВХ®",
+      "Клапан®",
+    ]) {
+      expect(read(label).content.manufacturer).toBe("");
+    }
+    expect(read("ACME®", "Клапан VX-42 OTHER").content.manufacturer).toBe("");
+    expect(
+      check("Клапан", { label: "ACME®", brand: "", manufacturer: "", overlay: "watermark" }).content
+        .manufacturer,
+    ).toBe("");
   });
   it("recovers the actual trade brand from a literal declaration with omitted AI fields", () => {
     const item = check("Клапан VX-42", {
@@ -489,4 +596,65 @@ describe("MMarket evidence before draft fill", () => {
     ).toMatchObject({ model: "", manufacturer: "" });
     expect(check("Клапан 20 мм АЛЬФА РОССИЯ").review.brand).toBe("АЛЬФА");
   });
+});
+
+it("keeps the material out of the brand hint for sized fittings", () => {
+  expect(possibleBrand("Заглушка 25 ППР ACME")).toBe("ACME");
+  expect(possibleBrand("Уголок 20х1/2 PPR ACME PRO")).toBe("ACME PRO");
+  expect(possibleBrand("Заглушка 20 ППР")).toBe("");
+  expect(possibleBrand("Заглушка 20 PPR")).toBe("");
+  expect(possibleBrand("Набор ACME PRO")).toBe("ACME PRO");
+});
+
+it("keeps connector sizes separate from the terminal angle on a printed DN", () => {
+  const cross = { type: "Крестовина", model: "", brand: "", label: "DN 110x110x110x87,5°" };
+  expect(check("Канал. Крестовина 50х50х50 90 градусов", cross).review.checks).toContainEqual({
+    kind: "rating",
+    title: "DN 50",
+    photo: "DN 110",
+  });
+  expect(check("Канал. Крестовина 110х110х110 90 градусов", cross).review.checks).toEqual([]);
+  expect(
+    check("Канал. Тройник 110х50 90 градусов", {
+      ...cross,
+      type: "Тройник",
+      label: "DN 110×50×87°",
+    }).review.checks,
+  ).toEqual([]);
+});
+
+it("checks a brand immediately before a model even when that model matches", () => {
+  const cross = {
+    ...sample,
+    type: "Обогреватель",
+    category: "кварцевый обогреватель",
+    model: "LX-2820",
+    brand: "Brava",
+    manufacturer: "",
+    label: "Brava LX-2820",
+  };
+  const r = check("Обогреватель BRAVIA LX-2820", cross);
+  expect(r.review.checks).toContainEqual({ kind: "brand", title: "BRAVIA", photo: "Brava" });
+  expect(r.content.manufacturer).toBe("");
+  expect(check("Обогреватель BRAVA LX-2820", cross).review.checks).toEqual([]);
+});
+
+it("keeps generic partial cable wordmarks open for review", () => {
+  const r = check("Кабель силовой ПВС 2х1.5мм DEMO KABLO", {
+    type: "силовой кабель",
+    category: "силовой кабель",
+    label: "KABLO",
+    brand: "KABLO",
+    manufacturer: "",
+    model: "",
+  });
+  expect(r.review.checks).toContainEqual({ kind: "brand", title: "DEMO KABLO", photo: "KABLO" });
+  expect(r.content.manufacturer).toBe("");
+});
+it("removes location and product-kind suffixes while keeping a real wordmark", () => {
+  expect(possibleBrand("Отвод 50 ИРАН")).toBe("");
+  expect(possibleBrand("Кабель 2х4мм КАЗАХСТАН")).toBe("");
+  expect(possibleBrand("Кабель 2х4мм ЕКТ КАЗАХСТАН")).toBe("ЕКТ");
+  expect(possibleBrand("Хомут пластиковый 5x400 CABLE TIE")).toBe("");
+  expect(possibleBrand("Хомут пластиковый 5x400 ACME")).toBe("ACME");
 });

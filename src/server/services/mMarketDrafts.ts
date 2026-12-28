@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { corroboratesPhotoAlias } from "./mMarketPhotoIdentity";
+import { confirmsPriorMarking } from "./mMarketDraftEvidence";
 
 import { Prisma, type MMarketDraft } from "@prisma/client";
 import { z } from "zod";
@@ -37,6 +39,7 @@ import {
   draftCategories,
   localCatalogCategory,
   proposeCatalogCategory,
+  observedApplianceCategory,
   requiresCategoryContext,
 } from "./mMarketDraftCatalog";
 import { draftSpecTemplates } from "./mMarketDraftTemplates";
@@ -253,7 +256,20 @@ const listingName = (draft: MMarketDraft, source: Source) =>
 
 function brandOf(draft: MMarketDraft, source: Source) {
   const evidence = draft.review ? draftReview.parse(draft.review) : null;
-  const titleBrand = possibleBrand(listingName(draft, source));
+  const name = listingName(draft, source);
+  const titleBrand = possibleBrand(name);
+  // Paid observations can retain an old suggestion from a country or product
+  // suffix. Suppress the stale hint only, never the label or a declaration.
+  if (
+    evidence?.brand &&
+    !evidence.makerKind &&
+    !evidence.makerSource &&
+    !evidence.photoObservation?.brand &&
+    !evidence.photoObservation?.manufacturer &&
+    (/^(?:ИРАН|КАЗАХСТАН|IRAN|KAZAKHSTAN)$/u.test(draftBrandKey(evidence.brand)) ||
+      (draftBrandKey(evidence.brand) === "CABLE TIE" && /^хомут пластиковый /iu.test(name)))
+  )
+    return draftBrandKey(titleBrand);
   return draftBrandKey(
     draft.listingTitle ? titleBrand || evidence?.brand || "" : evidence?.brand || titleBrand,
   );
@@ -376,6 +392,7 @@ const summary = (
     aiUsed: !!draft.aiAt,
     stale,
     photoCheck: !!check,
+    ...(check ? { photoIssue: check.kind } : {}),
     photoMissing: !draft.photoUrls.length && !mMarketPhotoSources(source).some(directMMarketPhoto),
     difference:
       check?.photo && check.title.length + check.photo.length < 49
@@ -510,7 +527,15 @@ export async function readDraft(scope: Scope, id: string) {
     review:
       draft.review === null
         ? null
-        : draftReview.omit({ verified: true, photoObservation: true }).strip().parse(draft.review),
+        : draftReview
+            .omit({
+              verified: true,
+              photoObservation: true,
+              priorObservation: true,
+              labelRecheck: true,
+            })
+            .strip()
+            .parse(draft.review),
   };
 }
 
@@ -615,23 +640,130 @@ function canInspectPhoto({ draft, stale, source }: CatalogItem) {
 
 function canReanalyzePhoto(item: CatalogItem) {
   const { draft, source, stale, legacyAiRevision } = item;
-  if (!draft?.aiAt || stale || draft.makerConfirmation || !draft.review) return false;
+  if (!draft?.aiAt || stale || !draft.review) return false;
   const review = draftReview.parse(draft.review);
+  const cover = draft.photoUrls[0] ?? mMarketPhotoSources(source)[0];
+  if (review.verified || review.labelRecheck || !cover || !directMMarketPhoto(cover)) return false;
+  const retryMarking =
+    review.checks.length > 0 && review.checks.every((c) => c.kind === "unreadable");
+  if (draft.makerConfirmation) return retryMarking && canReplayAfterBrand(draft, review);
+  if (review.aiRevision !== draft.revision && !legacyAiRevision) return false;
+  return retryMarking || (!review.photoObservation && missingDraftFields(draft).length > 0);
+}
+
+// A trade brand confirmed immediately after recognition is not a model- or
+// category-bound catalogue attestation. Keep the confirmation and fill only
+// blank fields. Any subsequent edit or unresolved check closes this path.
+const tradeBrandProof = z
+  .object({
+    kind: z.literal("confirmed-brand"),
+    brand: z.string().min(1),
+    manufacturer: manufacturerInput,
+    by: z.string(),
+    at: z.string().datetime(),
+  })
+  .strict();
+
+// A selected trade brand is a value supplied by the merchant. It is neither
+// a claim about the factory nor a sign-off on the photo or category.
+const selectedBrandProof = tradeBrandProof.extend({ kind: z.literal("selected-brand") });
+function canReplayAfterBrand(draft: MMarketDraft, previous: DraftReview | null) {
+  if (!draft.aiAt || !previous?.photoObservation || previous.aiRevision == null) return false;
+  const proof = selectedBrandProof.safeParse(draft.makerConfirmation);
   return (
-    !review.verified &&
-    !review.photoObservation &&
-    (review.aiRevision === draft.revision || legacyAiRevision) &&
-    !!(draft.photoUrls.length || mMarketPhotoSources(source).some(directMMarketPhoto))
+    proof.success &&
+    proof.data.manufacturer === draft.manufacturer &&
+    draftBrandKey(draft.manufacturer) === proof.data.brand &&
+    (previous.aiRevision === draft.revision ||
+      (previous.aiRevision === draft.revision - 1 && proof.data.by === draft.updatedById))
   );
 }
+
+// A clearer label can reveal a different trade mark. The selected brand
+// remains untouched, but the offer still needs a decision before export.
+function checkSelectedBrand(manufacturer: string, review: DraftReview): DraftReview {
+  if (review.checks.length) return review;
+  for (const observed of [review.photoObservation, review.priorObservation]) {
+    const other = [observed?.brand, observed?.manufacturer].find(
+      (value) =>
+        value &&
+        draftBrandKey(value) !== draftBrandKey(manufacturer) &&
+        !sameTransliteratedBrand(value, manufacturer),
+    );
+    if (other) return { ...review, checks: [{ kind: "brand", title: manufacturer, photo: other }] };
+  }
+  return review;
+}
+
+function completeBrandedDraft(item: CatalogItem, review: DraftReview, options: DraftTemplates) {
+  const { draft, source, stale, variants } = item;
+  if (
+    !draft ||
+    stale ||
+    variants?.length ||
+    !available(draft) ||
+    !draft.aiAt ||
+    draft.photoUrls.length ||
+    draft.listingTitle ||
+    review.verified ||
+    review.checks.length ||
+    !review.photoObservation ||
+    review.aiRevision !== draft.revision - 1
+  )
+    return null;
+  const proof = tradeBrandProof.safeParse(draft.makerConfirmation);
+  if (
+    !proof.success ||
+    proof.data.by !== draft.updatedById ||
+    proof.data.manufacturer !== draft.manufacturer ||
+    draftBrandKey(draft.manufacturer) !== proof.data.brand ||
+    brandOf(draft, source) !== proof.data.brand
+  )
+    return null;
+  const fresh = reconcileDraft(source.name, options.localCategories, review.photoObservation, true);
+  if (
+    fresh.review.checks.length ||
+    (fresh.content.manufacturer && draftBrandKey(fresh.content.manufacturer) !== proof.data.brand)
+  )
+    return null;
+  const content = contentOf(draft);
+  let categoryId = draft.categoryId;
+  if (!content.category && categoryId == null && !/[›>]/u.test(source.category ?? "")) {
+    const leaf = proposeCatalogCategory(source.name, content.type, review.categoryHint);
+    if (leaf && !categoryConflictsWithProduct(leaf, source.name, content.type)) {
+      content.category = leaf.name;
+      categoryId = leaf.id;
+    }
+  }
+  if (!content.model) content.model = verifiedTitleDesignation(source.name, content, categoryId);
+  const filled = draftFields.filter((key) => content[key] !== draft[key]);
+  if (!filled.length) return null;
+  return {
+    content,
+    categoryId,
+    review: { ...review, filled: [...new Set([...(review.filled ?? []), ...filled])] },
+  };
+}
+
+// A literal variant can be retained independently of a disputed image. Never
+// clear the review or take a value from the disputed photo in its place.
+const sourceVariant = (model: string | undefined, checks: DraftReview["checks"]) =>
+  model && isDraftVariantDesignation(model) && !checks.some((check) => check.kind === "model")
+    ? model
+    : undefined;
 
 // Local preparation and the paid photo pass are deliberately separate. This path
 // has no provider and can only create or fill marketplace listings.
 function localContent(item: CatalogItem, options: DraftTemplates) {
   const { source, draft, stale, barcodes, variants, legacyAiRevision } = item;
   const previous = draft?.review ? draftReview.parse(draft.review) : null;
+  const selected = !!draft?.makerConfirmation && canReplayAfterBrand(draft, previous);
+  if (draft?.makerConfirmation && previous && !selected)
+    return completeBrandedDraft(item, previous, options);
   const automaticAi =
-    !!draft?.aiAt && !!previous && (previous.aiRevision === draft.revision || legacyAiRevision);
+    !!draft?.aiAt &&
+    !!previous &&
+    (previous.aiRevision === draft.revision || legacyAiRevision || selected);
   const automaticLocal =
     !draft?.aiAt &&
     (!previous ? draft?.revision === 1 : previous.localRevision === draft?.revision);
@@ -640,7 +772,7 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     (stale ||
       (!automaticAi && !automaticLocal) ||
       previous?.verified ||
-      draft.makerConfirmation ||
+      (draft.makerConfirmation && !selected) ||
       !available(draft) ||
       draft.listingTitle ||
       draft.photoUrls.length)
@@ -651,7 +783,32 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     : getInitialContent(source, options.labels.get(source.category?.trim() ?? ""));
   const categoryId = draft ? draft.categoryId : (draftCategory(initial.category)?.id ?? null);
   if (variants?.length) return draft ? null : { content: initial, categoryId, review: null };
+  // Only repair an automatic parent-device assignment when both the title
+  // and the actual part identify the same specific accessory leaf.
+  const savedLeaf = draftCategory(initial.category, categoryId);
+  const accessory =
+    automaticAi &&
+    savedLeaf?.id === 3088 &&
+    categoryConflictsWithProduct(savedLeaf, source.name, initial.type)
+      ? localCatalogCategory(source.name, initial.type)
+      : null;
+  // Earlier automatic passes put threaded caps in the coupling family.
+  // Only migrate the exact automatic revision with its own saved observation.
+  const plug =
+    automaticAi &&
+    savedLeaf?.id === 3949 &&
+    previous?.filled?.includes("category") &&
+    previous.photoObservation?.type.trim().toLowerCase() === "заглушка" &&
+    previous.checks.length === 0 &&
+    initial.type.trim().toLowerCase() === "заглушка" &&
+    /^заглушка [мп] (?:ж[её]лтый|латунь) [1-9]\d{1,2}$/iu.test(source.name.trim()) &&
+    !/[›>]/u.test(source.category ?? "")
+      ? proposeCatalogCategory(source.name, initial.type, previous.photoObservation.category)
+      : null;
+  const correctedPlug = plug?.id === 3946 ? plug : null;
   const canClassify =
+    !!correctedPlug ||
+    !!accessory ||
     !initial.category ||
     (draft
       ? inheritedCategory(draft, source, options) ||
@@ -672,22 +829,40 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
         true,
       );
       photoType = result.content.type;
-      for (const key of draftFields) {
-        if (!content[key] && result.content[key]) content[key] = result.content[key];
-      }
       // Re-analysis cannot erase an earlier, distinct conflict carried over from a paid retry.
       const retained = previous.checks.filter(
         (check) =>
           !(
             check.kind === "identity" &&
             check.title === source.name &&
-            check.photo === previous.photoObservation?.type
+            (check.photo === previous.photoObservation?.type ||
+              (previous.photoObservation &&
+                !result.review.checks.length &&
+                corroboratesPhotoAlias(
+                  source.name,
+                  check.photo,
+                  previous.photoObservation.type,
+                  previous.photoObservation.category,
+                )))
+          ) &&
+          !(
+            check.kind === "unreadable" &&
+            previous.photoObservation &&
+            !result.review.checks.length &&
+            confirmsPriorMarking(source.name, check, previous.photoObservation.label)
           ) &&
           !result.review.checks.some(
             (next) =>
               next.kind === check.kind && next.title === check.title && next.photo === check.photo,
           ),
       );
+      // An older, distinct discrepancy still blocks importing visual details,
+      // even if the most recent photograph looks consistent in isolation.
+      if (!retained.length) {
+        for (const key of draftFields) {
+          if (!content[key] && result.content[key]) content[key] = result.content[key];
+        }
+      }
       review = {
         ...previous,
         ...result.review,
@@ -746,6 +921,7 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     );
     if (checks.length !== review.checks.length) review = { ...review, checks };
   }
+  if (selected && review) review = checkSelectedBrand(initial.manufacturer, review);
   const facts = localDraftFacts(source.name, canClassify ? { ...content, category: "" } : content);
   const declared =
     !review?.checks.length &&
@@ -756,14 +932,14 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
   for (const field of ["type", "model", "description", "color"] as const) {
     if (content[field]) continue;
     if (review?.checks.length && !review.verified) {
-      // A missing or conflicting brand is not evidence against a size or colour
-      // explicitly stated in the title. Keep the check and exclude references.
-      if (
-        review.checks.every((check) => check.kind === "brand" || check.kind === "maker") &&
-        (field === "model" || field === "color") &&
-        facts[field]
-      )
-        content[field] = facts[field];
+      const safe =
+        (field === "model" && sourceVariant(facts.model, review.checks)) ||
+        review.checks.every(
+          ({ kind }) => kind === "unreadable" || kind === "brand" || kind === "maker",
+        );
+      const value = facts[field];
+      if (safe && value && draftContent.shape[field].safeParse(value).success)
+        content[field] = value;
       continue;
     }
     // Retailer colors are offered alongside their sources for explicit review.
@@ -775,6 +951,8 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
   let leaf = null;
   if (canClassify) {
     leaf =
+      correctedPlug ||
+      accessory ||
       draftCategory(facts.category ?? "") ||
       draftCategory(content.category) ||
       localCatalogCategory(source.name, content.type);
@@ -783,10 +961,13 @@ function localContent(item: CatalogItem, options: DraftTemplates) {
     if (!leaf && (content.type || photoType || review?.categoryHint)) {
       const suggestion = proposeCatalogCategory(
         source.name,
-        photoType || content.type,
+        // Classify with the actual saved type on the first pass and every replay.
+        content.type || photoType,
         review?.categoryHint ?? "",
       );
       if (suggestion) leaf = suggestion;
+      else if (automaticAi && review?.photoObservation && !review.checks.length)
+        leaf = observedApplianceCategory(source.name, review.photoObservation);
     }
     // Full category paths survive homonyms in other departments. A title
     // classification that contradicts the source path needs a human decision.
@@ -1179,7 +1360,7 @@ export async function fillDraft(scope: Scope, target: Target) {
   const content = contentOf(draft);
   const previousReview = draft.review ? draftReview.parse(draft.review) : null;
   const missing = missingDraftFields(content);
-  if (!missing.length && !inspectOnly) throw conflict();
+  if (!missing.length && !inspectOnly && !reanalysis) throw conflict();
   // Built-in templates use strict public-tree matching, not the local template synonym heuristic.
   const options = await templates(scope.organizationId);
   // Claim one revision without holding a transaction open during inference.
@@ -1205,6 +1386,7 @@ export async function fillDraft(scope: Scope, target: Target) {
       operationKey: "mmarket-draft:" + source.id + ":" + target.revision,
       name,
       titleCategory: draft.category || null,
+      ...(reanalysis ? { recheckLabel: true } : {}),
       imageUrl: draft.photoUrls[0] ?? mMarketPhotoSources(source)[0],
       categories: options.localCategories.filter((name) => !requiresCategoryContext(name)),
     });
@@ -1223,6 +1405,10 @@ export async function fillDraft(scope: Scope, target: Target) {
       return await write(scope, target, hash, content, lease, review, draft.categoryId);
     }
     if (reanalysis && previousReview) {
+      if (!proposal.review.photoObservation) throw conflict();
+      proposal.review.labelRecheck = true;
+      if (previousReview.photoObservation)
+        proposal.review.priorObservation = previousReview.photoObservation;
       // A new provider attempt can clarify a previously unreadable mark. Keep
       // explicit contradictory observations until the merchant resolves them.
       for (const check of previousReview.checks) {
@@ -1239,6 +1425,9 @@ export async function fillDraft(scope: Scope, target: Target) {
         if (proposal.review.checks.length < 12) proposal.review.checks.push(check);
       }
     }
+    if (reanalysis && canReplayAfterBrand(draft, previousReview)) {
+      proposal.review.checks = checkSelectedBrand(draft.manufacturer, proposal.review).checks;
+    }
     const inheritedLabel = inheritedCategory(draft, source, options);
     const local = localDraftFacts(name, inheritedLabel ? { ...content, category: "" } : content);
     for (const key of missing) {
@@ -1249,6 +1438,7 @@ export async function fillDraft(scope: Scope, target: Target) {
       ) {
         const value =
           proposal.content[key] ||
+          (key === "model" && sourceVariant(local.model, proposal.review.checks)) ||
           (!proposal.review.checks.length && key !== "manufacturer" && local[key]);
         if (value) content[key] = value;
       }
@@ -1268,7 +1458,10 @@ export async function fillDraft(scope: Scope, target: Target) {
       const matched =
         draftCategory(proposal.content.category) ||
         draftCategory(local.category ?? "") ||
-        proposeCatalogCategory(name, proposal.content.type || content.type, hint);
+        proposeCatalogCategory(name, content.type || proposal.content.type, hint) ||
+        (!proposal.review.checks.length && proposal.review.photoObservation
+          ? observedApplianceCategory(name, proposal.review.photoObservation)
+          : null);
       if (matched && !categoryConflictsWithProduct(matched, name, content.type)) {
         content.category = matched.name;
         categoryId = matched.id;
@@ -1299,6 +1492,7 @@ export async function fillDraft(scope: Scope, target: Target) {
       });
     }
     const reset =
+      !(reanalysis && canReplayAfterBrand(draft, previousReview)) &&
       !!(draft.makerConfirmation || verified) &&
       filled.some((key) => key !== "description" && key !== "manufacturer");
     const [current] = await sources(scope, [target.productId]);
@@ -1310,19 +1504,27 @@ export async function fillDraft(scope: Scope, target: Target) {
       content,
       lease,
       reset
-        ? freshIdentityReview(content, proposal.review.checks, filled)
+        ? {
+            ...freshIdentityReview(content, proposal.review.checks, filled),
+            // Invalidate the old verification, not the new independent reading.
+            // Do not mark a previously confirmed manual draft as auto-editable.
+            photoObservation: proposal.review.photoObservation,
+            analysisVersion: proposal.review.analysisVersion,
+          }
         : {
             ...proposalReview,
             aiRevision: target.revision + 1,
-            ...(keptMaker && previousReview
-              ? {
-                  makerKind: previousReview.makerKind,
-                  makerSource: previousReview.makerSource,
-                  brand: previousReview.brand,
-                }
-              : filled.includes("manufacturer") && makerKind
-                ? { makerKind }
-                : {}),
+            ...(reanalysis && previousReview && canReplayAfterBrand(draft, previousReview)
+              ? { brand: previousReview.brand, makerSource: previousReview.makerSource }
+              : keptMaker && previousReview
+                ? {
+                    makerKind: previousReview.makerKind,
+                    makerSource: previousReview.makerSource,
+                    brand: previousReview.brand,
+                  }
+                : filled.includes("manufacturer") && makerKind
+                  ? { makerKind }
+                  : {}),
             filled: [...new Set([...(previousReview?.filled ?? []), ...filled])],
             ...(verified && !proposal.review.checks.length ? { verified } : {}),
           },

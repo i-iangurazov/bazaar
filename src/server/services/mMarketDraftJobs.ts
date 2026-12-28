@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type MMarketDraftJob, type MMarketDraftJobItem } from "@prisma/client";
 
 import { isAiDescriptionGenerationEnabled, isAiFeaturesEnabled } from "@/lib/featureFlags";
-import { canFillDraft } from "@/lib/mMarketDraftBatch";
+import { canFillDraft, MMARKET_DRAFT_JOB_LIMIT } from "@/lib/mMarketDraftBatch";
 import { prisma } from "@/server/db/prisma";
 import { keepBackgroundTaskAlive } from "@/server/jobs/background";
 import { runJob, type JobPayload, type JobResult } from "@/server/jobs";
@@ -15,7 +15,6 @@ import { fillDraft, listDrafts } from "./mMarketDrafts";
 import { resolveMMarketDraftAiConfig } from "./mMarketDraftAi";
 
 export const MMARKET_DRAFT_JOB_NAME = "mmarket-draft-ai";
-export const MMARKET_DRAFT_JOB_LIMIT = 2000;
 
 type Scope = Parameters<typeof fillDraft>[0];
 type Target = Parameters<typeof fillDraft>[1];

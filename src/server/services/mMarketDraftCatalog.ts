@@ -109,6 +109,60 @@ type CatalogFamily = [RegExp, RegExp, number, string];
 // A precise product name can identify a leaf even before a type has been
 // entered. An existing type must still agree. Accessories need their own leaf.
 const explicitFamilies: CatalogFamily[] = [
+  // MMarket groups dimensional side cutters with pliers:
+  // https://mmarket.kg/product/bokorezy-160-mm-wadfow/
+  // https://mmarket.kg/product/bokorezy-mini-115-mm-wadfow/
+  [
+    /^(?:бокорезы(?: мини| \(диагональные кусачки\))?|(?:диагональные|боковые) кусачки) [1-9]\d{0,2}(?:[.,]\d+)?\s*(?:мм|mm|["”″]|[’']{2})(?: |$)(?!.*(?:маникюр|педикюр|ногт|кутикул|медицин|стоматолог|чехол|набор|ремкомплект|запчаст|сменн))/u,
+    /^(?:бокорезы(?: \(диагональные кусачки\))?|(?:диагональные |боковые )?кусачки)$/u,
+    3919,
+    "Плоскогубцы и пассатижи",
+  ],
+  [
+    /^кровельный (?:саморез|шуруп)(?: |$)/u,
+    /^(?:кровельный )?(?:саморез|шуруп)$/u,
+    4570,
+    "Саморезы и шурупы",
+  ],
+  [
+    /^коронка по (?:бетону|гипсокартону|дереву|стеклу) (?:[фø] ?[1-9]\d{0,2}|[1-9]\d{0,2} ?мм)(?: |$)/u,
+    /^(?:алмазная )?коронка(?: по (?:бетону|гипсокартону|дереву|стеклу))?$/u,
+    3906,
+    "Коронки",
+  ],
+  [/^молоток-киянка(?: |$)/u, /^(?:молоток-)?киянка$/u, 3917, "Молотки и кувалды"],
+  [
+    /^диск пильный по дереву(?: |$)/u,
+    /^(?:диск пильный|пильный диск)(?: по дереву)?$/u,
+    3907,
+    "Пильные диски",
+  ],
+  [/^алмазный отрезной диск(?: |$)/u, /^(?:алмазный )?отрезной диск$/u, 3908, "Отрезные диски"],
+  [
+    /^(?:круг (?:алмазный )?шлифовальный|диск шлифовальный)(?: |$)/u,
+    /^(?:алмазный )?шлифовальный (?:круг|диск)$/u,
+    3909,
+    "Шлифовальные круги",
+  ],
+  [
+    /^(?:дисковая стальная )?рулетка [1-9]\d?(?:[.,]\d+)? ?м(?: |$)(?!.*(?:собак|кошек|поводок|лазерн|чехол|лента для))/u,
+    /^(?:измерительная |строительная )?рулетка$/u,
+    3926,
+    "Рулетки",
+  ],
+  [
+    /^включатель (?:[1-4]|внутренний|наружный|без рамки|промышленный)(?: |$)/u,
+    /^(?:электрический )?выключатель$/u,
+    3883,
+    "Выключатели",
+  ],
+  [
+    /^led-лампа (?:[1-9]\d{0,2} ?(?:w|вт)|(?:[1-9]-х |трех)?лепестковая)(?: |$)(?!.*(?:умн|смарт|smart|wi-?fi|zigbee|авто|usb|маникюр|аквариум|растений|фито|аварийн|настольн|аккумулятор))/u,
+    /^светодиодная лампа$/u,
+    4032,
+    "Лампочки",
+  ],
+  [/^бита (?:двухсторонняя|[1-9]\d{0,2} ?мм)(?: |$)/u, /^бита$/u, 3903, "Биты"],
   [
     /^(?:очки защитные|защитные очки)(?: строительные| рабочие| для работы| [a-z0-9-]{3,20})$/u,
     /^(?:очки защитные|защитные очки|очки для защиты глаз)$/u,
@@ -434,15 +488,32 @@ const catalogFamilies: CatalogFamily[] = [
 
 // An existing ID proves that a leaf exists, not that it fits this listing.
 // Check even manually imported legacy IDs, without rewriting the saved choice.
+const washerSeal = /^(?:прокладка|сальник|манжета) (?:для )?стиральной машины(?: |$)/iu;
 const waterMeter =
   /^(?:сч[её]тчик(?:и)? (?:расхода )?(?:(?:горячей|холодной|питьевой) )?воды|водосч[её]тчик|водомер|water meter)(?=$|[^\p{L}])/iu;
 export function categoryConflictsWithProduct(leaf: DraftCategory, title: string, type: string) {
+  if (leaf.id === 3088)
+    return [title, type].some((value) => washerSeal.test(value.trim().replace(/\s+/gu, " ")));
   if (leaf.id !== 3928 && leaf.id !== 3272) return false;
   return [title, type].some((value) => waterMeter.test(value.trim().replace(/\s+/gu, " ")));
 }
 
 export function localCatalogCategory(title: string, type: string) {
   const normalized = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
+  if (washerSeal.test(normalized) && /^(?:прокладка|сальник|манжета)(?: |$)/iu.test(type.trim()))
+    return catalogCategory("Аксессуары и расходники для стиральных и сушильных машин", 3087);
+  if (
+    /^т[эе]н для водонагревателя(?: |$)/u.test(normalized) &&
+    /^(?:т[эе]н|трубчатый (?:электро)?нагреватель)$/iu.test(type.trim())
+  )
+    return catalogCategory("Аксессуары и расходники для водонагревателей", 3016);
+  if (
+    /^коронка алмазная [фø]\s*[1-9]\d{0,2}(?:[.,]\d+)?(?: ?мм)?(?: [a-zа-я]{3,24})?$/u.test(
+      normalized,
+    ) &&
+    /^(?:алмазная )?коронка$/iu.test(type.trim())
+  )
+    return catalogCategory("Коронки", 3906);
   const sewer = sewerCategory(normalized, type);
   if (sewer !== undefined) return sewer;
   const explicit = explicitCategory(normalized, type);
@@ -469,6 +540,270 @@ for (const c of draftCategories) {
   group.push({ c, terms });
   indexed.set(terms[0], group);
 }
+// Title, observed item and independent AI group must all agree. Rules point
+// to a real leaf, never to a parent department or the appliance a part fits.
+// https://mmarket.kg/product/avtomaticheskii-vykliuchatel-era-simple-mod-03-c16/
+// https://mmarket.kg/product/kran-sharovoi-s-termometrom-priamoi-tebo-vnnar-1-chernaia-babochka/
+// MMarket groups water-line reducers, couplings and tees in this leaf.
+// https://mmarket.kg/product/mufta-perekhodnaia-vnvn-tebo-110-90/
+// https://mmarket.kg/product/mufta-ppr-tebo-razemnaia-vn-rezba-20x1/
+// https://mmarket.kg/product/troinik-pert-kombinirovannyi-nar-rezba-tebo-20x12x20/
+// Require a concrete fitting, its dimensions, and a matching photo family.
+// No classification from the material, bore or the generic word "фитинг" alone.
+const waterFittings: ReadonlyArray<[RegExp, RegExp, RegExp]> = [
+  [/^переход сварной [1-9]\d{1,2}\/[1-9]\d{0,2}$/u, /^сварной переход$/u, /^редукция трубная$/u],
+  [
+    /^переход (?:\(бочонок\) )?(?:нержавейка|желтый|латунь) [1-9]\d{0,2}\/[1-9]\d{0,2} [мп]\/[мп]$/u,
+    /^(?:резьбовой )?переход$/u,
+    /^(?:переходник для трубной арматуры|резьбовой (?:фитинг-переходник|переходник для труб))$/u,
+  ],
+  [
+    /^муфта (?:стальная|чугун|нержавейка|латунь) [1-9]\d{1,2}$/u,
+    /^муфта$/u,
+    /^муфта (?:соединительная(?: для труб)?|резьбовая)$/u,
+  ],
+  [
+    /^тройник (?:сварной|чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп]\/[мп])?$/u,
+    /^тройник$/u,
+    /^тройник (?:трубный|резьбовой|для труб)$/u,
+  ],
+  [
+    /^отвод(?: шовный)? [1-9]\d{1,2}(?: россия| иран| китай)?$/u,
+    /^(?:шовный )?отвод$/u,
+    /^отвод для трубопровода$/u,
+  ],
+  [/^гнутый отвод с длинной резьбой др\/бр [1-9]\d{1,2}$/u, /^гнутый отвод$/u, /^отвод трубы$/u],
+  [
+    /^ерш переход (?:хром )?[1-9]\d{0,2}\/[1-9]\d{0,2}$/u,
+    /^переходной ерш$/u,
+    /^штуцер переходной$/u,
+  ],
+  [/^штуцер [мп] желтый [1-9]\d{1,2}$/u, /^штуцер$/u, /^штуцер-адаптер для шланга$/u],
+  [
+    /^ерш (?:стальной|латунный) [1-9]\d{1,2}$/u,
+    /^(?:стальной|латунный) ерш$/u,
+    /^штуцер переходной$/u,
+  ],
+  [
+    /^уголок (?:чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп])?$/u,
+    /^уголок$/u,
+    /^(?:резьбовой отвод|сантехнический угольник)$/u,
+  ],
+  [/^бочонок желтый [1-9]\d{1,2}$/u, /^бочонок$/u, /^сантехнический ниппель$/u],
+  [
+    /^комб\. уголок с внут\. резьбой [а-яa-z]{1,3}\d{1,4} (?:20|25|32)[хx×](?:1\/2|3\/4|1) (?:ппр|ppr)(?: [а-яa-z]{3,24})?$/u,
+    /^комбинированный уголок$/u,
+    /^угольник с внутренней резьбой$/u,
+  ],
+  [
+    /^бочонок нержавейка [1-9]\d{1,2}\/[1-9]\d{1,2} [мп]\/[мп]$/u,
+    /^бочонок из нержавеющей стали$/u,
+    /^резьбовой фитинг$/u,
+  ],
+  [
+    /^футорка (?:желтый|латунь) [1-9]\d{1,2}\/[1-9]\d{0,2}$/u,
+    /^футорка$/u,
+    /^редукционная втулка$/u,
+  ],
+];
+
+const observedFamilies: ReadonlyArray<[RegExp, RegExp, RegExp, number, string]> = [
+  [
+    /^дюбель с шурупом [1-9]\d?[хx×][1-9]\d{1,2}(?: мм)?$/u,
+    /^дюбель$/u,
+    /^дюбель с шурупом$/u,
+    4570,
+    "Саморезы и шурупы",
+  ],
+  // Threaded plugs follow the marketplace plug family, even with a male thread.
+  // https://mmarket.kg/product/zaglushka-tebo-dlinnaia-narr-12-1/
+  // https://mmarket.kg/product/zaglushka-ppr-tebo-rezbovaia-20kh12/
+  [
+    /^заглушка [мп] (?:желтый|латунь) [1-9]\d{1,2}$/u,
+    /^заглушка$/u,
+    /^(?:резьбовая заглушка|заглушка сантехническая)$/u,
+    3946,
+    "Сифоны, трапы, донные клапаны",
+  ],
+  [
+    /^хомут пластиковый cable tie [1-9]\d?[xх×][1-9]\d{1,3}(?: мм)?$/u,
+    /^пластиковый хомут$/u,
+    /^кабельные стяжки$/u,
+    4556,
+    "Крепёж для кабеля",
+  ],
+  [
+    /^анкер(?: золотой| клиновой)? [1-9]\d?[xх×][1-9]\d{1,2}(?: мм)?$/u,
+    /^анкер$/u,
+    /^анкерный болт$/u,
+    4571,
+    "Болты и гайки",
+  ],
+  [
+    /^хомут пластиковый [1-9]\d?[xх×][1-9]\d{1,3}(?: мм)?(?: cable tie)?$/u,
+    /^пластиковый хомут$/u,
+    /^кабельные стяжки$/u,
+    4556,
+    "Крепёж для кабеля",
+  ],
+  [
+    /^очки (?:белые|синие|прозрачные|защитные)$/u,
+    /^очки$/u,
+    /^защитные очки$/u,
+    4574,
+    "Каски, очки, респираторы",
+  ],
+  [
+    /^скотч прозрачный [1-9]\d{3,5}$/u,
+    /^клейкая лента$/u,
+    /^клейкая упаковочная лента$/u,
+    3212,
+    "Скотч",
+  ],
+  [
+    /^газовая горелка (?:[1-9]\d? сталь|для казана [1-9]\d?)(?: китай)?$/u,
+    /^газовая горелка$/u,
+    /^газовая горелка$/u,
+    4263,
+    "Горелки",
+  ],
+  [
+    /^гайка для насоса \(американка\) ф[1-9]\d{1,2}$/u,
+    /^гайка$/u,
+    /^накидная гайка с уплотнительным кольцом$/u,
+    3932,
+    "Аксессуары для насосов",
+  ],
+  [
+    /^крышка унитаза [а-яa-z]{1,5}-?\d{1,4}$/u,
+    /^крышка унитаза$/u,
+    /^сиденье для унитаза$/u,
+    3951,
+    "Унитазы и инсталляции",
+  ],
+  [
+    /^автомат(?:ический выключатель)? [cbсвd]\d{1,3}(?: (?:одинарный|двойной|тройной))?(?: [a-zа-я]+\d*-\d+[a-zа-я]*)?(?: [a-zа-я]{2,24})?$/u,
+    /^(?:(?:модульный|миниатюрный) )?автоматический выключатель$/u,
+    /^(?:(?:модульный|миниатюрный) )?автоматический выключатель$/u,
+    3883,
+    "Выключатели",
+  ],
+  [
+    /^(?:(?:кран (?:шаровой |шаровый )?(?:сварной|фланцевый)|сварной кран) [1-9]\d{1,2}(?: (?:россия|китай))?|кран (?:[а-яa-z]{2,15} ){0,2}(?:на стиралку )?[1-9]\d[мп]\/[1-9]\d[мп](?:\/[1-9]\d[мп])?(?: оригинал| эконом)?)$/u,
+    /^(?:кран|сварной кран|шаров[оы]й кран)$/u,
+    /^(?:шаров[оы]й кран|кран шаров[оы]й)$/u,
+    3949,
+    "Комплектующие для смесителей",
+  ],
+  [
+    /^кран кредит [1-9]\d{1,2} (?:оригинал|эконом)$/u,
+    /^(?:кран|шаров[оы]й кран)$/u,
+    /^шаров[оы]й кран$/u,
+    3949,
+    "Комплектующие для смесителей",
+  ],
+  [
+    /^тройник (?:электрический |сетевой )?с заземлением(?: \(прямой\))?(?: [а-яa-z]+){0,3}$/u,
+    /^(?:(?:электрический|сетевой|розеточный) )?тройник(?: с заземлением)?$/u,
+    /^(?:сетевой|розеточный|электрический) тройник$/u,
+    3889,
+    "Электрические переходники",
+  ],
+  [
+    /^(?:газовая горелка|горелка газовая) [а-яa-z-]{3,24}$/u,
+    /^газовая горелка(?: пистолет|-пистолет)?$/u,
+    /^газовая горелка$/u,
+    4263,
+    "Горелки",
+  ],
+];
+
+function observedCategory(text: string, type: string, hint: string) {
+  if (
+    !/^(?:газовая горелка для казана |гайка для насоса )/u.test(text) &&
+    /(?:^| )(?:для|вместо|запчасть|ремкомплект|аналог|или|под|без|насадка|переходник|газов[а-я]* котел|подъемный|строительный|пожарный|башенный|угловой|газовый|электрический кран)(?: |$)/u.test(
+      text,
+    )
+  )
+    return null;
+  const kind = type.trim().toLowerCase().replace(/ё/g, "е");
+  const group = hint.trim().toLowerCase().replace(/ё/g, "е");
+  if (
+    waterFittings.some(
+      ([title, item, label]) => title.test(text) && item.test(kind) && label.test(group),
+    )
+  )
+    return catalogCategory("Комплектующие для смесителей", 3949);
+  const rule = observedFamilies.find(
+    ([title, item, label]) => title.test(text) && item.test(kind) && label.test(group),
+  );
+  return rule ? catalogCategory(rule[4], rule[3]) : null;
+}
+
+// Recover a leaf from independently saved visual evidence when the short
+// product type alone cannot distinguish a countertop model from a large appliance.
+export function observedApplianceCategory(
+  name: string,
+  photo: { type: string; category: string; description: string },
+) {
+  const title = name.toLowerCase().trim().replace(/\s+/gu, " ");
+  const kind = photo.type.trim().toLowerCase();
+  const hint = photo.category.trim().toLowerCase();
+  const text = photo.description.toLowerCase();
+  if (
+    /^фильтр косой [1-9]\d{1,2}(?: желтый| латунь белый)$/u.test(title.replace(/ё/g, "е")) &&
+    /^(?:косой |сетчатый )?фильтр$/u.test(kind) &&
+    hint === "сетчатый фильтр" &&
+    /вод(?:а|е|у|ы|оснабж)/u.test(text) &&
+    /сетчаты|сетк/u.test(text) &&
+    !/газ|масл|топлив|картридж/u.test(text)
+  )
+    return catalogCategory("Проточные фильтры", 3104);
+  if (
+    /^труба гофрированная [1-9]\d{1,2}(?: [а-яa-z]+)?$/u.test(title) &&
+    /^(?:труба гофрированная|гофрированная труба)$/u.test(kind) &&
+    hint === "гофрированная труба" &&
+    /защит[а-я]* (?:электрических )?(?:кабел|провод)/u.test(text) &&
+    !/водоснабж|слив|вентиляц|дренаж|канализац|отоплен/u.test(text)
+  )
+    return catalogCategory("Электромонтажные трубы и кабель-каналы", 4576);
+
+  if (
+    /^т[эе]н [a-zа-я]{2,5}-\d{1,4}\/\d{1,2}$/u.test(title) &&
+    /^(?:т[эе]н|трубчатый (?:электронагреватель|нагревательный элемент))$/u.test(kind) &&
+    /^т[эе]н для водонагревателя$/u.test(hint) &&
+    /(?:нагрева|подогрева) воды/u.test(text) &&
+    /бак[аеих]?|резервуар|водонагревател|нагрева воды в накопительном оборудовании/u.test(text) &&
+    !/стиральн|посудомоечн|радиатор|котл|печ[ьи]|духовк/u.test(text)
+  )
+    return catalogCategory("Аксессуары и расходники для водонагревателей", 3016);
+  if (
+    /запчаст|газов|встраиваем|аксессуар|подставк|для |пульт|чехол|напольн/u.test(
+      title + " " + kind + " " + hint,
+    )
+  )
+    return null;
+  if (
+    /^(?:плита индукционная|индукционная плита)(?: \d{3,4} ?(?:вт|w))?(?: [а-яa-z0-9-]+){0,3}$/u.test(
+      title,
+    ) &&
+    /^(?:настольная )?индукционная плит(?:а|ка)$/u.test(kind) &&
+    /^(?:настольная )?индукционная плит(?:а|ка)$/u.test(hint) &&
+    /настольн[а-я]+ (?:индукционн[а-я]+ )?плит/u.test(text) &&
+    !/встраиваем|духовк|газов/u.test(text)
+  )
+    return catalogCategory("Настольные плитки", 4553);
+  if (
+    /^(?:электро)?обогреватель(?: [a-zа-я0-9-]+){1,3}$/u.test(title) &&
+    /^(?:(?:кварцевый|электрический) )?обогреватель$/u.test(kind) &&
+    /^(?:кварцевый|электрический) обогреватель$/u.test(hint) &&
+    /электрический (?:кварцевый )?обогреватель/u.test(text) &&
+    !/газов|дизельн|автомобил/u.test(text)
+  )
+    return catalogCategory("Электрообогреватели", 3031);
+  return null;
+}
+
 export function proposeCatalogCategory(title: string, type: string, hint: string) {
   const titleKeys = new Set(categoryTerms(title));
   const exactHint = catalogCategoryHint(hint);
@@ -477,6 +812,50 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
   const text = title.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/gu, " ");
   const supported = (leaf: DraftCategory | null) =>
     leaf && compatibleHint(leaf, title, type, hint) ? leaf : null;
+  const observed = observedCategory(text, type, hint);
+  if (observed) return observed;
+  // Public PPR examples use different leaves even within one material.
+  // Match a specific fitting and its independently recognized purpose.
+  // https://mmarket.kg/product/zaglushka-ppr-tebo-25/
+  if (
+    /^заглушка (?:20|25|32|40|50|63) (?:ппр|ppr)(?: [а-яa-z]{3,24})?$/u.test(text) &&
+    /^заглушка$/iu.test(type.trim()) &&
+    /^заглушка для трубы$/iu.test(hint.trim())
+  )
+    return catalogCategory("Сифоны, трапы, донные клапаны", 3946);
+  // https://mmarket.kg/product/ugolnik-ppr-tebo-kombinirovannyi-nar-rezba-25x34/
+  if (
+    /^комб\. уголок с наруж\. резьбой [а-яa-z]{1,3}\d{1,4} (?:20|25|32)[хx×](?:1\/2|3\/4|1) (?:ппр|ppr)(?: [а-яa-z]{3,24})?$/u.test(
+      text,
+    ) &&
+    /^(?:комбинированный уголок|угольник с наружной резьбой)$/iu.test(type.trim()) &&
+    /^полипропиленовый угольник с наружной резьбой$/iu.test(hint.trim())
+  )
+    return catalogCategory("Комплектующие для смесителей", 3949);
+  // https://mmarket.kg/product/kran-sharovoi-ppr-tebo-20/
+  if (
+    /^кран пласт\. с (?:латун|пласт|нерж)\.шар\. (?:[а-яa-z]{1,3}\d{1,4} )?(?:20|25|32|40|50|63) (?:ппр|ppr)(?: [а-яa-z]{3,24})?$/u.test(
+      text,
+    ) &&
+    /^(?:шаровой )?кран$/iu.test(type.trim()) &&
+    /^шаровой кран$/iu.test(hint.trim())
+  )
+    return catalogCategory("Комплектующие для смесителей", 3949);
+  if (
+    /^заливной шланг пз-\d{2,4}(?: [а-яa-z]{3,24})?$/u.test(text) &&
+    /^(?:заливной )?шланг$/iu.test(type.trim()) &&
+    /^шланг для стиральной машины$/iu.test(hint.trim())
+  )
+    return catalogCategory("Аксессуары и расходники для стиральных и сушильных машин", 3087);
+  // https://mmarket.kg/product/gorelka-gazovaia-185-x-70-x-40-mm-wadfow/
+  if (
+    /^горелка газовая [a-z]{3,24}(?:-[a-z]+)? \((?:красн|белая|зелен|синяя|черная)\)$/u.test(
+      text,
+    ) &&
+    /^газовая горелка$/iu.test(type.trim()) &&
+    /^газовая горелка$/iu.test(hint.trim())
+  )
+    return catalogCategory("Горелки", 4263);
   const sewer = sewerCategory(text, type, hint);
   if (sewer !== undefined) return sewer;
   if (
@@ -509,7 +888,7 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
     /^перчатк[аи] /u.test(text) &&
     !/медицин|бокс|спорт|садов|хозяйств|зимн/u.test(text) &&
     /^перчатк[аи]$/iu.test(type.trim()) &&
-    /^(?:рабочие перчатки|перчатки рабочие)$/iu.test(hint.trim())
+    /^(?:рабочие перчатки|перчатки рабочие|рабочая перчатка)$/iu.test(hint.trim())
   )
     return catalogCategory("Перчатки и рукавицы", 4575);
   // MMarket sells inline ball valves under this leaf, including threaded

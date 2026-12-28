@@ -73,7 +73,9 @@ The stored receipt exercised warning handling. Category GET responses and CSV mo
 
 ## AI batch preparation and provider accounting
 
-Select a trial batch (up to ten products), products with a category, price and photo, or the current selection (up to 2,000 per job). Confirm transmission to the AI provider to start. The status and issue filter are available after reopening the catalog. Unknown or conflicting facts still require verification. A successful AI job records generated listing content, which must pass the separate readiness checks before selection for export.
+Select a trial batch (up to ten products), products with a photo, price and stock, all eligible products with photos, or the current selection (up to 5,000 per job). Missing categories never exclude an otherwise eligible photo from the priority selection. Confirm transmission to the AI provider to start. The status and issue filter are available after reopening the catalog. Unknown or conflicting facts still require verification. A successful AI job records generated listing content, which must pass the separate readiness checks before selection for export.
+
+When the only open check is an unreadable marking, a previously automated listing can receive one separately confirmed label recheck, even with all fields filled. The new reading keeps the prior evidence. Check the reason next to the item, then use the pencil to edit the marketplace draft if the label is still unclear. Explicit mismatches stay open for review.
 
 The provider reads the first photo and an optional enlarged crop. Remote label reads have a minimum timeout of 12 seconds. A successful observation may be reused for 30 minutes in the same worker and organization when the prepared image bytes, provider configuration, prompt and schema match exactly. Consent is rechecked for every listing, which retains its own subscription operation and source checks. The vendor budget records actual provider calls. Explicit DN labels and model or rating conflicts are checked against the listing's source name before marking it ready.
 

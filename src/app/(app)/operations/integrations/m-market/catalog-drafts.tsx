@@ -28,6 +28,7 @@ import {
 import {
   canFillDraft,
   draftAiOptions,
+  MMARKET_DRAFT_JOB_LIMIT,
   draftCheckpointKey,
   readDraftCheckpoint,
   runDraftBatch,
@@ -828,7 +829,7 @@ export function Editor({
             {product.sku} · {t("title")}
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="space-y-2 py-4 sm:space-y-3 sm:py-6">
+        <DialogBody className="scroll-py-4 space-y-2 py-4 sm:space-y-3 sm:py-6">
           {query.isError ? (
             <Button type="button" variant="secondary" onClick={() => void query.refetch()}>
               {t("retry")}
@@ -1038,13 +1039,13 @@ export function Editor({
                       </a>
                     ) : null}
                   </div>
-                  {draft.review.checks
-                    .filter((check) => check.photo || check.kind !== "identity")
-                    .map((check, index) => (
-                      <p key={index}>
-                        {check.kind === "watermark" ||
-                        check.kind === "overlayLogo" ||
-                        check.kind === "overlayUnclear"
+                  {draft.review.checks.map((check, index) => (
+                    <p key={index}>
+                      {check.kind === "identity" && !check.photo
+                        ? t("photoIssues.identity")
+                        : check.kind === "watermark" ||
+                            check.kind === "overlayLogo" ||
+                            check.kind === "overlayUnclear"
                           ? t(check.kind)
                           : t(
                               check.kind === "unreadable" && !check.photo ? "unseen" : "comparison",
@@ -1053,8 +1054,8 @@ export function Editor({
                                 photo: check.photo || t("unclear"),
                               },
                             )}
-                      </p>
-                    ))}
+                    </p>
+                  ))}
                   <label className="flex items-center gap-2">
                     <Checkbox
                       disabled={edit.isLoading || !draft.photoUrl || observed !== draft.photoUrl}
@@ -1440,7 +1441,7 @@ function DraftWorkspace({
     retry: false,
   });
   const { reset: resetStartPhotoJob } = startPhotoJob;
-  const [slice, setSlice] = useState<"sample" | "priority" | "all">("all");
+  const [slice, setSlice] = useState<keyof ReturnType<typeof draftAiOptions>>("all");
   const options = useMemo(
     () =>
       draftAiOptions(
@@ -1454,6 +1455,8 @@ function DraftWorkspace({
     [confirmation],
   );
   const approved = options[slice];
+  const repeatCount = approved.filter((row) => row.photoReanalysis && !row.canInspectPhoto).length;
+  const photosOnly = approved.length > 0 && approved.every((row) => row.photoMissing === false);
   useEffect(() => {
     requestId.current = undefined;
     resetStartPhotoJob();
@@ -1718,7 +1721,12 @@ function DraftWorkspace({
     ],
   );
   const startPhotos = async () => {
-    if (!approved.length || approved.length > 2000 || !photoJob.canStart || startPhotoJob.isLoading)
+    if (
+      !approved.length ||
+      approved.length > MMARKET_DRAFT_JOB_LIMIT ||
+      !photoJob.canStart ||
+      startPhotoJob.isLoading
+    )
       return;
     requestId.current ??= crypto.randomUUID();
     try {
@@ -1950,7 +1958,9 @@ function DraftWorkspace({
               t("photoMissing")
             ) : row.photoCheck ? (
               <span className="inline-flex flex-wrap items-baseline gap-x-2">
-                <span className="font-medium text-foreground">{t("photoCheck")}</span>
+                <span className="font-medium text-foreground">
+                  {row.photoIssue ? t(`photoIssues.${row.photoIssue}`) : t("photoCheck")}
+                </span>
                 {row.difference ? (
                   <span className="text-xs tabular-nums">{row.difference}</span>
                 ) : null}
@@ -2003,8 +2013,24 @@ function DraftWorkspace({
                 disabled={
                   !!progress || actionLoading || !selectionReady || refreshingRows.has(p.productId)
                 }
-                title={t(row.canInspectPhoto ? "inspectPhoto" : "one")}
-                aria-label={t(row.canInspectPhoto ? "inspectPhoto" : "one") + " · " + p.sku}
+                title={t(
+                  row.canInspectPhoto
+                    ? "inspectPhoto"
+                    : row.photoReanalysis
+                      ? "recheckPhoto"
+                      : "one",
+                )}
+                aria-label={
+                  t(
+                    row.canInspectPhoto
+                      ? "inspectPhoto"
+                      : row.photoReanalysis
+                        ? "recheckPhoto"
+                        : "one",
+                  ) +
+                  " · " +
+                  p.sku
+                }
                 onClick={() => {
                   setSlice("all");
                   setConfirmation([{ row, product: p }]);
@@ -2437,17 +2463,22 @@ function DraftWorkspace({
         <DialogContent>
           <DialogHeader className="sm:pr-16">
             <DialogTitle>
-              {approved[0]?.canInspectPhoto
-                ? t("inspectPhoto")
-                : t("fill", { count: approved.length })}
+              {approved[0]?.canInspectPhoto ? t("inspectPhoto") : t("batch.fill")}
             </DialogTitle>
-            <DialogDescription>{t("disclosure", { count: approved.length })}</DialogDescription>
+            <DialogDescription>
+              {t(photosOnly ? "photosDisclosure" : "disclosure", { count: approved.length })}
+              {repeatCount > 0 ? " " + t("aiRepeatCount", { count: repeatCount }) : null}
+            </DialogDescription>
           </DialogHeader>
           {confirmation ? (
             <DialogBody className="py-4">
               <AiPrivacyConsent>
                 {options.all.length > 1 ? (
-                  <Select value={slice} onValueChange={(value) => setSlice(value as typeof slice)}>
+                  <Select
+                    value={slice}
+                    disabled={startPhotoJob.isLoading}
+                    onValueChange={(value) => setSlice(value as typeof slice)}
+                  >
                     <SelectTrigger aria-label={t("aiScope")}>
                       <SelectValue />
                     </SelectTrigger>
@@ -2458,9 +2489,14 @@ function DraftWorkspace({
                         </SelectItem>
                       ) : null}
                       {options.priority.length > 0 &&
-                      options.priority.length < options.all.length ? (
+                      options.priority.length < options.photos.length ? (
                         <SelectItem value="priority">
                           {t("priority", { count: options.priority.length })}
+                        </SelectItem>
+                      ) : null}
+                      {options.photos.length > 0 && options.photos.length < options.all.length ? (
+                        <SelectItem value="photos">
+                          {t("aiPhotos", { count: options.photos.length })}
                         </SelectItem>
                       ) : null}
                       <SelectItem value="all">
@@ -2472,9 +2508,9 @@ function DraftWorkspace({
               </AiPrivacyConsent>
             </DialogBody>
           ) : null}
-          {approved.length > 2000 ? (
+          {approved.length > MMARKET_DRAFT_JOB_LIMIT ? (
             <p role="alert" className="px-5 pb-3 text-sm text-danger">
-              {t("photoJobLimit", { count: 2000 })}
+              {t("photoJobLimit", { count: MMARKET_DRAFT_JOB_LIMIT })}
             </p>
           ) : null}
           {startPhotoJob.isError ? (
@@ -2500,7 +2536,7 @@ function DraftWorkspace({
                 !photoJob.canStart ||
                 !consent.data?.granted ||
                 !approved.length ||
-                approved.length > 2000
+                approved.length > MMARKET_DRAFT_JOB_LIMIT
               }
               onClick={() => {
                 if (confirmation && approved.length) void startPhotos();

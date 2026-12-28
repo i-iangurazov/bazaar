@@ -5,12 +5,26 @@ import {
   categoryConflictsWithProduct,
   draftCategories,
   proposeCatalogCategory,
+  observedApplianceCategory,
   localCatalogCategory,
 } from "@/server/services/mMarketDraftCatalog";
 import { draftBrandKey, manufacturerInput } from "@/lib/mMarketDraft";
 import tree from "@/server/data/mMarketCategories.json";
 
 describe("public MMarket tree", () => {
+  it("distinguishes a washer seal from its parent device", () => {
+    const title = "Прокладка стиральной машины 30*52*10/12";
+    const type = "Прокладка для стиральной машины";
+    expect(localCatalogCategory(title, type)?.id).toBe(3087);
+    expect(
+      categoryConflictsWithProduct(catalogCategory("Стиральные машины", 3088)!, title, type),
+    ).toBe(true);
+    expect(proposeCatalogCategory(title, type, "Стиральные машины")?.id).not.toBe(3088);
+    expect(localCatalogCategory(title, "Стиральная машина")).toBeNull();
+    expect(localCatalogCategory("Коронка алмазная Ф35", "Алмазная коронка")?.id).toBe(3906);
+    expect(localCatalogCategory("ТЭН для водонагревателя 1500Вт", "ТЭН")?.id).toBe(3016);
+    expect(localCatalogCategory("ТЭН 1500Вт", "ТЭН")).toBeNull();
+  });
   it("rejects a legacy meter in detector or banknote counter leaves while retaining actual detectors", () => {
     for (const id of [3928, 3272]) {
       const leaf = draftCategories.find((item) => item.id === id)!;
@@ -32,7 +46,31 @@ describe("public MMarket tree", () => {
     ["LED лампочка 30w E27", "Светодиодная лампа", "", 4032],
     ["Инструмент для разметки", "Инструмент", "", undefined],
     ["Смеситель для кухни XX-42", "Смеситель", "", 3944],
+    ["Заглушка 25 ППР ACME", "Заглушка", "заглушка для трубы", 3946],
+    ["Заглушка 25 ППР ACME", "Заглушка", "кабельная заглушка", undefined],
+    [
+      "Комб. уголок с наруж. резьбой ВК51 20х1/2 ППР ACME",
+      "Комбинированный уголок",
+      "полипропиленовый угольник с наружной резьбой",
+      3949,
+    ],
+    ["Кран пласт. с пласт.шар. 20 ППР ACME", "Кран", "шаровой кран", 3949],
+    [
+      "Труба полипропил. 20х2,8 PN20 ВК01 ППР ACME",
+      "Полипропиленовая труба",
+      "труба полимерная",
+      undefined,
+    ],
+    ["Заливной шланг ПЗ-300 ACME", "Шланг", "шланг для стиральной машины", 3087],
+    ["Заливной шланг ПЗ-300 ACME", "Шланг", "шланг для полива", undefined],
+    ["Горелка газовая ACME (красн)", "Газовая горелка", "газовая горелка", 4263],
+    ["Горелка газовая ACME (красн)", "Газовая горелка", "запчасти котла", undefined],
+    ["Перчатка L918", "Перчатка", "рабочая перчатка", 4575],
     ["Рулетка строительная 5м", "Рулетка", "", 3926],
+    ["Бокорезы (диагональные кусачки) 6’’ ZZIRIX", "Бокорезы", "кусачки", 3919],
+    ["Бокорезы мини 115 мм", "Бокорезы", "", 3919],
+    ["Бокорезы 160 мм", "Маникюрные кусачки", "", undefined],
+    ["Бокорезы 115 мм для маникюра", "Кусачки", "", undefined],
     ["Рулетка строительная 5м", "Поводок", "", undefined],
     ["Шпатель малярный 150 мм", "Малярный шпатель", "", 3923],
     ["Стамеска по дереву 30 мм", "Стамеска", "", 3921],
@@ -350,4 +388,112 @@ describe("public MMarket tree", () => {
     expect(proposeCatalogCategory("Клейкая лента белая", "Лента", "изолента")?.id).not.toBe(3940);
     expect(proposeCatalogCategory("Изолента ПВХ", "Лента", "")).toBeNull();
   });
+});
+
+it.each([
+  [
+    "Автомат С32 ОДИНАРНЫЙ NXB-63 ACME",
+    "Автоматический выключатель",
+    "модульный автоматический выключатель",
+    3883,
+  ],
+  ["Автомат С63 ОДИНАРНЫЙ NXB-63 ACME", "УЗО", "модульный автоматический выключатель", undefined],
+  ["Кран фланцевый 80", "Кран", "Шаровой кран", 3949],
+  ["Кран фланцевый 80", "Кран", "Краны водонагревательные", undefined],
+  ["Кран сварной 25", "Кран", "Шаровой кран", 3949],
+  ["Кран тройник на стиралку 15м/15п/20п", "Шаровой кран", "Шаровой кран", 3949],
+  ["Кран подъемный 25", "Кран", "Шаровой кран", undefined],
+  ["Тройник с заземлением (прямой) ACME", "Тройник", "Сетевой тройник", 3889],
+  ["Тройник с заземлением (прямой) ACME", "Тройник", "Тройник трубный", undefined],
+] as const)("uses the independent evidence for %s (%s, %s)", (name, type, hint, id) => {
+  expect(proposeCatalogCategory(name, type, hint)?.id).toBe(id);
+});
+it("requires explicit form-factor evidence for a desktop appliance", () => {
+  const photo = {
+    type: "Индукционная плитка",
+    category: "индукционная плитка",
+    description: "Компактная настольная индукционная плитка с чёрной поверхностью.",
+  };
+  expect(observedApplianceCategory("Индукционная плита 3500w S-211 ACME", photo)?.id).toBe(4553);
+  expect(
+    observedApplianceCategory("Индукционная плита 3500w S-211 ACME", {
+      ...photo,
+      description: "Плита с духовкой.",
+    }),
+  ).toBeNull();
+  expect(observedApplianceCategory("Индукционная плита для встраивания", photo)).toBeNull();
+});
+
+it("distinguishes immersion heater elements from unrelated appliances", () => {
+  const photo = {
+    type: "Трубчатый нагревательный элемент",
+    category: "ТЭН для водонагревателя",
+    description: "Для нагрева воды в баке водонагревателя.",
+  };
+  expect(observedApplianceCategory("ТЭН WNA-24/13", photo)?.id).toBe(3016);
+  expect(
+    observedApplianceCategory("ТЭН WNA-24/13", {
+      ...photo,
+      description: "Для нагрева воды в баке стиральной машины.",
+    }),
+  ).toBeNull();
+  expect(observedApplianceCategory("ТЭН для печи", photo)).toBeNull();
+});
+
+describe("specific fittings and supplies with a matching photo observation", () => {
+  it.each([
+    ["Переход сварной 40/25", "Сварной переход", "редукция трубная", 3949],
+    ["Ерш переход хром 40/25", "Переходной ёрш", "штуцер переходной", 3949],
+    ["Отвод шовный 20 РОССИЯ", "Шовный отвод", "отвод для трубопровода", 3949],
+    ["Тройник нержавейка 20 м/м/м", "Тройник", "тройник резьбовой", 3949],
+    ["Муфта чугун 25", "Муфта", "муфта соединительная для труб", 3949],
+    ["Гайка для насоса (американка) Ф25", "Гайка", "накидная гайка с уплотнительным кольцом", 3932],
+    ["Хомут пластиковый 5x400 CABLE TIE", "Пластиковый хомут", "кабельные стяжки", 4556],
+    ["Анкер золотой 10х100", "Анкер", "анкерный болт", 4571],
+    ["Газовая горелка для казана 7 КИТАЙ", "Газовая горелка", "газовая горелка", 4263],
+    ["Скотч прозрачный 5568", "Клейкая лента", "клейкая упаковочная лента", 3212],
+    ["Переход сварной 40/25", "Сварной переход", "фитинг", undefined],
+    ["Переход сварной 40/25 или 40/32", "Сварной переход", "редукция трубная", undefined],
+    ["Тройник сварной 20", "Тройник", "электрический тройник", undefined],
+    ["Муфта чугун 25", "Муфта", "муфта кабельная", undefined],
+    ["Муфта чугун 25", "Муфта", "", undefined],
+    ["Отвод 20 ИРАН", "Воздуховод", "отвод для трубопровода", undefined],
+    ["Очки лыжные", "Очки", "защитные очки", undefined],
+    ["Фланец стальной PN10 DN50", "Фланец", "фланец", undefined],
+  ])("checks the source and visual context for %s / %s / %s", (name, type, hint, id) => {
+    expect(proposeCatalogCategory(name, type, hint)?.id).toBe(id);
+  });
+});
+
+it.each([
+  ["Заглушка м желтый 15", "Заглушка", "Резьбовая заглушка", 3946],
+  ["Заглушка п жёлтый 32", "Заглушка", "заглушка сантехническая", 3946],
+  ["Заглушка м желтый 15", "Заглушка", "заглушка электрическая", undefined],
+  ["Уголок чугун 25", "Уголок", "резьбовой отвод", 3949],
+  ["Уголок чугун 25", "Уголок", "профиль стальной", undefined],
+  ["Ерш стальной 25", "Стальной ёрш", "штуцер переходной", 3949],
+  ["Ерш стальной 25", "Стальной ёрш", "щетка", undefined],
+  ["Хомут пластиковый Cable Tie 4x300", "Пластиковый хомут", "кабельные стяжки", 4556],
+])("checks the full fitting family for %s / %s / %s", (title, kind, hint, expected) => {
+  expect(proposeCatalogCategory(title, kind, hint)?.id).toBe(expected);
+});
+
+it("requires use-specific photo evidence for conduit and filters", () => {
+  const id = (description: string) =>
+    observedApplianceCategory("Труба гофрированная 16 ACME", {
+      type: "труба гофрированная",
+      category: "гофрированная труба",
+      description,
+    })?.id;
+  expect(id("Для защиты кабелей и проводов.")).toBe(4576);
+  expect(id("Для водоснабжения и защиты кабелей.")).toBeUndefined();
+  expect(id("Гофрированная труба.")).toBeUndefined();
+  const filter = (description: string) =>
+    observedApplianceCategory("Фильтр косой 20 желтый", {
+      type: "фильтр",
+      category: "сетчатый фильтр",
+      description,
+    })?.id;
+  expect(filter("Сетчатый фильтр для воды")).toBe(3104);
+  expect(filter("Сетчатый фильтр для топлива")).toBeUndefined();
 });

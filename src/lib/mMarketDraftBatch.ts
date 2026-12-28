@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { draftBatchLimit, type DraftSummary } from "./mMarketDraft";
 
+// One durable job per approved snapshot. Provider concurrency remains separately bounded.
+export const MMARKET_DRAFT_JOB_LIMIT = 5000;
+
 export const draftActions = ["prepare", "create", "match", "fill"] as const;
 export const draftSlotSchema = z
   .object({
@@ -31,7 +34,8 @@ export const draftCheckpointKey = (organizationId: string, actorId: string) =>
   organizationId && actorId ? "mmarket:drafts:1:" + JSON.stringify([organizationId, actorId]) : "";
 
 export const canFillDraft = (row: DraftSummary) =>
-  !!row.missing.length &&
+  (!!row.missing.length ||
+    (row.photoCheck && row.photoIssue === "unreadable" && row.photoReanalysis === true)) &&
   !row.stale &&
   ((!row.photoCheck && !row.aiUsed) || row.photoReanalysis === true);
 
@@ -43,13 +47,16 @@ export function draftAiOptions(rows: DraftSummary[], blocked: ReadonlySet<string
     rows.length === 1 && rows[0].canInspectPhoto && !rows[0].stale
       ? rows
       : rows.filter(canFillDraft);
-  const priority = all.filter(
-    (row) =>
-      !row.categoryCheck && !row.templateCheck && !row.photoMissing && !blocked.has(row.productId),
-  );
-  const selected = new Set(priority.map((row) => row.productId));
-  const sample = [...priority, ...all.filter((row) => !selected.has(row.productId))].slice(0, 10);
-  return { sample, priority, all };
+  // Missing marketplace categories and templates are work for preparation.
+  // Only commercial issues move a photo out of the priority group.
+  const photos = all.filter((row) => row.photoMissing === false);
+  const priority = photos.filter((row) => !blocked.has(row.productId));
+  const sample = [
+    ...priority,
+    ...photos.filter((row) => blocked.has(row.productId)),
+    ...all.filter((row) => row.photoMissing !== false),
+  ].slice(0, 10);
+  return { sample, priority, photos, all };
 }
 
 export function readDraftCheckpoint(key: string): DraftSlot[] {

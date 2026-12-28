@@ -1,3 +1,4 @@
+import { coverOverlay, draftPhotoObservation } from "@/lib/mMarketDraft";
 import { assertExternalProviderCallAllowed } from "@/server/config/runtime";
 import { getTextAiOperationOrganizationId, reserveAiCallBudget } from "@/server/billing/aiOperationBudget";
 import {
@@ -38,10 +39,17 @@ function draftVisionInputEstimate(body: Record<string, unknown>): number | null 
   const schema = format.schema;
   if (schema.type !== "object" || schema.additionalProperties !== false || !record(schema.properties) ||
       !Array.isArray(schema.required)) return null;
-  const keys = ["brand", "category", "color", "description", "label", "makerSource", "manufacturer", "model", "rating", "type"];
+  // The response schema must match the actual listing observer, including the
+  // mandatory overlay classification on new calls. Old persisted observations
+  // may still omit this field, but are never sent as provider request schemas.
+  const keys = Object.keys(draftPhotoObservation.shape).sort();
   if (Object.keys(schema.properties).sort().join() !== keys.join() ||
       [...schema.required].sort().join() !== keys.join() ||
       !Object.values(schema.properties).every((entry) => record(entry) && entry.type === "string")) return null;
+  const overlay = schema.properties.overlay;
+  if (!record(overlay) || !Array.isArray(overlay.enum) ||
+      overlay.enum.length !== coverOverlay.options.length ||
+      overlay.enum.some((value, i) => value !== coverOverlay.options[i])) return null;
   if (!Array.isArray(body.input) || body.input.length !== 2) return null;
   const [system, user] = body.input;
   if (!record(system) || !record(user) || system.role !== "system" || user.role !== "user" ||

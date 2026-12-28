@@ -142,6 +142,17 @@ const codeIn = (text: string) =>
   )
     .map((m) => m[0].toUpperCase())
     .filter((s) => !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|R|M|М|Ф|Ø|AC|DC)-?\d/i.test(s));
+// Numeric codes are ambiguous without a field label. Reject a loose number,
+// a unit, a barcode, or multiple competing model lines on the same packaging.
+const numericModel = (value: string) => /^(?!0+$)\d{3,8}$/u.test(value);
+function printedNumericModel(value: string, label: string) {
+  if (!numericModel(value)) return false;
+  const fields = label.split(/[\r\n|;]/u).flatMap((line) => {
+    const match = /^\s*(?:модель|модели|model(?: no\.?| number)?)\s*[:：]\s*(.*?)\s*$/iu.exec(line);
+    return match ? [match[1]] : [];
+  });
+  return fields.length > 0 && fields.every((field) => field === value);
+}
 const supported = (text: string, value: string) =>
   !!normalizeSpecLabel(value) &&
   (" " + normalize(text).replace(/[^\p{L}\d]+/gu, " ") + " ").includes(
@@ -153,6 +164,9 @@ const units: Record<string, string> = {
   ампер: "A",
   w: "W",
   вт: "W",
+  watt: "W",
+  watts: "W",
+  ватт: "W",
   v: "V",
   в: "V",
   mm: "mm",
@@ -169,7 +183,7 @@ const units: Record<string, string> = {
 const ratings = (text: string) => {
   const result = new Map<string, Set<number>>();
   const pattern =
-    /(?<![\p{L}\d.,])(?:in\s*[:=]?\s*)?(\d+(?:[.,]\d+)?)\s*(ампер|квт|kw|mm|мм|вт|ma|ма|cm|см|[aаwвvлl])(?![\p{L}\d])/gu;
+    /(?<![\p{L}\d.,])(?:in\s*[:=]?\s*)?(\d+(?:[.,]\d+)?)\s*(ампер|watts?|ватт|квт|kw|mm|мм|вт|ma|ма|cm|см|[aаwвvлl])(?![\p{L}\d])/gu;
   for (const m of normalize(text).matchAll(pattern)) {
     const unit = units[m[2]];
     const values = result.get(unit) ?? new Set<number>();
@@ -179,10 +193,72 @@ const ratings = (text: string) => {
   return result;
 };
 
+// Concrete bits are sold by diameter × length. A shared length alone does
+// not verify the variant, even when the label omits the unit after “size”.
+function drillPairs(text: string) {
+  return new Set(
+    [
+      ...normalize(text).matchAll(
+        /(?<![\p{L}\d.,×*])([1-9]\d{0,2}(?:[.,]\d{1,2})?)\s*[xх×*]\s*([1-9]\d{1,3})\s*(?:мм|mm)?(?![\p{L}\d×*]|[.,]\d|\s*[xх×*]\s*\d)/gu,
+      ),
+    ].map((m) => Number(m[1].replace(",", ".")) + "×" + m[2]),
+  );
+}
+
+// On a wrench the two numbers describe the openings. They can be printed
+// as one size when both ends match. Do not reinterpret product dimensions.
+function wrenchOpenings(name: string) {
+  const match = normalize(name)
+    .trim()
+    .match(
+      /^(?:(?:комбинированный|рожковый|накидной)\s+){0,2}ключ\s+(?:(?:комбинированный|рожковый|накидной)\s+){0,2}([1-9]\d{0,2})\s*[xх×]\s*([1-9]\d{0,2})\s*(?:мм|mm)$/u,
+    );
+  return match ? new Set([Number(match[1]), Number(match[2])]) : null;
+}
+
+const stampedEnds = (label: string) => /^([1-9]\d?)\s+chrome\s+vanadium\s+\1$/iu.exec(label.trim());
+
+export function confirmsPriorMarking(
+  name: string,
+  check: DraftReview["checks"][number],
+  label: string,
+) {
+  if (check.kind !== "unreadable" || check.photo) return false;
+  const ends = stampedEnds(label);
+  if (ends && check.title === ends[1] + " mm") {
+    const expected = wrenchOpenings(name);
+    return expected?.size === 1 && expected.has(Number(ends[1]));
+  }
+  const watts = ratings(name).get("W");
+  if (!watts || watts.size !== 1 || !/\d\s*(?:watts?|ватт)(?!\p{L})/iu.test(label)) return false;
+  const [value] = watts;
+  const printed = ratings(label).get("W");
+  return check.title === value + " W" && printed?.size === 1 && printed.has(value);
+}
+
+function printedOpenings(label: string, singles?: Set<number>) {
+  const values = new Set(singles);
+  // Forged combination wrenches may stamp the same opening at both ends
+  // without a unit. Do not parse isolated digits, models or price labels.
+  const ends = stampedEnds(label);
+  if (ends) values.add(Number(ends[1]));
+  for (const m of normalize(label).matchAll(
+    /(?<![\p{L}\d.,×])([1-9]\d{0,2})\s*[xх×]\s*([1-9]\d{0,2})\s*(?:мм|mm)(?![\p{L}\d])/gu,
+  )) {
+    values.add(Number(m[1]));
+    values.add(Number(m[2]));
+  }
+  return values;
+}
+
 // DN identifies nominal bore, not a model, length or angle. Only the title may
 // use a bare size and only in the conventional sewer-fitting name position.
 function nominalDiameters(text: string, title = false) {
-  const value = normalize(text).trim();
+  // In "DN 110×50×87°" the last number is a bend angle. Keep all
+  // connector diameters, even on four-component markings on crosses.
+  const value = normalize(text)
+    .trim()
+    .replace(/([0-9])\s*[xх×]\s*\d{1,3}(?:[.,]\d+)?\s*°/gu, "$1 ");
   const explicit = value.matchAll(
     /(?<![\p{L}\d-])dn\s*[:=-]?\s*([1-9]\d{0,3}(?:\s*[xх×/]\s*[1-9]\d{0,3}){0,2})(?![\p{L}\d]|[.,]\d|\s*[xх×/]\s*\d)/gu,
   );
@@ -279,9 +355,17 @@ export function possibleBrand(name: string) {
   // An uppercase suffix is a review hint only. Country names and standards are not manufacturers.
   const suffix =
     name
-      .replace(/\s+(?:КИТАЙ|РОССИЯ|ТУРЦИЯ|КЫРГЫЗСТАН|CHINA|RUSSIA)$/u, "")
+      .replace(
+        /\s+(?:КИТАЙ|РОССИЯ|ТУРЦИЯ|КЫРГЫЗСТАН|КАЗАХСТАН|ИРАН|CHINA|RUSSIA|KAZAKHSTAN|IRAN)$/u,
+        "",
+      )
       .match(/(?:^|\s)([A-ZА-ЯЁ]{3,}(?: [A-ZА-ЯЁ]{3,}){0,2})$/u)?.[1] ?? "";
-  return /^(?:IP|ГОСТ|DIN|ISO|LED|USB|IEC|EN|ППР|ПВХ|УЗО|ТЭН)$/u.test(suffix) ? "" : suffix;
+  if (suffix === "CABLE TIE" && /^хомут пластиковый /iu.test(name.trim())) return "";
+  // In pipe and fitting titles the material often precedes the trade name.
+  const brand = /(?:^|\s)\d+(?:[хx×]\d+(?:\/\d+)?)? (?:ППР|PPR|ПВХ|PVC) /u.test(name)
+    ? suffix.replace(/^(?:ППР|PPR|ПВХ|PVC) /u, "")
+    : suffix;
+  return /^(?:IP|ГОСТ|DIN|ISO|LED|USB|IEC|EN|ППР|PPR|ПВХ|PVC|УЗО|ТЭН)$/u.test(brand) ? "" : brand;
 }
 
 // MMarket accepts a readable trade brand in its free-form producer field.
@@ -317,7 +401,16 @@ export function validTradeBrand(
 // The uppercase suffix is a possible brand, often also the title's material,
 // color or type. Independent product facts distinguish those cases.
 function sourceBrandHint(name: string, observation: Observation) {
-  const hint = possibleBrand(name);
+  // Check the wordmark before a trailing model or colour as well. This is
+  // only a conflict signal: it never establishes a brand on its own.
+  const hint =
+    possibleBrand(name) ||
+    name
+      .trim()
+      .match(
+        /(?:^|\s)([A-ZА-ЯЁ]{4,}(?:-[A-ZА-ЯЁ]{2,})?)(?=\s+(?:[A-ZА-ЯЁ]{1,6}-\d{2,6}|\((?:красн|зелен|синяя|белая|черная)\))$)/u,
+      )?.[1] ||
+    "";
   const descriptive = new Set(
     categoryTerms([observation.type, observation.category, observation.color].join(" ")),
   );
@@ -485,7 +578,7 @@ export function sourceSpecifications(
     model &&
     /^[\p{L}\d]+(?:[-.][\p{L}\d]+)*(?:\/\d+)?$/u.test(model) &&
     /\d/u.test(model) &&
-    /\p{L}/u.test(model) &&
+    (/\p{L}/u.test(model) || numericModel(model)) &&
     !ratings(model).size &&
     !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|M|М|Ф|AC|DC)[-\s]*\d/iu.test(model) &&
     codeIn(source.name).every((candidate) => modelKey(candidate) === modelKey(model))
@@ -505,11 +598,42 @@ export function sourceSpecifications(
   return result;
 }
 
+// Retain a standalone wordmark when the transcription includes its trademark
+// symbol but the secondary AI field is empty. Do not expand a title hint into
+// a maker, pick between logos or attribute a compatibility statement.
+function registeredWordmark(label: string) {
+  if ((label.match(/[®™]/gu)?.length ?? 0) !== 1) return "";
+  const mark = label
+    .split(/[|\r\n]/u)
+    .map((line) => line.trim())
+    .find((line) => /[®™]/u.test(line));
+  const value = mark?.match(/^([\p{L}][\p{L}\d-]*(?: [\p{L}][\p{L}\d-]*){0,2})\s*[®™]$/u)?.[1];
+  if (
+    !value ||
+    value.length < 3 ||
+    value.length > 60 ||
+    /(?:^|\s)(?:для|для моделей|совместим\p{L}*|аналог|for|fits|compatible|by|not|не|brand|марка|бренд)(?: |$)/iu.test(
+      value,
+    ) ||
+    /(?:^|[\s|])(?:совместим\p{L}*|совместимость|аналог|для|for|fits|compatible|importer|импорт[её]р|дистрибьютор|distributor)\s*[:：-]?\s*[|\r\n]/iu.test(
+      label,
+    )
+  )
+    return "";
+  return value;
+}
+
 function verifiedPhotoBrand(observation: Observation, label: string, title: string) {
   const declared = declaredTradeBrand(label);
-  const observed = observation.brand;
+  const observed =
+    observation.brand ||
+    (!declared && !observation.manufacturer && !observation.makerSource
+      ? registeredWordmark(label)
+      : "");
+  // NFKC expands ™ to the letters TM, joining them to the preceding word.
+  const printed = label.replace(/[®™]/gu, " ");
   const brand = [declared, observed].find(
-    (value) => validTradeBrand(value, observation) && supported(label, value),
+    (value) => validTradeBrand(value, observation) && supported(printed, value),
   );
   if (!brand) return "";
   // An unsupported AI claim about the maker must not erase a separately
@@ -567,7 +691,7 @@ export function reconcileDraft(
   const titleModel = titleCodes.length === 1 ? titleCodes[0] : "";
   const photoModel =
     o.model &&
-    /\p{L}/u.test(o.model) &&
+    (/\p{L}/u.test(o.model) || printedNumericModel(o.model, label)) &&
     /\d/u.test(o.model) &&
     !ratings(o.model).size &&
     !/^(?:ГОСТ|DIN|IP|ISO|IEC|EN|DN|PN|M|М|AC|DC)[-\s]*\d/iu.test(o.model) &&
@@ -577,6 +701,26 @@ export function reconcileDraft(
   if (hasPhoto) {
     if (titleMaker && maker && normalizeSpecLabel(titleMaker) !== normalizeSpecLabel(maker))
       add("maker", titleMaker, maker);
+    // A single printed article such as "ABC 52/7" is evidence for
+    // ABC-52/7. Its prefix alone does not also identify the trade brand.
+    if (
+      markedBrand &&
+      !brandInName &&
+      titleModel &&
+      modelKey(label) === modelKey(titleModel) &&
+      modelKey(titleModel).startsWith(modelKey(markedBrand)) &&
+      modelKey(markedBrand) !== modelKey(titleModel)
+    )
+      add("brand", titleModel, markedBrand);
+    // A generic last word alone cannot establish a multi-word cable brand.
+    if (
+      brandInName &&
+      /^(?:kablo|cables?)$/iu.test(markedBrand) &&
+      /^(?:кабель|провод) /iu.test(name) &&
+      normalize(brandInName) !== normalize(markedBrand) &&
+      supported(brandInName, markedBrand)
+    )
+      add("brand", brandInName, markedBrand);
     if (
       markedBrand &&
       brandInName &&
@@ -634,7 +778,31 @@ export function reconcileDraft(
       observed.set("A", new Set([amperage]));
       printed.set("A", new Set([amperage]));
     }
-    for (const [unit, expected] of ratings(name)) {
+    const expectedRatings = ratings(name);
+    if (/^(?:бур|сверло)\s+по\s+бетону\s/iu.test(name.trim())) {
+      const sizes = [...drillPairs(name)];
+      if (sizes.length === 1) {
+        const printedSizes = drillPairs(label);
+        const marked = [...printedSizes].join(" / ");
+        if (printedSizes.size && !printedSizes.has(sizes[0])) add("rating", sizes[0], marked);
+        else if (printedSizes.size !== 1) add("unreadable", sizes[0], marked);
+        // The pair already includes the length. Reading only “160 мм” as
+        // a separate single measurement would create a duplicate warning.
+        expectedRatings.delete("mm");
+      }
+    }
+    const openings = wrenchOpenings(name);
+    if (openings) {
+      const sizes = printedOpenings(label, printed.get("mm"));
+      const original = [...openings].join("/") + " mm";
+      const photo = sizes.size ? [...sizes].join("/") + " mm" : "";
+      const shared = [...sizes].filter((v) => openings.has(v)).length;
+      if (sizes.size && !shared) add("rating", original, photo);
+      else if (shared !== openings.size || shared !== sizes.size)
+        add("unreadable", original, photo);
+      expectedRatings.delete("mm");
+    }
+    for (const [unit, expected] of expectedRatings) {
       const candidates = observed.get(unit) ?? printed.get(unit);
       const values = [...(candidates ?? [])].filter((value) => printed.get(unit)?.has(value));
       const original = [...expected].join("/") + " " + unit;
@@ -647,6 +815,9 @@ export function reconcileDraft(
   }
   // A possible overlay alone does not invalidate the product type, colour or description.
   const blocked = checks.some((check) => check.kind !== "brand" && check.kind !== overlayIssue);
+  // An unreadable marking alone does not contradict the observed item type
+  // or colour. Keep technical claims and free text pending.
+  const blockAppearance = blocked && checks.some(({ kind }) => kind !== "unreadable");
   const category = matchDraftCategory(name, o.type, o.category, categories);
   // An unreadable variant marking remains reviewable but does not disprove
   // other independently verified facts. Actual identity conflicts block the
@@ -663,9 +834,9 @@ export function reconcileDraft(
         : "label-brand";
   const content = draftContent.parse({
     category,
-    type: blocked ? "" : o.type,
+    type: blockAppearance ? "" : o.type,
     description: blocked || o.description.length < MMARKET_MIN_DESCRIPTION_LEN ? "" : o.description,
-    color: blocked ? "" : o.color,
+    color: blockAppearance ? "" : o.color,
     model: checks.some((check) => check.kind === "model")
       ? ""
       : titleModel || (blocked ? "" : photoModel),
