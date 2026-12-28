@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { manualSalesCosts } from "@/lib/manualSalesCosts";
 import { buildCustomerListWhere } from "@/server/services/customers";
 import {
   withReportRead,
@@ -148,6 +149,15 @@ const resolveReportStoreScope = async (
 };
 
 export const reportsRouter = router({
+  enterMissingSalesCosts: reportsProcedure
+    .input(z.object({ scope: salesReportSchema, costs: manualSalesCosts }).strict())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await fillMissingSalesCosts(ctx.user, input.scope, ctx.requestId, input.costs);
+      } catch (error) {
+        throw toTRPCError(error);
+      }
+    }),
   fillMissingSalesCosts: reportsProcedure
     .use(requirePermission("viewProductCost"))
     .input(salesReportSchema)
@@ -203,7 +213,7 @@ export const reportsRouter = router({
         throw toTRPCError(error);
       }
     }),
-  sales: reportsProcedure.input(salesReportSchema).query(async ({ ctx, input }) => {
+  sales: reportsProcedure.input(salesReportSchema.extend({ groupCostGaps: z.boolean().optional() })).query(async ({ ctx, input }) => {
     try {
       assertNoCostView(ctx, input, ["costGaps"]);
       return await withReportRead(ctx.user, input, async (tx, access) => {

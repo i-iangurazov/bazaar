@@ -24,6 +24,7 @@ import {
 } from "@/components/reports/report-controls";
 import { CustomerReportFilter } from "@/components/reports/customer-report-filter";
 import { ReportMetric } from "@/components/reports/report-metric";
+import { CostGapEditor } from "@/components/reports/cost-gap-editor";
 import { OnlineSalesReport } from "@/components/reports/online-sales-report";
 import { baseAccountingCurrency, formatKgsMoney } from "@/lib/currencyDisplay";
 import { downloadTableFile, type DownloadFormat } from "@/lib/fileExport";
@@ -58,6 +59,7 @@ function AnalyticsReportContent() {
   );
   const [preview, setPreview] = useState<string | null>(null);
   const [showExtraFilters, setShowExtraFilters] = useState(false);
+  const [gapDocuments, setGapDocuments] = useState(false);
   const [fillCostsOpen, setFillCostsOpen] = useState(false);
   const [filledCosts, setFilledCosts] = useState<{ fingerprint: string; count: number } | null>(null);
   const fillCostsMutation = trpc.reports.fillMissingSalesCosts.useMutation({
@@ -95,7 +97,8 @@ function AnalyticsReportContent() {
   // layout while refreshing rows, but never reuse results for different filters.
   const dataScope = JSON.stringify({ ...input, view: undefined, sort: undefined, direction: undefined, page: undefined });
   const resolvedScope = useRef<string | undefined>(undefined);
-  const query = trpc.reports.sales.useQuery(input, {
+  const editCosts = input.view === "costGaps" && !gapDocuments;
+  const query = trpc.reports.sales.useQuery(editCosts ? { ...input, groupCostGaps: true } : input, {
     enabled,
     keepPreviousData: true,
     staleTime: 0,
@@ -115,17 +118,26 @@ function AnalyticsReportContent() {
     ? query.data : undefined;
   const detailLoading = Boolean(data && query.isPreviousData);
   const detailSectionRef = useRef<HTMLElement>(null);
+  const gapHeader = useRef<HTMLDivElement>(null);
   const reviewCostRequested = useRef(false);
+  const revealCosts = () => {
+    const target = gapHeader.current ?? detailSectionRef.current;
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  };
   const reviewCost = () => {
+    setGapDocuments(false);
+    if (editCosts && !detailLoading) {
+      revealCosts();
+      return;
+    }
     reviewCostRequested.current = true;
     update({ view: "costGaps", sort: "name" });
-    detailSectionRef.current?.scrollIntoView({ block: "start" });
   };
   useEffect(() => {
     if (!reviewCostRequested.current || data?.view !== "costGaps" || detailLoading) return;
     reviewCostRequested.current = false;
-    detailSectionRef.current?.scrollIntoView({ block: "start" });
-    detailSectionRef.current?.focus({ preventScroll: true });
+    revealCosts();
   }, [data, detailLoading]);
   const money = (value: number | null | undefined) =>
     value === null || value === undefined
@@ -679,14 +691,14 @@ function AnalyticsReportContent() {
               </Button>
             </section>
           </div>
-          <section ref={detailSectionRef} tabIndex={-1} aria-label={t("detail")} className="min-w-0 scroll-mt-20 overflow-hidden rounded-lg border border-border bg-card" aria-busy={detailLoading}>
+          <section ref={detailSectionRef} tabIndex={-1} aria-label={t("detail")} className="min-w-0 scroll-mt-20 overflow-clip rounded-lg border border-border bg-card" aria-busy={detailLoading}>
             <div className="space-y-4 border-b border-border p-4 sm:p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-semibold">{t("detail")}</h2>
                   <p className="mt-1 text-xs text-muted-foreground">{t("detailNote")}</p>
                 </div>
-                <div className="flex items-end gap-2">
+                <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
                   <ReportSelect
                     label={t("format")}
                     value={format}
@@ -697,10 +709,12 @@ function AnalyticsReportContent() {
                   </ReportSelect>
                   <Button
                     variant="secondary"
+                    aria-label={exporting ? a("actions.exportingProducts") : a("actions.exportAllProducts")}
                     disabled={exporting || !enabled}
                     onClick={() => void exportTable()}
                   >
-                    {exporting ? a("actions.exportingProducts") : a("actions.exportAllProducts")}
+                    <span className="sm:hidden">{t(exporting ? "exporting" : "exportAll")}</span>
+                    <span className="hidden sm:inline">{exporting ? a("actions.exportingProducts") : a("actions.exportAllProducts")}</span>
                   </Button>
                 </div>
               </div>
@@ -722,7 +736,7 @@ function AnalyticsReportContent() {
                   </Button>
                 ))}
               </nav>
-              <div className="grid gap-3 sm:max-w-md sm:grid-cols-2">
+              <div className="grid grid-cols-2 gap-3 sm:max-w-md">
                 <ReportSelect
                   label={t("sort")}
                   value={state.sort}
@@ -752,7 +766,13 @@ function AnalyticsReportContent() {
                 </p>
               )}
               {data.view === "costGaps" && (
-                <p className="text-xs text-muted-foreground">{t("costGapMethod")}</p>
+                <div ref={gapHeader} tabIndex={-1} className="flex scroll-mt-36 flex-wrap items-center justify-between gap-2 sm:scroll-mt-24">
+                  <span className="text-sm font-medium">{t(editCosts ? "gapUnitCost" : "costGapMethod")}</span>
+                  <Button size="sm" variant="secondary" disabled={detailLoading} onClick={() => {
+                    setGapDocuments(!gapDocuments);
+                    update({ page: 1 });
+                  }}>{t(editCosts ? "showGapDocuments" : "enterGapCosts")}</Button>
+                </div>
               )}
               {exportError?.fingerprint === scope.fingerprint && (
                 <p role="alert" className="text-sm text-danger">
@@ -763,7 +783,18 @@ function AnalyticsReportContent() {
             <div className="relative">
               {detailLoading ? <p role="status" className="absolute inset-x-0 top-6 text-center text-sm text-muted-foreground">{common("loading")}</p> : null}
               <div className={detailLoading ? "invisible" : undefined} aria-hidden={detailLoading || undefined}>
-            {data.items.length ? (
+            {input.view === "costGaps" && <div hidden={!editCosts}>
+              <CostGapEditor key={dataScope} rows={editCosts ? data.items : []} scope={input}
+                store={state.storeId ? scope.visibleStores?.find(store => store.id === state.storeId)?.name ?? "" : t("allStores")}
+                disabled={!enabled || query.isFetching || fillCostsMutation.isLoading}
+                onRefresh={() => void query.refetch()}
+                onSaved={async () => {
+                  setFilledCosts(null);
+                  await utils.reports.invalidate();
+                  if (state.page > 1) update({ page: 1 });
+                }} />
+            </div>}
+            {data.items.length ? editCosts ? null : (
               <Table sortable={false} className="min-w-[1200px]">
                 <TableHeader>
                   <TableRow>

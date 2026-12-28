@@ -36,6 +36,7 @@ export type SalesReportInput = {
   documentId?: string;
   kind?: "sale" | "return";
   view?: ReportView;
+  groupCostGaps?: boolean;
   sort?: "quantity" | "revenue" | "profit" | "cost" | "returns" | "name" | "date";
   direction?: "asc" | "desc";
   page?: number;
@@ -341,7 +342,15 @@ export function mapSalesTotals(raw?: RawTotals | null) {
   };
 }
 export type SalesTotals = ReturnType<typeof mapSalesTotals>;
+// The editor and the write must select exactly the same empty sale snapshots.
+export const editableSaleCost = Prisma.sql`(kind = 'sale' AND cost IS NULL AND NOT "costConflict"
+  AND NOT unallocated AND qty > 0 AND "productId" IS NOT NULL)`;
+export const costGroupRevision = Prisma.sql`md5(jsonb_agg(jsonb_build_array(
+  id, "documentId", "storeId", "productId", "variantKey", qty, "eventAt", revenue
+) ORDER BY id)::text)`;
+
 export type SalesReportRow = SalesTotals & {
+  costRevision?: string | null;
   key: string;
   name: string;
   productId: string | null;
@@ -392,6 +401,10 @@ export async function getSalesReport(
 ) {
   const period = reportPeriod(input.dateFrom, input.dateTo, options.now);
   const view = input.view ?? "products";
+  const editCosts = view === "costGaps" && input.groupCostGaps && !options.exportAll;
+  const groupKey = editCosts
+    ? Prisma.sql`jsonb_build_array("productId", "variantKey", kind, ${editableSaleCost})::text`
+    : grouping[view];
   const page = Math.max(1, input.page ?? 1),
     pageSize = options.exportAll
       ? REPORT_EXPORT_LIMIT + 1
@@ -419,7 +432,9 @@ export async function getSalesReport(
     }>
   >(Prisma.sql`
     ${salesEventsSql(input, period)}, grouped AS (
-      SELECT ${grouping[view]} AS key, MIN(${groupNames[view]}) AS name,
+      SELECT ${groupKey} AS key,
+        ${editCosts ? Prisma.sql`CASE WHEN bool_and(${editableSaleCost}) THEN ${costGroupRevision} END AS "costRevision",` : Prisma.empty}
+        MIN(${groupNames[view]}) AS name,
         MIN("productId") AS "productId", MIN("variantKey") AS "variantKey", MIN(sku) AS sku, MIN(unit) AS unit,
         MIN(category) AS category, MIN("storeId") AS "storeId", MIN("employeeId") AS "employeeId", MIN("customerKey") AS "customerKey",
         MIN("documentId") AS "documentId", MIN("originalSaleId") AS "originalSaleId", MIN("documentNumber") AS "documentNumber", MIN(kind) AS kind,
@@ -427,7 +442,7 @@ export async function getSalesReport(
         MIN("storeName") AS "storeName", to_char(MAX("eventAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "eventAt",
         'COMPLETED'::text AS status, MAX(date) AS date, ${salesTotalsSql}
       FROM events WHERE period = 'current' ${view === "costGaps" ? Prisma.sql`AND cost IS NULL` : Prisma.empty}
-      GROUP BY ${grouping[view]}
+      GROUP BY ${groupKey}
     )
     SELECT
       (SELECT row_to_json(c) FROM (SELECT id, name, email, phone FROM "Customer"
