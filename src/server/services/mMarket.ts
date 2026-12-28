@@ -53,6 +53,7 @@ import {
   MMARKET_REQUEST_TIMEOUT_MS,
   MMarketRemoteError,
   sendMMarketPayload,
+  isMMarketAcceptance,
   readLimitedResponse,
 } from "./mMarketProvider";
 import { loadEffectivePermissionSnapshot } from "./permissions";
