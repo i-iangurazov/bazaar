@@ -10,70 +10,14 @@ import type { StoreAccessUser } from "@/server/services/storeAccess";
 import { storeZipFile } from "@/lib/imageExportStore";
 import { ImageExportZipWriter } from "@/server/services/imageExportZip";
 import {
-  fetchPublicProductImage,
-  parseProductImageHttpUrl,
-  readLocalProductImage,
-} from "@/server/services/productImageFetch";
+  fetchImageBuffer,
+  getExtension,
+  maxZipBytes,
+  sanitizeFolderName,
+} from "@/server/services/imageExportSource";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const mimeToExt: Record<string, string> = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "image/svg+xml": ".svg",
-  "image/avif": ".avif",
-};
-
-const extToMime: Record<string, string> = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".avif": "image/avif",
-};
-
-const resolvePositiveByteLimit = (value: string | undefined, fallback: number) => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
-};
-
-const maxImageBytes = resolvePositiveByteLimit(process.env.PRODUCT_IMAGE_MAX_BYTES, 5 * 1024 * 1024);
-const maxZipBytes = resolvePositiveByteLimit(
-  process.env.IMAGE_EXPORT_MAX_BYTES,
-  512 * 1024 * 1024,
-);
-
-const getExtension = (contentType: string, url: string): string => {
-  const mime = contentType.split(";")[0]?.trim() ?? "";
-  if (mimeToExt[mime]) return mimeToExt[mime]!;
-  const match = url.split("?")[0].match(/\.\w{2,5}$/);
-  return match?.[0] ?? ".jpg";
-};
-
-const sanitizeFolderName = (name: string) =>
-  name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "product";
-
-const fetchImageBuffer = async (
-  url: string,
-  appOrigin: string,
-): Promise<{ buffer: Buffer; contentType: string } | null> => {
-  if (url.startsWith("/uploads/")) {
-    const local = await readLocalProductImage(url, maxImageBytes);
-    if (local) {
-      const ext = url.split("?")[0].match(/\.\w{2,5}$/)?.[0] ?? "";
-      return { buffer: local.buffer, contentType: extToMime[ext] ?? "image/jpeg" };
-    }
-  }
-  const absoluteUrl = parseProductImageHttpUrl(url, new URL(appOrigin));
-  return absoluteUrl
-    ? fetchPublicProductImage(absoluteUrl.toString(), { signal: AbortSignal.timeout(15_000), maxBytes: maxImageBytes })
-    : null;
-};
 
 export type ExportImagesEvent =
   | { type: "total"; count: number }
@@ -84,7 +28,7 @@ export type ExportImagesEvent =
 
 export const GET = async (request: Request) => {
   const token = await getServerAuthToken();
-  if (!token) return new Response("Unauthorized", { status: 401 });
+  if (!token?.sub || !token.organizationId) return new Response("Unauthorized", { status: 401 });
 
   const { searchParams, origin: appOrigin } = new URL(request.url);
   const storeId = searchParams.get("storeId") ?? undefined;
@@ -99,8 +43,7 @@ export const GET = async (request: Request) => {
   };
 
   const encoder = new TextEncoder();
-  const send = (data: ExportImagesEvent) =>
-    encoder.encode(`data: ${JSON.stringify(data)}\n\n`);
+  const send = (data: ExportImagesEvent) => encoder.encode(`data: ${JSON.stringify(data)}\n\n`);
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -130,16 +73,12 @@ export const GET = async (request: Request) => {
 
           for (let j = 0; j < product.images.length; j++) {
             const imageUrl = product.images[j]!;
-            try {
-              const result = await fetchImageBuffer(imageUrl, appOrigin);
-              if (result) {
-                const ext = getExtension(result.contentType, imageUrl);
-                await zip.addFile(`${folder}/image-${j + 1}${ext}`, result.buffer);
-              } else {
-                console.warn(`[export-images] Skipping (fetch failed): ${imageUrl}`);
-              }
-            } catch (err) {
-              console.warn(`[export-images] Skipping (error): ${imageUrl}`, err);
+            const result = await fetchImageBuffer(imageUrl, appOrigin, request.signal).catch(
+              () => null,
+            );
+            if (result) {
+              const ext = getExtension(result.contentType, imageUrl);
+              await zip.addFile(`${folder}/image-${j + 1}${ext}`, result.buffer);
             }
           }
         }
@@ -155,15 +94,10 @@ export const GET = async (request: Request) => {
         const date = new Date().toISOString().slice(0, 10);
         const filename = `images-${safeStoreName}-${date}.zip`;
 
-        await storeZipFile(
-          downloadToken,
-          archivePath,
-          filename,
-          {
-            userId: user.id,
-            organizationId: user.organizationId,
-          },
-        );
+        await storeZipFile(downloadToken, archivePath, filename, {
+          userId: user.id,
+          organizationId: user.organizationId,
+        });
 
         controller.enqueue(send({ type: "ready", token: downloadToken, filename }));
       } catch (err) {

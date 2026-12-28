@@ -2320,12 +2320,14 @@ export const exportProductImagesData = async ({
   organizationId,
   user,
   storeId,
+  productIds,
 }: {
   prisma: PrismaDbClient;
   organizationId: string;
   user?: StoreAccessUser;
   storeId?: string;
-}): Promise<{ name: string; images: string[] }[]> => {
+  productIds?: string[];
+}): Promise<{ id: string; name: string; images: string[] }[]> => {
   await assertFeatureEnabled({ organizationId, feature: "bulkProducts" });
   const accessibleStoreIds = storeId ? undefined : await resolveProductStoreScopeIds(prisma, user);
   if (storeId && user) {
@@ -2341,24 +2343,28 @@ export const exportProductImagesData = async ({
         select: { id: true },
       })
     : null;
+  if (storeId && !exportStore) throw new TRPCError({ code: "FORBIDDEN" });
   const exportStoreId = exportStore?.id;
   const products = await prisma.product.findMany({
     where: {
       organizationId,
       isDeleted: false,
+      ...(productIds ? { id: { in: productIds } } : {}),
       ...(exportStoreId
         ? productStoreAssignmentWhere(exportStoreId)
         : productStoreAssignmentInWhere(accessibleStoreIds)),
     },
     select: {
+      id: true,
       name: true,
       photoUrl: true,
       images: {
+        where: { organizationId },
         select: { url: true, position: true },
-        orderBy: { position: "asc" },
+        orderBy: [{ position: "asc" }, { id: "asc" }],
       },
     },
-    orderBy: { name: "asc" },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
   });
 
   return products
@@ -2367,7 +2373,7 @@ export const exportProductImagesData = async ({
         .map((url) => sanitizeDetailImageUrl(url))
         .filter((url): url is string => Boolean(url))
         .filter((url, i, arr) => arr.indexOf(url) === i);
-      return { name: product.name, images: urls };
+      return { id: product.id, name: product.name, images: urls };
     })
     .filter((p) => p.images.length > 0);
 };

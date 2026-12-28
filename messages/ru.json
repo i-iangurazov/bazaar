@@ -5332,6 +5332,18 @@
     "exportImagesProgressRunning": "Загрузка изображений…",
     "exportImagesProgressZipping": "Создание ZIP…",
     "exportImagesProgressDone": "Экспорт завершён",
+    "imageArchive": {
+      "changed": "Состав или фото товаров изменились. Начните экспорт заново.",
+      "empty": "У товаров нет изображений.",
+      "failed": "Не удалось получить изображения. Проверьте доступ к магазину.",
+      "unavailable": "Нет доступных изображений для скачивания.",
+      "tooLarge": "Один файл превышает лимит архива.",
+      "paused": "Загрузка прервалась. Можно продолжить с этого места.",
+      "missing": "Пропущено изображений: {count}",
+      "download": "Скачать ZIP",
+      "part": "Скачать часть {number} из {total}",
+      "ready": "Архив готов"
+    },
     "exportImagesProgressError": "Ошибка экспорта",
     "exportImagesProgressCount": "{done} из {total} товаров",
     "exportImagesProgressElapsed": "Прошло {seconds} сек.",

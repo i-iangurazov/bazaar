@@ -5332,6 +5332,18 @@
     "exportImagesProgressRunning": "Сүрөттөр жүктөлүүдө…",
     "exportImagesProgressZipping": "ZIP түзүлүүдө…",
     "exportImagesProgressDone": "Экспорт аяктады",
+    "imageArchive": {
+      "changed": "Товарлар же сүрөттөр өзгөрдү. Экспортту кайра баштаңыз.",
+      "empty": "Товарларда сүрөт жок.",
+      "failed": "Сүрөттөр алынган жок. Дүкөнгө кирүү укугун текшериңиз.",
+      "unavailable": "Жүктөп алууга жеткиликтүү сүрөт жок.",
+      "tooLarge": "Бир файл архивдин чегинен ашты.",
+      "paused": "Жүктөө үзүлдү. Ушул жерден уланта аласыз.",
+      "missing": "Өткөрүлүп кеткен сүрөттөр: {count}",
+      "download": "ZIP жүктөп алуу",
+      "part": "{total} бөлүктүн {number}-бөлүгүн жүктөө",
+      "ready": "Архив даяр"
+    },
     "exportImagesProgressError": "Экспорт катасы",
     "exportImagesProgressCount": "{total} товардын {done}у",
     "exportImagesProgressElapsed": "{seconds} сек. өттү",

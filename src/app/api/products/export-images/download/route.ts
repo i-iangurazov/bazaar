@@ -25,10 +25,11 @@ export const GET = async (request: Request) => {
   }
   if (!zip) return new Response("Not found or expired", { status: 404 });
 
+  const fallback = zip.filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
   return new Response(zip.data, {
     headers: {
       "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${zip.filename}"`,
+      "Content-Disposition": `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(zip.filename)}`,
     },
   });
 };

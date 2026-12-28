@@ -5342,6 +5342,18 @@
     "exportImagesProgressRunning": "Downloading images…",
     "exportImagesProgressZipping": "Building ZIP…",
     "exportImagesProgressDone": "Export complete",
+    "imageArchive": {
+      "changed": "Products or photos changed. Restart the export.",
+      "empty": "These products have no images.",
+      "failed": "Could not get images. Check your store access.",
+      "unavailable": "No images are available to download.",
+      "tooLarge": "One file exceeds the archive limit.",
+      "paused": "Download interrupted. You can resume here.",
+      "missing": "Skipped images: {count}",
+      "download": "Download ZIP",
+      "part": "Download part {number} of {total}",
+      "ready": "Archive ready"
+    },
     "exportImagesProgressError": "Export failed",
     "exportImagesProgressCount": "{done} of {total} products",
     "exportImagesProgressElapsed": "{seconds}s elapsed",
