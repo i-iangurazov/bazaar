@@ -10067,6 +10067,7 @@
     "noStores": "No linked stores",
     "blocked": "Permanent deletion is unavailable",
     "blockedHint": "This product has inventory or related records. Remove it from the relevant store assortment or archive the shared card. Reconcile recorded stock with physical counts first.",
+    "confirmCorrections": "Permanently delete this product from all stores. The audit log will retain the stock adjustments ({count}).",
     "confirm": "I confirm permanent deletion of this card from every store. It cannot be restored from the archive.",
     "action": "Delete permanently",
     "retry": "Retry the same attempt",

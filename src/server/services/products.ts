@@ -5341,7 +5341,9 @@ export const deleteProduct = async (input: DeleteProductInput) => {
 const deleteProductRecords = async (tx: Prisma.TransactionClient, input: DeleteProductInput) => {
   await lockAssortment(tx, input.organizationId);
   await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${input.productId} AND "organizationId" = ${input.organizationId} FOR UPDATE`;
-  if (input.reviewToken) await assertProductDeletionReview(tx, input, input.reviewToken);
+  const corrections = input.reviewToken && input.idempotencyKey
+    ? await assertProductDeletionReview(tx, input, input.reviewToken)
+    : [];
   const before = await tx.product.findUnique({
     where: { id: input.productId },
     include: { storeProducts: true, catalogMemberships: true, assortmentGrants: true },
@@ -5397,7 +5399,7 @@ const deleteProductRecords = async (tx: Prisma.TransactionClient, input: DeleteP
     ]);
 
   if (
-      stockMovementsCount > 0 ||
+      stockMovementsCount !== corrections.length ||
       purchaseOrderLinesCount > 0 ||
       customerOrderLinesCount > 0 ||
       saleReturnLinesCount > 0 ||
@@ -5422,8 +5424,21 @@ const deleteProductRecords = async (tx: Prisma.TransactionClient, input: DeleteP
       select: { id: true, selectedProductIds: true },
     }),
   ]);
-  // Only unused-card metadata is removed. Operational references were checked
-  // above, and the assortment/product locks keep concurrent writers serialized.
+  // Keep the exact signed rows in PRODUCT_DELETE. A stale review or a failed
+  // audit rolls back the entire removal, including the idempotency receipt.
+  if (corrections.length) {
+    const removed = await tx.stockMovement.deleteMany({
+      where: {
+        productId: input.productId,
+        store: { organizationId: input.organizationId },
+        type: "ADJUSTMENT",
+        id: { in: corrections.map((row) => row.id) },
+      },
+    });
+    if (removed.count !== corrections.length) {
+      throw new AppError("productDeletionStale", "CONFLICT", 409);
+    }
+  }
   await tx.$executeRaw`UPDATE "StoreCatalog" sc SET "selectedProductIds" = array_remove(sc."selectedProductIds", ${input.productId}), "updatedAt" = NOW() FROM "Store" s WHERE sc."storeId" = s.id AND s."organizationId" = ${input.organizationId} AND ${input.productId} = ANY(sc."selectedProductIds")`;
   await tx.$executeRaw`UPDATE "AssortmentRule" SET "selectedProductIds" = array_remove("selectedProductIds", ${input.productId}), "updatedAt" = NOW() WHERE "organizationId" = ${input.organizationId} AND ${input.productId} = ANY("selectedProductIds")`;
   await tx.assortmentGrant.deleteMany({
@@ -5493,7 +5508,7 @@ const deleteProductRecords = async (tx: Prisma.TransactionClient, input: DeleteP
       action: "PRODUCT_DELETE",
       entity: "Product",
       entityId: input.productId,
-      before: toJson({ ...before, catalogSelections, ruleSelections }),
+      before: toJson({ ...before, catalogSelections, ruleSelections, stockMovements: corrections }),
       after: null,
       requestId: input.requestId,
     });

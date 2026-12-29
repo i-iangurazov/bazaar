@@ -116,7 +116,11 @@ export function ProductDeletionDialog(props: {
                   disabled={mutation.isLoading}
                   onCheckedChange={(checked) => setConfirmed(Boolean(checked))}
                 />
-                <span>{t("confirm")}</span>
+                <span>
+                  {preview.data.correctionCount
+                    ? t("confirmCorrections", { count: preview.data.correctionCount })
+                    : t("confirm")}
+                </span>
               </label>
             )}
           </>

@@ -56,6 +56,10 @@
 - Format POS receipt PDF timestamps with the shared `Asia/Bishkek` business timezone used in the journal. Preserve the recorded operation timestamps. Verify rendering from a UTC server and across local midnight.
 - Preserve financial, inventory and external-operation idempotency. Language models do not establish payment success or calculate authoritative business amounts.
 
+## Permanent product deletion
+
+- Only an active administrator may confirm removal of an accidental initial quantity fully reversed by a manual correction. Verify zero on hand and on order in every store and variant, exclude operational history and linked documents, recheck the signed preview under lock, and retain the original movements in the deletion audit atomically. Never clear balances to permit deletion.
+
 ## Sales cost gaps
 
 - Let authorized users enter unit costs and recalculate directly in the missing-cost report without finding each product in the catalog. Scope corrections to the selected period, filters and exact variants. Preserve recorded costs, including zero, and leave product cards, prices and stock unchanged.
