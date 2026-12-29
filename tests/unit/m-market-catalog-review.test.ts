@@ -67,6 +67,15 @@ const pages = {
 };
 
 describe("isolated MMarket review", () => {
+  it("puts price anomalies first and counts them across all pages", async () => {
+    const input = plan();
+    input.failedProducts[20].issues = ["SUSPICIOUS_PRICE", "MISSING_SPECS"];
+    const review = await createCatalogReview(scope, input);
+    expect(review.suspiciousPriceCount).toBe(1);
+    expect(review.firstPage.failedProducts[0].sku).toBe("SKU-20");
+    expect(input.failedProducts[0].sku).toBe("SKU-0");
+  });
+
   it("returns only a bounded projection while preserving the full totals and fingerprint", async () => {
     const input = plan();
     const review = await createCatalogReview(scope, input);

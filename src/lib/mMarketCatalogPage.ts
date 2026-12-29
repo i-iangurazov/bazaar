@@ -5,6 +5,7 @@ export const catalogReasonSchema = z.enum([
   "duplicateSku",
   "invalidName",
   "missingPrice",
+  "suspiciousPrice",
   "priceConflict",
   "variantStock",
   "shortDescription",

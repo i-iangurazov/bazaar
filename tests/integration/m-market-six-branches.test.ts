@@ -184,6 +184,51 @@ describeDb("MMarket shared listing and six independent offers", () => {
     expect(await source()).toEqual(before);
   });
 
+  it("excludes placeholder prices without changing six source offers or omitting history", async () => {
+    const { scope, action, source, productId, sku, remote } = await fixture();
+    const { organizationId, storeId } = action;
+    await prisma.product.update({ where: { id: productId }, data: { basePriceKgs: 1 } });
+    const before = await source();
+    const { report } = await previewDraftCatalog(scope, false, true);
+    expect(report.rows[0]).toMatchObject({ price: 1, reasons: ["suspiciousPrice"] });
+    expect(report.stores.map((s) => s.passed)).toEqual([0, 0, 0, 0, 0, 0]);
+    const snapshot = seller(remote);
+    const check = await runMMarketPreflight(organizationId, storeId, snapshot);
+    expect(check).toMatchObject({
+      canExport: false,
+      canExportReady: false,
+      listings: [],
+      failedProducts: [{ sku, issues: ["SUSPICIOUS_PRICE"] }],
+    });
+    expect(check.coverage.omitted).toHaveLength(6);
+    await expect(
+      requestMMarketExport({
+        ...action,
+        snapshot,
+        mode: "READY_ONLY",
+        fingerprint: check.fingerprint,
+      }),
+    ).rejects.toThrow("mMarketPreflightFailed");
+    expect(await source()).toEqual(before);
+    expect(receiver).not.toHaveBeenCalled();
+  });
+
+  it("rejects a queued export if a normal price became a placeholder", async () => {
+    const { action, productId, source } = await fixture();
+    const snapshot = seller();
+    const check = await runMMarketPreflight(action.organizationId, action.storeId, snapshot);
+    const { job } = await requestMMarketExport({
+      ...action,
+      snapshot,
+      fingerprint: check.fingerprint,
+    });
+    await prisma.product.update({ where: { id: productId }, data: { basePriceKgs: 0.99 } });
+    const before = await source();
+    await expect(runMMarketExportJob({ jobId: job.id })).rejects.toThrow("mMarketPreflightFailed");
+    expect(receiver).not.toHaveBeenCalled();
+    expect(await source()).toEqual(before);
+  });
+
   it("invalidates stale prices and reports a conflict or missing price outside the selected store", async () => {
     const { action, scope, stores, productId, remote } = await fixture();
     const { organizationId, storeId } = action;

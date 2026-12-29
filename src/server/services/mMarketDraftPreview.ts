@@ -1,3 +1,4 @@
+import { isSuspiciousMMarketPrice } from "@/lib/mMarketPrice";
 import type { MMarketPayloadProduct } from "./mMarket";
 import { readDraftSnapshot } from "./mMarketDrafts";
 import { withPreparationSnapshot, type MMarketPreparation } from "./mMarketPreparation";
@@ -183,6 +184,8 @@ export function previewDraftCatalog(
           );
           reasons.delete("missingPrice");
           reasons.delete("priceConflict");
+          reasons.delete("suspiciousPrice");
+          if (selectedPrices.some(isSuspiciousMMarketPrice)) reasons.add("suspiciousPrice");
           if (
             selectedPrices.length !== storeIds.length ||
             selectedPrices.some((value) => value === null || value <= 0)

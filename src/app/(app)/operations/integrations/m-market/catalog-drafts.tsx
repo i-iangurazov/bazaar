@@ -69,6 +69,7 @@ import {
   type WorkspaceSelection,
   type WorkspacePageInput,
   type WorkspaceActionInput,
+  blockedDraftOffer,
 } from "@/lib/mMarketWorkspacePage";
 import type {
   readWorkspacePage,
@@ -195,20 +196,7 @@ type Member = { row: DraftSummary; product: Product };
 const asTarget = ({ productId, revision }: DraftSummary) => ({ productId, revision });
 
 // Use the all-branch price snapshot. An AI pass cannot resolve a commercial conflict.
-const blockedOffer = (p: Product) =>
-  p.reasons?.some((reason) =>
-    [
-      "missingSku",
-      "duplicateSku",
-      "invalidName",
-      "missingPrice",
-      "priceConflict",
-      "variantStock",
-      "unavailable",
-      "quantity",
-      "busy",
-    ].includes(reason),
-  );
+const blockedOffer = (p: Product) => blockedDraftOffer(p.reasons);
 const resolvedByReference = (row: DraftSummary) =>
   !!row.reference &&
   !row.categoryCheck &&

@@ -107,7 +107,7 @@ export const catalogProjectionScopeHash = (scope: Scope) =>
   createHash("sha256")
     .update(
       JSON.stringify([
-        "repeat-v4",
+        "repeat-v5",
         scope.organizationId,
         scope.storeIds === null ? null : sortedStores(scope),
       ]),

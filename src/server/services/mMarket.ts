@@ -122,6 +122,7 @@ export type MMarketPreflightIssueCode =
   | "DUPLICATE_SKU"
   | "INVALID_NAME_LENGTH"
   | "MISSING_PRICE"
+  | "SUSPICIOUS_PRICE"
   | "MISSING_CATEGORY"
   | "SHORT_DESCRIPTION"
   | "INVALID_IMAGES_COUNT"
@@ -963,6 +964,7 @@ const buildMMarketExportPlan = async (input: {
     duplicateSku: "DUPLICATE_SKU",
     invalidName: "INVALID_NAME_LENGTH",
     missingPrice: "MISSING_PRICE",
+    suspiciousPrice: "SUSPICIOUS_PRICE",
     priceConflict: "PRICE_CONFLICT",
     quantity: "INVALID_QUANTITY",
     variantStock: "INVALID_QUANTITY",

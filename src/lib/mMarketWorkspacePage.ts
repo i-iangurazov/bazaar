@@ -87,6 +87,7 @@ export const blockedDraftOffer = (reasons: readonly string[] = []) =>
       "duplicateSku",
       "invalidName",
       "missingPrice",
+      "suspiciousPrice",
       "priceConflict",
       "variantStock",
       "unavailable",

@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/dialog";
 import { ResponsiveDataList } from "@/components/responsive-data-list";
 import { Input } from "@/components/ui/input";
+import { Alert } from "@/components/ui/alert";
+import { ChevronDownIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
@@ -297,6 +299,11 @@ export function CatalogReview({
                   })}
                 </p>
               ) : null}
+              {result.suspiciousPriceCount ? (
+                <Alert variant="warning" role="alert">
+                  {c("suspiciousPrices", { count: result.suspiciousPriceCount })}
+                </Alert>
+              ) : null}
               {result.omitted ? (
                 <p role="alert">{c("omitted", { count: result.omitted })}</p>
               ) : null}
@@ -308,10 +315,13 @@ export function CatalogReview({
                 </p>
               ) : null}
               {result.failedCount ? (
-                <details>
-                  <summary className="cursor-pointer">
-                    {c("skipped", { count: result.failedCount })}
-                  </summary>
+                <details className="group">
+                  <Button variant="link" className="px-0" asChild>
+                    <summary className="cursor-pointer">
+                      {c("skipped", { count: result.failedCount })}
+                      <ChevronDownIcon className="h-4 w-4 group-open:rotate-180" aria-hidden />
+                    </summary>
+                  </Button>
                   {pageData.failedProducts.map((p) => (
                     <p key={p.productId} className="break-words py-1">
                       {p.sku} · {p.name} ·{" "}
@@ -364,7 +374,9 @@ export function CatalogReview({
                 </p>
               ) : null}
               {result.listingCount === 0 || result.omitted ? (
-                <p role="alert">{t("disabledFailed")}</p>
+                result.suspiciousPriceCount ? null : (
+                  <p role="alert">{t("disabledFailed")}</p>
+                )
               ) : (
                 <>
                   {checked && coverage ? (

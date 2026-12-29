@@ -123,6 +123,13 @@ export async function createCatalogReview(scope: Scope, plan: ReviewPlan) {
   const key = keyFor(scope, reviewId, fingerprint);
   const expiresAt = Date.now() + TTL_MS;
   const rows = projectRows(plan);
+  // Keep flagged SKUs on the first review pages even in a long list of content errors.
+  const flagged = rows.failedProducts.filter((row) => row.issues.includes("SUSPICIOUS_PRICE"));
+  if (flagged.length) {
+    rows.failedProducts = flagged.concat(
+      rows.failedProducts.filter((row) => !row.issues.includes("SUSPICIOUS_PRICE")),
+    );
+  }
   const review = { reviewId, fingerprint, expiresAt, rows };
   const serialized = Buffer.from(JSON.stringify(review));
   if (serialized.length > MAX_RAW_BYTES) throw conflict();
@@ -156,6 +163,7 @@ export async function createCatalogReview(scope: Scope, plan: ReviewPlan) {
     listingCount: rows.listings.length,
     pairCount: rows.listings.reduce((n, item) => n + item.stock.length, 0),
     failedCount: rows.failedProducts.length,
+    suspiciousPriceCount: flagged.length,
     coverage: { status, allowEmpty, added, changed, unchanged, missingCount: rows.missing.length },
     firstPage: pageOf(rows, { search: "", page: 1, pageSize: 10, failedPage: 1, omittedPage: 1 }),
   };

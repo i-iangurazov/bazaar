@@ -1,3 +1,4 @@
+import { isSuspiciousMMarketPrice } from "@/lib/mMarketPrice";
 import {
   directMMarketPhoto as directPhotoUrl,
   MMARKET_REQUIRED_PHOTOS as REQUIRED_PHOTOS,
@@ -23,6 +24,7 @@ type PreparationIssue =
   | "duplicateSku"
   | "invalidName"
   | "missingPrice"
+  | "suspiciousPrice"
   | "priceConflict"
   | "variantStock"
   | "shortDescription"
@@ -303,6 +305,7 @@ export async function withPreparationSnapshot<T>(
           const available = stock.map(branchOffer);
           const prices = available.map((entry) => entry.price);
           if (prices.some((price) => price === null || price <= 0)) issues.push("missingPrice");
+          if (prices.some(isSuspiciousMMarketPrice)) issues.push("suspiciousPrice");
           if (new Set(prices.filter((price) => price !== null && price > 0)).size > 1)
             issues.push("priceConflict");
           if (stock.some(({ hasVariantStock }) => hasVariantStock)) issues.push("variantStock");

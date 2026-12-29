@@ -2,6 +2,8 @@
 
 ## MMarket catalog
 
+- Check suspicious retail prices on the server before MMarket submission, including selected branches and queued jobs. Show affected SKUs before confirmation. Never silently omit an existing offer, change source values or retry an import to resolve a price warning.
+
 - Repeat imports must retain exact previously sent SKU and branch pairs with a recorded zero balance. Keep unknown, negative and new zero balances blocked. Require explicit review of unchanged historical category conflicts, never propagate them to new offers. Verify the full selection on an isolated copy and distinguish a simulated comparison from a live seller check.
 
 - For self-service onboarding, verify first setup, evidence-based bulk preparation, category mismatches, photo overlay review, moderation and subsequent full-catalog reconciliation. Check category-specific API guidance and actionable import warnings. Verify preparation, moderation reconciliation and repeat export previews on an isolated copy. Never treat a receipt as moderation or transmit a test catalog to the provider.

@@ -1,5 +1,6 @@
 "use client";
 
+import { isSuspiciousMMarketPrice } from "@/lib/mMarketPrice";
 import { useLocale, useTranslations } from "next-intl";
 import {
   Dialog,
@@ -70,7 +71,8 @@ export function BranchDetails({
   const locale = useLocale();
   const reason = useCatalogReason();
   const shared = product.reasons.filter(
-    (r) => !["unavailable", "variantStock", "missingPrice", "quantity"].includes(r),
+    (r) =>
+      !["unavailable", "variantStock", "missingPrice", "suspiciousPrice", "quantity"].includes(r),
   );
   return (
     <Dialog
@@ -101,6 +103,7 @@ export function BranchDetails({
               else if (quantity <= 0) problems.push(t("out"));
               else if (!Number.isSafeInteger(quantity)) problems.push(reason("quantity"));
               if (price === null || price <= 0) problems.push(p("issues.missingPrice"));
+              else if (isSuspiciousMMarketPrice(price)) problems.push(reason("suspiciousPrice"));
               return (
                 <div key={store.id} className="py-3 first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">

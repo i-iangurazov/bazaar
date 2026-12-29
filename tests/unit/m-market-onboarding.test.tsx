@@ -16,6 +16,7 @@ const mock = vi.hoisted(() => ({
   repeat: false,
   cooldown: false,
   omitted: 0,
+  suspicious: false,
   count: 1,
   readPage: vi.fn(),
 }));
@@ -30,12 +31,20 @@ vi.mock("@/lib/trpc", () => {
     retainedExample: mock.repeat ? "TEST-1" : undefined,
     zeroCount: mock.repeat ? 1 : 0,
     failedCount: mock.omitted,
+    suspiciousPriceCount: mock.suspicious ? 1 : 0,
     pairCount: mock.count * 2,
     firstPage: {
       filteredCount: mock.count,
       missing: [],
       failedProducts: mock.omitted
-        ? [{ productId: "bad", sku: "TEST-BAD", name: "Без цены", issues: ["MISSING_PRICE"] }]
+        ? [
+            {
+              productId: "bad",
+              sku: "TEST-BAD",
+              name: "Без цены",
+              issues: [mock.suspicious ? "SUSPICIOUS_PRICE" : "MISSING_PRICE"],
+            },
+          ]
         : [],
       listings: [
         {
@@ -98,6 +107,7 @@ describe("MMarket seller review", () => {
     mock.repeat = false;
     mock.cooldown = false;
     mock.omitted = 0;
+    mock.suspicious = false;
     mock.count = 1;
     mock.send.mockResolvedValue({ job: { status: "QUEUED" } });
   });
@@ -238,6 +248,20 @@ describe("MMarket seller review", () => {
     fireEvent.click(screen.getByRole("button", { name: channel.retry }));
     expect(mock.refetch).toHaveBeenCalledOnce();
     expect(mock.reset).toHaveBeenCalledOnce();
+    expect(mock.send).not.toHaveBeenCalled();
+    expect(mock.partial).not.toHaveBeenCalled();
+  });
+
+  it("flags a suspicious price before opening the skipped SKU list", () => {
+    mock.omitted = 1;
+    mock.suspicious = true;
+    mount();
+    expect(screen.getByText(channel.suspiciousPrices.replace("{count}", "1"))).toBeTruthy();
+    fireEvent.click(screen.getByText(channel.skipped.replace("{count}", "1")));
+    expect(screen.getByText(/TEST-BAD/).textContent).toContain(
+      ru.mMarketSettings.issues.SUSPICIOUS_PRICE,
+    );
+    expect(screen.queryByText(channel.confirm)).toBeNull();
     expect(mock.send).not.toHaveBeenCalled();
     expect(mock.partial).not.toHaveBeenCalled();
   });
