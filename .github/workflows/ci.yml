@@ -164,8 +164,8 @@ jobs:
         run: pnpm prisma:generate
       - name: Apply migrations
         run: pnpm prisma:migrate
-      - name: Verify public smoke transport offline
-        run: node --test scripts/deployment/public-smoke.test.mjs
+      - name: Verify public smoke and release gate offline
+        run: node --test scripts/deployment/public-smoke.test.mjs scripts/deployment/verify-web-gate.test.mjs
       - name: Verify desktop policies and updates with the Node test runner
         if: matrix.suite == 'checks'
         run: node --test desktop/test/*.test.cjs

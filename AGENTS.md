@@ -2,7 +2,8 @@
 
 ## Web release identity
 
-- For an authorized Vercel CLI release use `scripts/deployment/stage-web.sh` from a clean linked checkout at the fetched main commit. Check the staged `/api/version` against that SHA before promotion and verify the public smoke with the same SHA after promotion. Do not publish on a missing or mismatched identity.
+- Use the connected GitHub repository `i-iangurazov/bazaar` and the production branch `main`. Before an authorized push check the Git link and the blocking GitHub `release-gate`. Let Vercel build from Git once. Never follow a push with an archive upload or promote past a pending check. Verify the live SHA, the main push job and the matching Vercel check run, then run public smoke. A green PR alone is insufficient.
+- Only use the read-only version of `scripts/deployment/stage-web.sh` that calls `verify-web-gate.mjs`. Earlier versions upload an archive. Use `--preflight` before release and pass the full commit SHA after assignment.
 
 ## MMarket catalog
 

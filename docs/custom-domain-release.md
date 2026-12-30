@@ -4,6 +4,14 @@ On 5 September 2026, commit `41afd694f0de141ea4ecb990678d079d2b6a6868` passed CI
 
 Promoting `dpl_G66F1Bf6HTrDgxCp8GY2QcJ6gcoj` corrected that mismatch. The canonical alias was checked through Vercel and all four supplied roles were checked in real browser sessions at `https://www.bazaar.kg`. Unauthenticated `/baam` then redirected to login. Evidence is under `artifacts/bazaar-reliability/20260905/`.
 
+## GitHub connection and CLI releases
+
+The GitHub repository connection is required even when a GitHub check is still listed in the project settings. On 30 December 2026 the project had no linked repository. An uploaded archive reported the correct SHA at `/api/version` while its GitHub-sourced deployment check stayed running. Git metadata alone did not establish a working check. The repository was reconnected to the existing project with production branch `main`.
+
+Use `scripts/deployment/stage-web.sh --preflight` in a linked checkout before the authorized push. The command is now read-only. After the push, allow the Git deployment to finish and run `scripts/deployment/stage-web.sh FULL_COMMIT_SHA`. It verifies the canonical deployment, the latest matching CI push, the Vercel check’s external GitHub job ID and the public smoke. It uses the existing authenticated GitHub and Vercel CLIs. No credentials belong in this repository.
+
+If the connection is missing, restore it under Project Settings → Git and check the production branch. Avoid duplicate CLI deployments. If a deployment stays pending, compare its Git source, SHA and external job ID with the main push run before any further action. Never overwrite a GitHub check manually.
+
 ## Rollback and automatic assignment
 
 A Vercel rollback disables automatic production-domain assignment. An explicit promotion ends that rollback state and re-enables automatic assignment for subsequent production builds. After the initial G66 promotion, follow-up main builds therefore reached the custom domain automatically. When a real-model scope defect was found, the verified G66 deployment was restored with `vercel rollback` before the correction was pushed. Do not assume that a later production build remains staged just because an earlier one did.
