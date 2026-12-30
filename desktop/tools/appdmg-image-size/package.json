@@ -1,0 +1,9 @@
+{
+  "name": "@bazaar/appdmg-image-size",
+  "private": true,
+  "version": "1.0.0",
+  "main": "index.cjs",
+  "dependencies": {
+    "image-size-modern": "npm:image-size@2.4.0"
+  }
+}
