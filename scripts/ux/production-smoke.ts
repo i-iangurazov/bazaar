@@ -7,6 +7,8 @@ import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 import { chromium } from "playwright";
 
+import { waitForReadyProductList } from "./product-table-check";
+
 const expectedSha = process.argv.find((arg) => arg.startsWith("--sha="))?.slice(6);
 if (!expectedSha || !/^[a-f0-9]{40}$/.test(expectedSha))
   throw new Error("An exact --sha= is required");
@@ -198,15 +200,15 @@ try {
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${base}/products?storeId=${fixture.store.id}&q=QA-STOCK`);
-  await page.locator("#products-search").waitFor();
+  await waitForReadyProductList(page);
   assert.equal(await page.locator("#products-search").inputValue(), "QA-STOCK");
   await page.reload();
-  await page.locator("#products-search").waitFor();
+  await waitForReadyProductList(page);
   assert.equal(await page.locator("#products-search").inputValue(), "QA-STOCK");
   await page.getByRole("link", { name: "Редактировать", exact: true }).first().click();
   await page.waitForURL(`**/products/${productId}*`);
   await page.goBack();
-  await page.locator("#products-search").waitFor();
+  await waitForReadyProductList(page);
   assert.equal(await page.locator("#products-search").inputValue(), "QA-STOCK");
   report.checks.push("Search and store survive refresh, edit and browser Back on production");
   const name = `UI release form ${runId.slice(0, 8)}`;

@@ -275,6 +275,7 @@ try {
     return href.searchParams.get("returnTo") === `/products${canonical}`;
   }, "Router did not synchronize the live list filters");
   await dashboard.reload();
+  await readyList(dashboard);
   await stockCell(dashboard).waitFor();
   assert.equal(await dashboard.locator("#products-search").inputValue(), f.products[0].sku);
   const row = dashboard.locator("tr").filter({ has: stockCell(dashboard) });
@@ -283,6 +284,7 @@ try {
   await editLink.click();
   await dashboard.waitForURL(`**/products/${f.productId}*`);
   await dashboard.goBack();
+  await readyList(dashboard);
   await stockCell(dashboard).waitFor();
   assert.equal(new URL(dashboard.url()).search, canonical);
   record("Search/store survive reload, same-tab edit and browser Back");
@@ -401,6 +403,7 @@ try {
     return route.continue();
   });
   await dashboard.reload();
+  await readyList(dashboard);
   await stockCell(dashboard).waitFor();
   await editStock(dashboard, String(initial.onHand + 2));
   await stockEditor(dashboard).press("Enter");
