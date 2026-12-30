@@ -16,5 +16,10 @@
     "@electron-forge/cli": "8.1.2",
     "@electron-forge/maker-dmg": "8.1.2",
     "electron": "45.8.2"
+  },
+  "overrides": {
+    "node-gyp": {
+      "tar": "8.2.3"
+    }
   }
 }
