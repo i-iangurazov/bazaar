@@ -108,6 +108,50 @@ describeDb("MMarket private drafts", () => {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("repairs an exact submitted revision only in the channel, without transmitting", async () => {
+    const { api, product, ids, org, adminUser, store } = await setup();
+    await prisma.product.update({
+      where: { id: product.id },
+      data: { photoUrl: "https://example.org/old.jpg" },
+    });
+    await api.create(ids);
+    const job = await prisma.mMarketExportJob.create({
+      data: {
+        orgId: org.id,
+        environment: "DEV",
+        status: "DONE",
+        requestIdempotencyKey: randomUUID(),
+        requestedById: adminUser.id,
+        payloadStatsJson: { catalogStoreIds: [store.id], productCount: 1 },
+        responseJson: {
+          body: {
+            success: true,
+            import_log_id: 7,
+            import_status_url: "/api/crm/products/import-logs/7/",
+          },
+          productResults: [{ productId: product.id, sku: product.sku, status: "exported" }],
+        },
+      },
+    });
+    const before = await snapshot();
+    const input = { jobId: job.id, skus: [product.sku] };
+    await expect(api.reviewModeration({ ...input, skus: ["not-in-receipt"] })).rejects.toThrow();
+    await expect(api.reviewModeration({ ...input, jobId: "foreign" })).rejects.toThrow();
+    const [{ sku, revision, fingerprint }] = await api.reviewModeration(input);
+    const request = {
+      jobId: job.id,
+      targets: [{ sku, revision, fingerprint }],
+      confirmed: true as const,
+      change: { kind: "photo" as const, url: "https://example.org/new.jpg" },
+    };
+    await expect(api.repairModeration(request)).resolves.toEqual({ saved: [sku] });
+    await expect(api.repairModeration(request)).rejects.toThrow();
+    const fresh = await api.get({ productId: product.id });
+    expect(fresh.listing.photoUrls).toEqual([request.change.url]);
+    expect(fresh.photoCheck).toBe(true);
+    expect(await snapshot()).toEqual(before);
+    expect(provider).not.toHaveBeenCalled();
+  });
   it("holds a legacy water meter mapped to a detector without rewriting the listing or source", async () => {
     const { api, product, ids } = await setup();
     const productId = product.id;

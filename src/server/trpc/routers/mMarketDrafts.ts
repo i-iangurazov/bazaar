@@ -1,3 +1,7 @@
+import { userHasAllStoreAccess } from "@/server/services/storeAccess";
+import { AppError } from "@/server/services/errors";
+import { moderationSelection, moderationRepair } from "@/lib/baamModeration";
+import { readMMarketImportIdentity } from "@/server/services/mMarket";
 import { MMARKET_DRAFT_JOB_LIMIT } from "@/lib/mMarketDraftBatch";
 import { startDraftJob, readDraftJob, cancelDraftJob } from "@/server/services/mMarketDraftJobs";
 import { assertAiConsent } from "@/server/services/aiPrivacy";
@@ -37,6 +41,7 @@ import {
   fillDraft,
   listDrafts,
   readDraft,
+  reviewModerationDrafts,
 } from "@/server/services/mMarketDrafts";
 import { toTRPCError } from "@/server/trpc/errors";
 import { managerProcedure, rateLimit, router } from "@/server/trpc/trpc";
@@ -50,6 +55,16 @@ const scoped = managerProcedure.use(async ({ ctx, next }) => {
         draftScope: { organizationId: ctx.user.organizationId, userId: ctx.user.id, storeIds },
       },
     });
+  } catch (error) {
+    throw toTRPCError(error);
+  }
+});
+const moderationProcedure = scoped.use(async ({ ctx, next }) => {
+  try {
+    assertCommercePermission(ctx.user, "manageIntegrations");
+    if (ctx.impersonator || !userHasAllStoreAccess(ctx.user))
+      throw new AppError("storeAccessDenied", "FORBIDDEN", 403);
+    return next();
   } catch (error) {
     throw toTRPCError(error);
   }
@@ -79,6 +94,34 @@ const targets = z
   .refine((items) => new Set(items.map((t) => t.productId)).size === items.length);
 export const mMarketDraftRouter = router({
   local: mMarketCatalogLocalRouter,
+  reviewModeration: moderationProcedure
+    .use(rateLimit({ windowMs: 60000, max: 60, prefix: "mmarket-moderation-preview" }))
+    .input(moderationSelection)
+    .mutation(async ({ ctx, input }) => {
+      const scope = ctx.draftScope;
+      const receipt = await handle(
+        readMMarketImportIdentity(scope.organizationId, input.jobId, scope.storeIds),
+      );
+      return handle(reviewModerationDrafts(scope, receipt?.pairs ?? null, input.skus));
+    }),
+  repairModeration: moderationProcedure
+    .use(rateLimit({ windowMs: 60000, max: 20, prefix: "mmarket-moderation-repair" }))
+    .input(moderationRepair)
+    .mutation(async ({ ctx, input }) => {
+      const scope = ctx.draftScope;
+      const receipt = await handle(
+        readMMarketImportIdentity(scope.organizationId, input.jobId, scope.storeIds),
+      );
+      await handle(
+        reviewModerationDrafts(
+          scope,
+          receipt?.pairs ?? null,
+          input.targets.map((t) => t.sku),
+          input,
+        ),
+      );
+      return { saved: input.targets.map((t) => t.sku) };
+    }),
   preview: scoped
     .use(rateLimit({ windowMs: 60000, max: 15, prefix: "mmarket-draft-preview" }))
     .input(z.object({ includeUnavailable: z.boolean() }).strict().optional())

@@ -8,7 +8,7 @@ const manager: BaamNavigationContext = {
   planFeatures: ["analytics", "imports", "exports", "stockCounts", "customerOrders", "periodClose"],
   locale: "en",
 };
-const admin: BaamNavigationContext = { ...manager, planFeatures: [...manager.planFeatures!, "supportToolkit"], access: { role: "ADMIN", isOrgOwner: true, isPlatformOwner: true } };
+const admin: BaamNavigationContext = { ...manager, planFeatures: [...manager.planFeatures!, "supportToolkit", "marketplaces"], access: { role: "ADMIN", isOrgOwner: true, isPlatformOwner: true } };
 const ids = (message: string, context = manager) => matchBaamNavigationIntent({ ...context, message }).map(({ id }) => id);
 
 describe("BAAM navigation intent", () => {

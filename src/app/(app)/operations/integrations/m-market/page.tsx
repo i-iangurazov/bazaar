@@ -251,6 +251,12 @@ const MMarketSettingsPage = () => {
   const c = useTranslations("mMarketDrafts.channel");
   const [reviewSku, setReviewSku] = useState<string>();
   const [reviewJob, setReviewJob] = useState<string>();
+  const [moderating, setModerating] = useState(false);
+  const latest = jobsQuery.data?.find(
+    (job) =>
+      job.status === MMarketExportJobStatus.DONE ||
+      job.status === MMarketExportJobStatus.COMPLETED_WITH_ERRORS,
+  );
   const [tab, setTab] = useState<string>();
   const current = tab ?? (settingsQuery.data?.integration.configured ? "catalog" : "connection");
   if (!canView) {
@@ -288,6 +294,8 @@ const MMarketSettingsPage = () => {
       {confirmDialog}
       {reviewJob ? (
         <ImportReview
+          key={session?.user?.organizationId + ":" + reviewJob}
+          initialModeration={moderating}
           jobId={reviewJob}
           canLookup={canEdit}
           onFind={(sku) => {
@@ -295,10 +303,30 @@ const MMarketSettingsPage = () => {
             setReviewSku(sku);
             setTab("catalog");
           }}
-          onClose={() => setReviewJob(undefined)}
+          onClose={() => {
+            setReviewJob(undefined);
+            setModerating(false);
+          }}
         />
       ) : null}
-      <PageHeader compactMobile title={t("title")} />
+      <PageHeader
+        compactMobile
+        title={t("title")}
+        action={
+          latest ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setModerating(true);
+                setReviewJob(latest.id);
+              }}
+            >
+              {t("review.moderation")}
+            </Button>
+          ) : null
+        }
+      />
       <MarketplacePlanNotice canManage={role === "ADMIN"} />
       <TabsList aria-label={t("title")}>
         {(["catalog", "connection", "history"] as const).map((key) => (

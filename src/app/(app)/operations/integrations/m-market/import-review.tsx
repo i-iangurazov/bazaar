@@ -1,5 +1,14 @@
 "use client";
 
+import { ModerationAssistant, SingleDraft } from "./moderation-assistant";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { QueryErrorState } from "@/components/query-error-state";
@@ -22,6 +31,8 @@ import { trpc } from "@/lib/trpc";
 import type { MMarketImportWarning } from "@/lib/mMarketReceipt";
 import {
   compareMMarketModerationCsv,
+  compareModerationPaste,
+  compareSellerSelection,
   MMARKET_MODERATION_MAX_BYTES,
   type MMarketModerationStatus,
 } from "@/lib/mMarketModeration";
@@ -174,6 +185,7 @@ function Warnings({
 
 const states: MMarketModerationStatus[] = [
   "rejected",
+  "inactive",
   "conflict",
   "unknown",
   "missing",
@@ -183,9 +195,11 @@ const states: MMarketModerationStatus[] = [
 ];
 export function Moderation({
   skus,
+  jobId,
   onFind,
 }: {
   skus: string[] | null;
+  jobId?: string;
   onFind: (sku: string) => void;
 }) {
   const t = useTranslations("mMarketSettings.review");
@@ -195,13 +209,31 @@ export function Moderation({
     [error, setError] = useState<string>();
   const [filter, setFilter] = useState<MMarketModerationStatus>("rejected");
   const [limit, setLimit] = useState(25);
-  async function read(file: File) {
+  const [mode, setMode] = useState<"rows" | "rejected" | "inactive">("rows");
+  const [reason, setReason] = useState("");
+  const [changeSource, setChangeSource] = useState(false);
+  const [paste, setPaste] = useState(false);
+  const [text, setText] = useState("");
+  const [edited, setEdited] = useState<string[]>([]);
+  const [single, setSingle] = useState<string>();
+  async function read(file?: File) {
+    setEdited([]);
+    setSingle(undefined);
     setResult(undefined);
     setBusy(true);
     setError(undefined);
     try {
-      if (!skus || file.size > MMARKET_MODERATION_MAX_BYTES) throw Error();
-      const next = compareMMarketModerationCsv(await file.text(), skus);
+      if (!skus || (file?.size ?? 0) > MMARKET_MODERATION_MAX_BYTES) throw Error();
+      const next = file
+        ? compareMMarketModerationCsv(await file.text(), skus)
+        : mode === "rows"
+          ? compareModerationPaste(text, skus)
+          : compareSellerSelection(text, skus, mode, reason);
+      setText("");
+      setReason("");
+      setMode("rows");
+      setPaste(false);
+      setChangeSource(false);
       setFilter(states.find((s) => next.counts[s] > 0) ?? "unknown");
       setLimit(25);
       setResult(next);
@@ -216,45 +248,125 @@ export function Moderation({
     }
   }
   const rows = result?.rows.filter((r) => r.status === filter) ?? [];
+  const done = new Set(edited);
+  const remaining = rows.filter((r) => !done.has(r.sku));
   return (
     <div className="space-y-4 text-sm">
-      <Button asChild variant="link">
-        <a href="https://crm.m-market.kg/catalog" target="_blank" rel="noopener noreferrer">
-          {t("seller")} <ExternalLinkIcon className="h-4 w-4" />
-        </a>
-      </Button>
+      {result ? (
+        <Button
+          variant="link"
+          size="sm"
+          onClick={() => setChangeSource(!changeSource)}
+          aria-expanded={changeSource}
+        >
+          {t("changeSource")}
+        </Button>
+      ) : null}
+      <div hidden={!!result && !changeSource} className="space-y-3">
+        <Button asChild variant="link">
+          <a href="https://crm.m-market.kg/catalog" target="_blank" rel="noopener noreferrer">
+            {t("seller")} <ExternalLinkIcon className="h-4 w-4" />
+          </a>
+        </Button>
+        {skus?.length ? (
+          <>
+            <div className="space-y-1">
+              <p className="font-medium">{t("compare", { count: skus.length })}</p>
+              <p className="text-muted-foreground">{t("instructions")}</p>
+            </div>
+            <Input
+              ref={picker}
+              className="hidden"
+              type="file"
+              accept=".csv,.tsv,text/csv,text/tab-separated-values"
+              disabled={busy}
+              aria-label={t("file")}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void read(f);
+              }}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" disabled={busy} onClick={() => picker.current?.click()}>
+                {busy ? <Spinner className="h-4 w-4" /> : <UploadIcon className="h-4 w-4" />}
+                {t("file")}
+              </Button>
+              <Button
+                variant="secondary"
+                aria-expanded={paste}
+                disabled={busy}
+                onClick={() => setPaste(!paste)}
+              >
+                {t("paste")}
+              </Button>
+            </div>
+            {paste ? (
+              <div className="space-y-2">
+                <Select
+                  value={mode}
+                  onValueChange={(v) => {
+                    setMode(v as typeof mode);
+                    setReason("");
+                  }}
+                >
+                  <SelectTrigger aria-label={t("inputType")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(["rows", "rejected", "inactive"] as const).map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {t(
+                          m === "rows"
+                            ? "rows"
+                            : m === "inactive"
+                              ? "manualInactive"
+                              : "manualRejected",
+                        )}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Textarea
+                  value={text}
+                  aria-label={t("paste")}
+                  rows={4}
+                  placeholder={t(mode === "rows" ? "sample" : "skuLines")}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                {mode !== "rows" ? (
+                  <Input
+                    maxLength={250}
+                    aria-label={t("comment")}
+                    placeholder={t("comment")}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                ) : null}
+                <Button disabled={!text.trim() || busy} onClick={() => void read()}>
+                  {t("comparePaste")}
+                </Button>
+              </div>
+            ) : null}
+            {error ? (
+              <p role="alert" className="text-danger">
+                {error}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </div>
       {skus?.length ? (
         <>
-          <div className="space-y-1">
-            <p className="font-medium">{t("compare", { count: skus.length })}</p>
-            <p className="text-muted-foreground">{t("instructions")}</p>
-          </div>
-          <Input
-            ref={picker}
-            className="hidden"
-            type="file"
-            accept=".csv,.tsv,text/csv,text/tab-separated-values"
-            disabled={busy}
-            aria-label={t("file")}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) void read(f);
-            }}
-          />
-          <Button variant="secondary" disabled={busy} onClick={() => picker.current?.click()}>
-            {busy ? <Spinner className="h-4 w-4" /> : <UploadIcon className="h-4 w-4" />}
-            {t("file")}
-          </Button>
-          {error ? (
-            <p role="alert" className="text-danger">
-              {error}
-            </p>
-          ) : null}
           {result ? (
             <div className="space-y-3">
               <p role="status" className="font-medium">
-                {t("matched", { count: result.counts.accepted, total: skus.length })}
+                {result.counts.missing
+                  ? t("partialReport", {
+                      count: skus.length - result.counts.missing,
+                      total: skus.length,
+                    })
+                  : t("matched", { count: result.counts.accepted, total: skus.length })}
               </p>
               <div className="flex flex-wrap gap-2">
                 {states
@@ -274,11 +386,48 @@ export function Moderation({
                     </Button>
                   ))}
               </div>
+              {filter === "inactive" ? (
+                <details className="text-muted-foreground">
+                  <summary className="cursor-pointer text-primary">{t("ask")}</summary>
+                  <p className="my-2">{t("inactiveHint")}</p>
+                  <Textarea
+                    readOnly
+                    aria-label={t("ask")}
+                    onFocus={(e) => e.currentTarget.select()}
+                    value={t("letter", { skus: rows.map((r) => r.sku).join(", ") })}
+                  />
+                </details>
+              ) : null}
+              {edited.length ? (
+                <p role="status" className="text-primary">
+                  {t("changed", { count: edited.length })}
+                </p>
+              ) : null}
+              {jobId && filter === "rejected" && remaining.length ? (
+                <ModerationAssistant
+                  rows={remaining}
+                  jobId={jobId}
+                  onSaved={(ids) => setEdited((prev) => [...new Set([...prev, ...ids])])}
+                />
+              ) : null}
+              {single && jobId ? (
+                <SingleDraft
+                  jobId={jobId}
+                  sku={single}
+                  close={(saved) => {
+                    if (saved) setEdited((prev) => [...new Set([...prev, single])]);
+                    setSingle(undefined);
+                  }}
+                />
+              ) : null}
               <ul className="divide-y divide-border [overflow-wrap:anywhere]">
                 {rows.slice(0, limit).map((r) => (
                   <li key={r.sku} className="flex items-center justify-between gap-3 py-2">
                     <div className="min-w-0">
                       <span className="font-medium">{r.sku}</span>
+                      {done.has(r.sku) ? (
+                        <span className="ml-2 text-xs text-primary">{t("edited")}</span>
+                      ) : null}
                       {r.reason ? <p className="text-muted-foreground">{r.reason}</p> : null}
                     </div>
                     {r.status !== "extra" && r.status !== "accepted" ? (
@@ -287,7 +436,7 @@ export function Moderation({
                         variant="ghost"
                         icon={SearchIcon}
                         label={t("find", { sku: r.sku })}
-                        onClick={() => onFind(r.sku)}
+                        onClick={() => (jobId ? setSingle(r.sku) : onFind(r.sku))}
                       />
                     ) : null}
                   </li>
@@ -313,14 +462,18 @@ export function ImportReview({
   canLookup,
   onFind,
   onClose,
+  initialModeration = false,
 }: {
+  initialModeration?: boolean;
   jobId: string;
   canLookup: boolean;
   onFind: (sku: string) => void;
   onClose: () => void;
 }) {
   const t = useTranslations("mMarketSettings.review");
-  const [tab, setTab] = useState<"issues" | "moderation">("issues");
+  const [tab, setTab] = useState<"issues" | "moderation">(
+    initialModeration ? "moderation" : "issues",
+  );
   const receipt = trpc.mMarket.receipt.useQuery(
     { jobId },
     { retry: false, refetchOnWindowFocus: false, cacheTime: 0 },
@@ -333,7 +486,7 @@ export function ImportReview({
         if (!open) onClose();
       }}
     >
-      <DialogContent size="md">
+      <DialogContent size="md" className="aria-hidden:invisible">
         <DialogHeader>
           <DialogTitle>
             {t("title")}
@@ -381,7 +534,12 @@ export function ImportReview({
                 ) : null}
               </div>
               <div hidden={!!data && tab !== "moderation"}>
-                <Moderation key={jobId} onFind={onFind} skus={data?.exportedSkus ?? null} />
+                <Moderation
+                  jobId={canLookup ? jobId : undefined}
+                  key={jobId}
+                  onFind={onFind}
+                  skus={data?.exportedSkus ?? null}
+                />
               </div>
             </>
           )}

@@ -2069,7 +2069,7 @@ export function canReadMMarketReport(stats: unknown, allowed?: string[] | null) 
 
 // Never substitute the current product SKU. Older jobs recorded only product IDs,
 // so require every one to match the exact branch ledger timestamp of this import.
-async function getExportedSkus(
+async function getExportedPairs(
   organizationId: string,
   row: { exported: unknown; productCount: unknown; finishedAt: Date | null; storeIds: unknown },
 ) {
@@ -2125,12 +2125,14 @@ async function getExportedSkus(
     }
   }
   const skus = [...byProduct.values()].filter(validMMarketReceiptSku);
-  return new Set(skus).size === count ? skus : null;
+  return new Set(skus).size === count
+    ? new Map([...byProduct].map(([id, sku]) => [sku!, id]))
+    : null;
 }
 
 // Read one receipt on demand. Keep the full product-results array off the
 // application server, and apply the very same multi-store scope as history.
-export async function getMMarketImportReceipt(
+export async function readMMarketImportIdentity(
   organizationId: string,
   jobId: string,
   accessibleStoreIds?: string[] | null,
@@ -2169,7 +2171,18 @@ export async function getMMarketImportReceipt(
     return null;
   const receipt = projectMMarketReceipt(row.body, row.environment);
   if (!receipt) return null;
-  return { ...receipt, exportedSkus: await getExportedSkus(organizationId, row) };
+  return { receipt, pairs: await getExportedPairs(organizationId, row) };
+}
+
+export async function getMMarketImportReceipt(
+  organizationId: string,
+  jobId: string,
+  accessibleStoreIds?: string[] | null,
+) {
+  const result = await readMMarketImportIdentity(organizationId, jobId, accessibleStoreIds);
+  return result
+    ? { ...result.receipt, exportedSkus: result.pairs ? [...result.pairs.keys()] : null }
+    : null;
 }
 
 export const getMMarketExportJob = async (

@@ -1,3 +1,4 @@
+import type { moderationRepair } from "@/lib/baamModeration";
 import { createHash } from "node:crypto";
 import { corroboratesPhotoAlias } from "./mMarketPhotoIdentity";
 import { confirmsPriorMarking } from "./mMarketDraftEvidence";
@@ -1237,14 +1238,19 @@ async function write(
   clearConfirmation = false,
   listing?: ListingFields,
   proof?: Prisma.InputJsonObject,
+  transaction?: Prisma.TransactionClient,
 ) {
-  await prisma.$transaction(async (tx) => {
+  const persist = async (tx: Prisma.TransactionClient) => {
     const { count } = await tx.mMarketDraft.updateMany({
       where: {
         organizationId: scope.organizationId,
         productId: target.productId,
         revision: target.revision,
-        ...(lease ? { aiLeaseUntil: lease } : {}),
+        ...(lease
+          ? { aiLeaseUntil: lease }
+          : transaction
+            ? { OR: [{ aiLeaseUntil: null }, { aiLeaseUntil: { lt: new Date() } }] }
+            : {}),
       },
       data: {
         ...draftContent.parse(content),
@@ -1267,7 +1273,9 @@ async function write(
     });
     if (count !== 1) throw conflict();
     await recordCatalogDraftEdit(tx, scope.organizationId, target.productId);
-  });
+  };
+  if (transaction) await persist(transaction);
+  else await prisma.$transaction(persist);
   return { revision: target.revision + 1 };
 }
 
@@ -1299,8 +1307,10 @@ export async function editDraft(
     reference?: z.infer<typeof evidenceInput>;
     categoryId?: number | null;
   },
+  context?: { tx: Prisma.TransactionClient; item: Awaited<ReturnType<typeof sources>>[number] },
 ) {
-  const [{ hash, draft, stale, source }] = await sources(scope, [target.productId]);
+  const { hash, draft, stale, source } =
+    context?.item ?? (await sources(scope, [target.productId]))[0];
   if (!draft || hash !== target.hash) throw conflict();
   const listing = target.listing && listingFields.parse(target.listing);
   if (listing) {
@@ -1417,6 +1427,7 @@ export async function editDraft(
     stale || changedIdentity || target.content.manufacturer !== draft.manufacturer,
     listing,
     proof,
+    context?.tx,
   );
 }
 
@@ -1966,4 +1977,153 @@ export async function draftMatches(scope: Scope) {
     for (const item of items) collector.add(item);
   }
   return collector.result();
+}
+
+// Managed copies can live in different upload folders. This is a grouping hint
+// only. The operator reviews each variant and we bind the edit to the full URLs.
+export function moderationCoverKey(url: string, org: string) {
+  const parsed = new URL(url);
+  const parts = parsed.pathname.split("/");
+  const managed =
+    parts.length === 6 &&
+    parts[1] === "retails" &&
+    parts[2] === org &&
+    parts[3] === "products" &&
+    !!parts[4] &&
+    /^[a-f0-9]{40}\.(?:webp|jpe?g|png)$/u.test(parts[5]) &&
+    !parsed.search;
+  return createHash("sha256")
+    .update(JSON.stringify([org, managed ? [parsed.origin, parts[5]] : url]))
+    .digest("hex");
+}
+
+// Resolve the recorded product ID AND the current seller SKU. Never match by title,
+// variant family or a recycled SKU. All proposed edits use the normal editor rules.
+export async function reviewModerationDrafts(
+  scope: Scope,
+  pairs: Map<string, string> | null,
+  skus: string[],
+  repair?: z.infer<typeof moderationRepair>,
+) {
+  const ids = skus.map((sku) => {
+    const id = pairs?.get(sku);
+    if (!id) throw denied();
+    return id;
+  });
+  return prisma.$transaction(
+    async (tx) => {
+      const lookup = await mappedProducts(scope, tx);
+      const items = await sources(scope, ids, tx, lookup);
+      const byId = new Map(items.map((item) => [item.source.id, item]));
+      const output = [];
+      let originalCover: string | undefined;
+      let originalType: string | undefined;
+      for (const [index, id] of ids.entries()) {
+        const item = byId.get(id);
+        if (!item || item.source.sku !== skus[index]) throw conflict();
+        const { draft, hash, source, stale } = item;
+        if (!draft) {
+          if (repair) throw conflict();
+          continue;
+        }
+        const name = listingName(draft, source);
+        const urls = draft.photoUrls.length ? draft.photoUrls : mMarketPhotoSources(source);
+        const photos = urls
+          .map(directMMarketPhoto)
+          .filter((u): u is string => !!u?.startsWith("https://"));
+        const locked = stale || !available(draft) || !!item.variants?.length;
+        const fingerprint = createHash("sha256")
+          .update(JSON.stringify([scope.organizationId, id, hash, urls, draft.revision]))
+          .digest("hex");
+        const current = draftCategory(draft.category, draft.categoryId);
+        const candidate =
+          localCatalogCategory(name, draft.type) ?? proposeCatalogCategory(name, draft.type, "");
+        const suggestion =
+          candidate &&
+          candidate.name !== draft.category &&
+          !categoryConflictsWithProduct(candidate, name, draft.type)
+            ? candidate
+            : null;
+        const cover =
+          photos.length === urls.length && photos.length <= 12 ? (photos[0] ?? null) : null;
+        const coverKey = cover ? moderationCoverKey(cover, scope.organizationId) : null;
+        output.push({
+          kind: draft.type.trim().toLocaleLowerCase("ru") || source.sku,
+          coverKey,
+          productId: id,
+          sku: source.sku,
+          name,
+          revision: draft.revision,
+          fingerprint,
+          locked,
+          category: current?.path ?? draft.category,
+          categoryId: current?.id ?? null,
+          suggestion,
+          cover,
+          alternate: cover ? (photos[1] ?? null) : null,
+        });
+        if (!repair) continue;
+        const target = repair.targets[index];
+        if (
+          locked ||
+          !target ||
+          target.sku !== source.sku ||
+          target.revision !== draft.revision ||
+          target.fingerprint !== fingerprint
+        )
+          throw conflict();
+        const content = contentOf(draft);
+        let listing: ListingFields | undefined;
+        let categoryId = draft.categoryId;
+        if (repair.change.kind === "photo") {
+          const url = directMMarketPhoto(repair.change.url);
+          if (
+            !url ||
+            !coverKey ||
+            moderationCoverKey(url, scope.organizationId) === coverKey ||
+            (originalCover && originalCover !== coverKey)
+          )
+            throw conflict();
+          originalCover = coverKey;
+          listing = {
+            ...listingOf(draft),
+            photoUrls: [
+              url,
+              ...photos
+                .slice(1)
+                .filter(
+                  (photo) =>
+                    photo !== url && moderationCoverKey(photo, scope.organizationId) !== coverKey,
+                ),
+            ],
+          };
+        } else {
+          const kind = JSON.stringify([
+            draft.categoryId,
+            draft.category,
+            draft.type.trim().toLocaleLowerCase("ru") || source.sku,
+          ]);
+          if (originalType && originalType !== kind) throw conflict();
+          originalType = kind;
+          const nextId = repair.change.categoryId;
+          const selected = draftCategories.find((c) => c.id === nextId);
+          if (
+            !selected ||
+            selected.id === current?.id ||
+            categoryConflictsWithProduct(selected, name, draft.type)
+          )
+            throw conflict();
+          categoryId = selected.id;
+          content.category = selected.name;
+        }
+        await editDraft(
+          scope,
+          { productId: id, revision: draft.revision, hash, content, categoryId, listing },
+          { tx, item },
+        );
+      }
+      return output;
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15000 },
+  );
 }

@@ -102,7 +102,7 @@ type RecordView = DraftSummary & {
 type CategoryOption = NonNullable<RecordView["categoryOption"]>;
 const searchKey = (value: string) => value.toLocaleLowerCase("ru").replace(/ё/g, "е").trim();
 
-function CategoryPicker({
+export function CategoryPicker({
   select,
   close,
   initialTerm = "",
@@ -641,6 +641,37 @@ export function CategoryConfirmation({
   );
 }
 
+export async function uploadChannelPhoto(file: File) {
+  let url: string | undefined;
+  if (resolveProductImageUploadMimeType(file)) {
+    const response = await fetchProductImageDirectUploadTarget({ file });
+    const target = (await response.json()) as Partial<ProductImageDirectUploadTarget> & {
+      message?: string;
+    };
+    if (!response.ok) throw new Error(target.message ?? "genericMessage");
+    if (target.method === "PUT" && target.uploadUrl && target.url) {
+      const result = await putProductImageDirectUpload({
+        target: target as ProductImageDirectUploadTarget,
+        file,
+      });
+      if (!result.ok) throw new Error("genericMessage");
+      url = target.url;
+    }
+  }
+  if (!url) {
+    const body = new FormData();
+    body.set("file", file);
+    const response = await fetchProductImageUpload({
+      url: "/api/product-images/upload",
+      formData: body,
+    });
+    const result = (await response.json()) as { url?: string; message?: string };
+    if (!response.ok || !result.url) throw new Error(result.message ?? "genericMessage");
+    url = result.url;
+  }
+  return new URL(url, window.location.origin).href;
+}
+
 type EditorProduct = Pick<Product, "productId" | "name" | "sku">;
 export function Editor({
   product,
@@ -672,34 +703,7 @@ export function Editor({
     setUploading(true);
     setUploadError("");
     try {
-      let url: string | undefined;
-      if (resolveProductImageUploadMimeType(file)) {
-        const response = await fetchProductImageDirectUploadTarget({ file });
-        const target = (await response.json()) as Partial<ProductImageDirectUploadTarget> & {
-          message?: string;
-        };
-        if (!response.ok) throw new Error(target.message ?? "genericMessage");
-        if (target.method === "PUT" && target.uploadUrl && target.url) {
-          const result = await putProductImageDirectUpload({
-            target: target as ProductImageDirectUploadTarget,
-            file,
-          });
-          if (!result.ok) throw new Error("genericMessage");
-          url = target.url;
-        }
-      }
-      if (!url) {
-        const body = new FormData();
-        body.set("file", file);
-        const response = await fetchProductImageUpload({
-          url: "/api/product-images/upload",
-          formData: body,
-        });
-        const result = (await response.json()) as { url?: string; message?: string };
-        if (!response.ok || !result.url) throw new Error(result.message ?? "genericMessage");
-        url = result.url;
-      }
-      const uploaded = new URL(url, window.location.origin).href;
+      const uploaded = await uploadChannelPhoto(file);
       setVerified(false);
       setDraft((current) => {
         if (!current) return current;

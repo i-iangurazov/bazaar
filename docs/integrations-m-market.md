@@ -57,6 +57,14 @@ Drafts are scoped to the organization and accessible mapped stores. Draft action
 3. Use Moderation to compare a seller report locally. The report needs seller SKU and status, with an optional reason. A complete combined report can serve both checks independently. A rejected row links back to a catalog search for the exact seller SKU. Keep leading zeroes and case. Use explicit decisions such as `approved`, `rejected` and `pending`. Ambiguous acknowledgements, missing, extra and conflicting SKUs remain separate. A status alone cannot establish quantities or completeness. Old imports with incomplete SKU evidence require manual verification.
 4. Correct the isolated listing. Obtain a fresh, complete seller statement and review all mapped branches again before a new full import. An omitted prior branch offer can lose availability. Resolve omissions with the merchant before sending. Never retry automatically.
 
+### Resolve moderation with BAAM
+
+Open Moderation for the latest completed import or choose the original import in History. Paste seller rows, upload CSV/TSV, or select a common decision and enter one exact seller SKU per line with the moderator's comment. The comparison stays in the open dialog. Closing it requires repeating the comparison. Saved draft edits persist. Decisions come from the seller report. This tool does not poll the marketplace.
+
+Choose BAAM on rejected rows. It uses local rules and the existing category catalog, with up to 50 listings per page. Review each variant before applying a replacement cover or category to the selected drafts. Matching file keys are hints, not evidence that a replacement fits every variant. Check ambiguous comments in the individual editor. For deactivations the operator can copy a question containing the affected SKUs. Nothing is sent automatically.
+
+Saving requires a matching import, organization, product ID, current SKU and draft revision. Conflicting or stale selections roll back together. Recheck the edited drafts, including photo review. Saving a draft neither removes previous photos in the seller portal nor changes the moderation decision.
+
 ### Offline release checks
 
 A six-branch replay compared two preparations of the same isolated snapshot. Of 5,118 products, 1,572 had stock and photo data. Of these, 1,294 had no missing or conflicting price flag. The starting snapshot passed 100 listings and 159 offers. The earlier preparation passed 112 and 182. The revised preparation passed 114 and 184. A second pass made zero changes. Source table checksums matched across both passes.

@@ -58,6 +58,14 @@ const aliases = {
     "баасы",
     "баа, сом",
   ],
+  category: [
+    "category",
+    "категория",
+    "категория товара",
+    "категория м-маркета",
+    "категория в м-маркете",
+    "категориясы",
+  ],
   status: [
     "status",
     "moderation status",
@@ -101,7 +109,8 @@ export function readMMarketCsv(text: string, report: Report, maxBytes: number, m
   const csv = source.slice(directive?.[0].length ?? 0);
   const required: Column[] =
     report === "invalid_snapshot" ? ["sku", "branch_id", "quantity", "price"] : ["sku", "status"];
-  const relevant: Column[] = report === "invalid_snapshot" ? required : [...required, "reason"];
+  const relevant: Column[] =
+    report === "invalid_snapshot" ? required : [...required, "reason", "category"];
   // Infer from the header only. Decimal commas and semicolons in reasons
   // must not influence the choice. Refuse ambiguous header interpretations.
   const first = csv.split(/[\r\n]/, 1)[0];

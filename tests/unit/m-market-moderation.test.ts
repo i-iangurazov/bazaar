@@ -21,6 +21,7 @@ describe("local MMarket moderation CSV", () => {
       ["001", "002", "A", "003", "004", "1"],
     );
     expect(report.counts).toEqual({
+      inactive: 0,
       accepted: 1,
       rejected: 1,
       pending: 1,
