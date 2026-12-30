@@ -28,6 +28,8 @@
 
 ## App distribution on the existing landing page
 
+- Support automatic in-app updates for Windows, macOS and direct Android builds. Verify identity, integrity and version before installation, let the user defer restarts, and preserve local profiles. Keep iOS outside this workflow. A release without an updater needs a one-time installer upgrade.
+
 - Preserve the original Bazaar landing page. Only add the installation section. Leave its hero, text, navigation, visuals, pricing, logos and SEO as they are. Keep all four platforms easy to find and distinguish verified downloads from browser installation. Preserve RU/KG/EN and keyboard access.
 - Distribute Android directly as a signed APK without Google Play. Use the verified App Store link for iPhone. Verify published file hashes, signatures where applicable, upgrades and critical workflows. Keep unavailable files off the page. Keep platform captions concise with architecture, OS requirements and size. For Windows 1.0.1, distribute the unsigned x64 installer with the same compact caption style as macOS. Record the outstanding real Windows check separately.
 

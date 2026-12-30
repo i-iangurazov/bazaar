@@ -1,0 +1,12 @@
+<resources>
+    <string name="update_ready">Bazaar %1$s орнотууга даяр</string>
+    <string name="update_save">Жаңыртуудан мурун ишиңизди сактаңыз.</string>
+    <string name="update_later">Кийин</string>
+    <string name="update_install">Жаңыртуу</string>
+    <string name="update_metered">Бул тармак аркылуу %1$d МБ жүктөлсүнбү?</string>
+    <string name="update_download">Жүктөө</string>
+    <string name="update_failed">Жаңыртуу жеткиликсиз. Кийин кайра аракет кылабыз.</string>
+    <string name="update_permission">Android жөндөөлөрүнөн Bazaar жаңыртууларын орнотууга уруксат бериңиз.</string>
+    <string name="update_settings">Жөндөөлөрдү ачуу</string>
+    <string name="update_downloading">Жаңыртуу жүктөлүүдө…</string>
+</resources>

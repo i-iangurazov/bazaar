@@ -40,3 +40,8 @@ xcrun stapler validate "$image"
 spctl --assess --type open --context context:primary-signature -vv "$image"
 spctl --assess --type execute -vv "$app"
 shasum -a 256 "$image"
+# Create the updater archive from the very same verified app, never an ad hoc build.
+if [[ -n "${BAZAAR_VERIFIED_ZIP:-}" ]]; then
+  [[ ! -e "$BAZAAR_VERIFIED_ZIP" && "$BAZAAR_VERIFIED_ZIP" == /*.zip ]]
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$BAZAAR_VERIFIED_ZIP"
+fi

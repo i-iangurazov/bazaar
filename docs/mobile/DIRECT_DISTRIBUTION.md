@@ -14,7 +14,7 @@ The localized installation section is available at `/#download`, `/kg#download` 
 
 From `desktop/`, use Node 22.13+ and `npm ci`, then `npm test`. The root web project and all signing material stay outside the packaged source. Run `npm run make:mac` on macOS or `npm run make:windows` with NSIS 3 on PATH. Forge packages Windows binaries and the NSIS step creates the per-user installer using an explicit uninstall file list. [Squirrel.Windows](https://www.electronforge.io/config/makers/squirrel.windows) requires a Windows or Linux build host. Use the production origin for the signed builds. Browser profiles are separate. Avoid native bridges and arbitrary external protocols. Review the [Electron checklist](https://www.electronjs.org/docs/latest/tutorial/security) for each runtime upgrade.
 
-Local DMGs use ad hoc signing. For public distribution provide the Developer ID Application identity in BAZAAR_DEVELOPER_ID and an existing notary keychain profile in BAZAAR_NOTARY_PROFILE in an authorized signing job. Verify the notarized application and staple and validate the final distribution image before release. Windows x64 can be delivered without a certificate. The current NSIS installer is unsigned. SmartScreen can warn and application control can block execution. Keep browser installation available. For a signed release, sign the packaged application before NSIS, then Authenticode-sign and timestamp the final executable. Verify with signtool. Do not ship test files. Upgrades currently require a new installer. Web changes load from the hosted origin. Retest profile retention, embedded browser updates, uninstall and rollback separately.
+Local DMGs use ad hoc signing. For public distribution provide the Developer ID Application identity in BAZAAR_DEVELOPER_ID and an existing notary keychain profile in BAZAAR_NOTARY_PROFILE in an authorized signing job. Verify the notarized application and staple and validate the final distribution image before release. Windows x64 can be delivered without a certificate. The current NSIS installer is unsigned. SmartScreen can warn and application control can block execution. Keep browser installation available. For a signed release, sign the packaged application before NSIS, then Authenticode-sign and timestamp the final executable. Verify with signtool. Do not ship test files. Version 1.0.1 needs a one-time installer upgrade. See the native update procedure below. Web changes load from the hosted origin. Retest profile retention, embedded browser updates, uninstall and rollback separately.
 
 ## macOS release check
 
@@ -36,7 +36,7 @@ Use only the stapled DMG. Windows 1.0.1 is distributed unsigned. Real Windows in
 Use JDK 21, SDK platform 36 and build tools 35.0.0. Provide the protected signing environment from [BUILD_ANDROID](BUILD_ANDROID.md). Use a build number higher than every prior direct release. Keep the same application ID and certificate. In a clean checkout run:
 
 ```sh
-export BAZAAR_MOBILE_ENV=production MOBILE_APP_VERSION=1.0.1 MOBILE_BUILD_NUMBER=6
+export BAZAAR_MOBILE_ENV=production MOBILE_APP_VERSION=1.0.2 MOBILE_BUILD_NUMBER=7
 export BAZAAR_ANDROID_VERSION_NAME="$MOBILE_APP_VERSION" BAZAAR_ANDROID_VERSION_CODE="$MOBILE_BUILD_NUMBER"
 pnpm exec cap sync android
 (cd android && ./gradlew --max-workers=1 :app:assembleRelease)
@@ -45,6 +45,32 @@ node scripts/mobile/verify-direct-apk.mjs "$apk" "$PREVIOUS_SIGNED_APK"
 ```
 
 Set PREVIOUS_SIGNED_APK to the path of the last trusted direct APK. The verifier checks both signatures, signing identity, version ordering, alignment, network settings, embedded logo and retry target. The default SDK build tools version is 35.0.0. Override it with ANDROID_BUILD_TOOLS_VERSION when needed. A Play-signed test installation may use another certificate. Verify [App Links](https://developer.android.com/training/app-links/configure-assetlinks) for the direct certificate and the protected Firebase setup before promising automatic link routing or push notifications. Do not change the iOS project or publish to Google Play.
+
+## Native updates from 1.0.2
+
+The installed 1.0.1 binaries cannot read feeds. Distribute the new EXE, notarized DMG or signed APK once, over the existing installation. Keep the same bundle IDs, app name, signing identities and user-data paths. No uninstall. Move the Mac app into Applications before launching. Hosted web updates remain independent. There is no iOS updater here.
+
+- Desktop checks 15 seconds after launch and every six hours while running. One application window must be focused for the restart prompt. “Later” defers the reminder. Never terminate work to force an update.
+- Windows x64 checks a detached Ed25519 signature over the platform-specific version, size and SHA-256. This is separate from Authenticode. The bundled public key must stay stable. Back up the private signing key outside Git in an encrypted release vault before rollout. The generator uses BAZAAR_UPDATE_KEY or the private file under the macOS user’s Library/Application Support/Bazaar Release. Never copy it to staging, the packaged app, CI logs or public storage. Losing the key requires a manual trust migration. The per-user NSIS installer waits for the requesting PID, stages the new files alongside the old tree and restores the old folder on a failed rename. Test a locked installation, full disk, cancellation and profile retention on Windows.
+- macOS uses [Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater) with a [static Squirrel.Mac feed](https://github.com/Squirrel/Squirrel.Mac). The ZIP contains the signed app taken from the verified notarized DMG. Squirrel can finish a staged update on normal quit. Do not run from a mounted image.
+- Production Android checks after launch and every six hours while in the foreground, with a shorter retry after failures. It asks before using a metered connection. The APK must have a newer build number, correct size, hash, package name, version and the same signing certificate. [Android controls install permission](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls()). Permission changes may kill the activity. A ten-minute record allows one return to installation after rechecking the cached package. The system installer always remains in control.
+
+### Stage a release
+
+Build each required platform. Increase the desktop version and Android build number for new releases. Use an empty directory outside the repository. Put only the verified candidate installers in it with the exact names used below. Run only the applicable commands from the repository root.
+
+```sh
+# Bazaar-1.0.2-x64.exe must match desktop/out/make
+node scripts/mobile/prepare-updates.cjs windows "$RELEASE_DIR"
+# Bazaar-1.0.2-arm64.dmg must be signed, notarized and stapled
+node scripts/mobile/prepare-updates.cjs macos "$RELEASE_DIR" "$EXPECTED_APPLE_TEAM_ID"
+# Bazaar-1.0.2-7.apk must upgrade the last trusted release
+node scripts/mobile/prepare-updates.cjs android "$RELEASE_DIR" "$PREVIOUS_SIGNED_APK"
+```
+
+The commands prepare local metadata only. For an authorized rollout, publish the versioned binaries and generated Mac ZIP to the public GitHub release named bazaar-apps-VERSION. Verify every public download against its local hash and install it in isolation. Then promote the individual generated windows.json, macos.json and android.json files to public/updates/ in a reviewed site deployment. Clients use https://www.bazaar.kg/updates/ with these names. Update the separate website installer manifest, release path, labels and tests for new visitors. Never reuse a version or replace an existing asset. Pause a rollout by reverting its feed to the previous known-good manifest. This cannot revoke a downloaded update or downgrade an installation. Ship a higher fixed version for affected users.
+
+Run npm test in desktop and :app:testDebugUnitTest in android. Before release, test an actual N to N+1 update with local isolated feeds, preserving a profile marker. Include metered approval, permission denial and process recreation on Android. Confirm an unavailable feed, an invalid signature or a broken download leaves the installed app usable. Keep test feeds and private keys outside the site.
 
 ## Release evidence
 
@@ -101,3 +127,9 @@ Apple accepted the arm64 DMG. Attached and validated its ticket. Gatekeeper acce
 Replaced 1.0.0 (local) with 1.0.1 (notarized) at the same temporary path. The isolated profile marker persisted and both reached the login form. Single observations from launch through the packaged test harness to the password field were 6,868 ms and 4,689 ms respectively. These include network time and do not establish a speed improvement. No production sign-in. The Windows 1.0.1 installer contained all 73 expected app files, byte-identical to the packaged output. The uninstall list covered all 73. File names matched the previous installer. No Windows runtime test.
 
 The isolated optimized installation page served the APK, notarized DMG and unsigned EXE on loopback. Desktop Chrome downloaded each file and all three SHA-256 values matched. A 404 for Android and HTML responses for both desktop installers hid the download links. Checked 11 Chrome/WebKit viewport, language and theme combinations, from 320 to 1440 px, including touch, keyboard, browser fallback and the iPhone destination. The App Store link resolved to Bazaar POS. Windows installation remains unverified. None of these checks publish a file.
+
+## 1.0.2 update verification
+
+- A signed, isolated Apple silicon test app used the updater against a local static feed. Squirrel downloaded the ZIP, installed 1.0.3 over 1.0.2 and relaunched with the profile marker intact. Focus and confirmation were automated. This test does not cover the public hosting path, a notarized 1.0.2 release or manual interaction with the Mac prompt.
+- On an isolated Android 11 ARM64 emulator the test APK upgraded from 1.0.2 (7) to 1.0.3 (8) through the device installer. Android killed the process when the permission changed. With the resume fix, the install prompt returned without a second download. Verified the marker in internal storage and reopened the new version. The local feed, local TLS certificate and test package were confined to a disposable QA build. Separately verified the signed release APK against the 1.0.1 certificate.
+- Windows x64 passed the NSIS archive test and the local signed metadata and binary validation check. The handoff to the installer was simulated on macOS. Installation, relaunch and rollback on a real Windows machine remain unverified.

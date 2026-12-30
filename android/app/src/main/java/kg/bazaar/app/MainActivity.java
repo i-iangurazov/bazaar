@@ -9,9 +9,33 @@ import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private DirectUpdates updates;
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (updates != null) updates.resume();
+    }
+
+    @Override
+    public void onPause() {
+        if (updates != null) updates.pause();
+        super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (updates != null) updates.close();
+        super.onDestroy();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0
+                && "https://www.bazaar.kg/dashboard".equals(getBridge().getConfig().getServerUrl())) {
+            updates = new DirectUpdates(this);
+        }
         // Capacitor SystemBars already adjusts Android 15+ and passes the safe
         // area through to viewport-fit=cover in WebView 140 and later.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return;

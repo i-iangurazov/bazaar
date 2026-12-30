@@ -1,0 +1,12 @@
+<resources>
+    <string name="update_ready">Bazaar %1$s готов к установке</string>
+    <string name="update_save">Сохраните работу перед обновлением.</string>
+    <string name="update_later">Позже</string>
+    <string name="update_install">Обновить</string>
+    <string name="update_metered">Скачать %1$d МБ через эту сеть?</string>
+    <string name="update_download">Скачать</string>
+    <string name="update_failed">Обновление недоступно. Повторим позже.</string>
+    <string name="update_permission">Разрешите Bazaar устанавливать обновления в настройках Android.</string>
+    <string name="update_settings">Открыть настройки</string>
+    <string name="update_downloading">Скачиваем обновление…</string>
+</resources>

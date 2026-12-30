@@ -150,6 +150,7 @@ else {
     t = labels[app.getLocale().split("-")[0]] ?? labels.en;
     configureSession();
     launch();
+    require("./updates.cjs").startUpdates(require("electron"));
     app.on("activate", () => {
       if (!BrowserWindow.getAllWindows().length) launch();
     });

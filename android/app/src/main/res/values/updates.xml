@@ -1,0 +1,12 @@
+<resources>
+    <string name="update_ready">Bazaar %1$s is ready</string>
+    <string name="update_save">Save your work before installing.</string>
+    <string name="update_later">Later</string>
+    <string name="update_install">Update</string>
+    <string name="update_metered">Download %1$d MB over this connection?</string>
+    <string name="update_download">Download</string>
+    <string name="update_failed">Update unavailable. We’ll try again later.</string>
+    <string name="update_permission">Allow Bazaar to install its updates in Android settings.</string>
+    <string name="update_settings">Open settings</string>
+    <string name="update_downloading">Downloading the update…</string>
+</resources>
