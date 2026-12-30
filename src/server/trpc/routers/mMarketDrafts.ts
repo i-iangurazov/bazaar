@@ -100,9 +100,17 @@ export const mMarketDraftRouter = router({
     .mutation(async ({ ctx, input }) => {
       const scope = ctx.draftScope;
       const receipt = await handle(
-        readMMarketImportIdentity(scope.organizationId, input.jobId, scope.storeIds),
+        readMMarketImportIdentity(scope.organizationId, input.jobId, scope.storeIds, input.skus),
       );
-      return handle(reviewModerationDrafts(scope, receipt?.pairs ?? null, input.skus));
+      return handle(
+        reviewModerationDrafts(
+          scope,
+          receipt?.pairs ?? null,
+          input.skus,
+          undefined,
+          receipt?.sentCategories,
+        ),
+      );
     }),
   repairModeration: moderationProcedure
     .use(rateLimit({ windowMs: 60000, max: 20, prefix: "mmarket-moderation-repair" }))

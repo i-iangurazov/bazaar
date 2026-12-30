@@ -492,6 +492,22 @@ const washerSeal = /^(?:прокладка|сальник|манжета) (?:д�
 const waterMeter =
   /^(?:сч[её]тчик(?:и)? (?:расхода )?(?:(?:горячей|холодной|питьевой) )?воды|водосч[её]тчик|водомер|water meter)(?=$|[^\p{L}])/iu;
 export function categoryConflictsWithProduct(leaf: DraftCategory, title: string, type: string) {
+  // A matching word or a similar public listing is not a verified taxonomy mapping.
+  // Both electrical splitters and adapters are unrelated to pipe tees.
+  if ([3949, 3017, 3887, 3889, 3062].includes(leaf.id)) {
+    const name = title.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+    const valve =
+      /^(?:(?:сварной|фланцевый|шаров[оы]й|запорный) кран|кран (?:сварной|фланцевый|шаров[оы]й|запорный|кредит|водопроводный|разъ[её]м))(?: |$)/u.test(
+        name,
+      ) || /^кран (?:[а-яa-z]+ ){0,4}\d{1,3}[мп]\s*\/\s*\d{1,3}[мп](?:[ /]|$)/u.test(name);
+    if (valve && (leaf.id === 3949 || leaf.id === 3017)) return true;
+    const pipeTee =
+      /^(?:(?:сварной|трубный|резьбовой) тройник|тройник (?:сварной|чугун(?:ный)?|нержавейка|латунь|латунный|резьбовой|трубный|для труб|ппр|ppr))(?: |$)/u.test(
+        name,
+      );
+    if (pipeTee && [3949, 3887, 3889].includes(leaf.id)) return true;
+    if (leaf.id === 3062 && /^насадка[- ]миксер спиральная(?: |$)/u.test(name)) return true;
+  }
   if (leaf.id === 3088)
     return [title, type].some((value) => washerSeal.test(value.trim().replace(/\s+/gu, " ")));
   if (leaf.id !== 3928 && leaf.id !== 3272) return false;
@@ -543,11 +559,8 @@ for (const c of draftCategories) {
 // Title, observed item and independent AI group must all agree. Rules point
 // to a real leaf, never to a parent department or the appliance a part fits.
 // https://mmarket.kg/product/avtomaticheskii-vykliuchatel-era-simple-mod-03-c16/
-// https://mmarket.kg/product/kran-sharovoi-s-termometrom-priamoi-tebo-vnnar-1-chernaia-babochka/
-// MMarket groups water-line reducers, couplings and tees in this leaf.
 // https://mmarket.kg/product/mufta-perekhodnaia-vnvn-tebo-110-90/
 // https://mmarket.kg/product/mufta-ppr-tebo-razemnaia-vn-rezba-20x1/
-// https://mmarket.kg/product/troinik-pert-kombinirovannyi-nar-rezba-tebo-20x12x20/
 // Require a concrete fitting, its dimensions, and a matching photo family.
 // No classification from the material, bore or the generic word "фитинг" alone.
 const waterFittings: ReadonlyArray<[RegExp, RegExp, RegExp]> = [
@@ -561,16 +574,6 @@ const waterFittings: ReadonlyArray<[RegExp, RegExp, RegExp]> = [
     /^муфта (?:стальная|чугун|нержавейка|латунь) [1-9]\d{1,2}$/u,
     /^муфта$/u,
     /^муфта (?:соединительная(?: для труб)?|резьбовая)$/u,
-  ],
-  [
-    /^тройник (?:сварной|чугун|нержавейка|латунь) [1-9]\d{1,2}(?: [мп]\/[мп]\/[мп])?$/u,
-    /^тройник$/u,
-    /^тройник (?:трубный|резьбовой|для труб)$/u,
-  ],
-  [
-    /^отвод(?: шовный)? [1-9]\d{1,2}(?: россия| иран| китай)?$/u,
-    /^(?:шовный )?отвод$/u,
-    /^отвод для трубопровода$/u,
   ],
   [/^гнутый отвод с длинной резьбой др\/бр [1-9]\d{1,2}$/u, /^гнутый отвод$/u, /^отвод трубы$/u],
   [
@@ -599,11 +602,6 @@ const waterFittings: ReadonlyArray<[RegExp, RegExp, RegExp]> = [
     /^бочонок нержавейка [1-9]\d{1,2}\/[1-9]\d{1,2} [мп]\/[мп]$/u,
     /^бочонок из нержавеющей стали$/u,
     /^резьбовой фитинг$/u,
-  ],
-  [
-    /^футорка (?:желтый|латунь) [1-9]\d{1,2}\/[1-9]\d{0,2}$/u,
-    /^футорка$/u,
-    /^редукционная втулка$/u,
   ],
 ];
 
@@ -687,20 +685,6 @@ const observedFamilies: ReadonlyArray<[RegExp, RegExp, RegExp, number, string]> 
     /^(?:(?:модульный|миниатюрный) )?автоматический выключатель$/u,
     3883,
     "Выключатели",
-  ],
-  [
-    /^(?:(?:кран (?:шаровой |шаровый )?(?:сварной|фланцевый)|сварной кран) [1-9]\d{1,2}(?: (?:россия|китай))?|кран (?:[а-яa-z]{2,15} ){0,2}(?:на стиралку )?[1-9]\d[мп]\/[1-9]\d[мп](?:\/[1-9]\d[мп])?(?: оригинал| эконом)?)$/u,
-    /^(?:кран|сварной кран|шаров[оы]й кран)$/u,
-    /^(?:шаров[оы]й кран|кран шаров[оы]й)$/u,
-    3949,
-    "Комплектующие для смесителей",
-  ],
-  [
-    /^кран кредит [1-9]\d{1,2} (?:оригинал|эконом)$/u,
-    /^(?:кран|шаров[оы]й кран)$/u,
-    /^шаров[оы]й кран$/u,
-    3949,
-    "Комплектующие для смесителей",
   ],
   [
     /^тройник (?:электрический |сетевой )?с заземлением(?: \(прямой\))?(?: [а-яa-z]+){0,3}$/u,
@@ -818,6 +802,11 @@ export function observedApplianceCategory(
 }
 
 export function proposeCatalogCategory(title: string, type: string, hint: string) {
+  const leaf = categoryCandidate(title, type, hint);
+  return leaf && !categoryConflictsWithProduct(leaf, title, type) ? leaf : null;
+}
+
+function categoryCandidate(title: string, type: string, hint: string) {
   const titleKeys = new Set(categoryTerms(title));
   const exactHint = catalogCategoryHint(hint);
   const hintName = exactHint?.name ?? hint;
@@ -904,17 +893,6 @@ export function proposeCatalogCategory(title: string, type: string, hint: string
     /^(?:рабочие перчатки|перчатки рабочие|рабочая перчатка)$/iu.test(hint.trim())
   )
     return catalogCategory("Перчатки и рукавицы", 4575);
-  // MMarket sells inline ball valves under this leaf, including threaded
-  // valves. Require a plumbing connection and the recognized valve type.
-  // https://mmarket.kg/product/kran-sharovoi-s-termometrom-priamoi-tebo-vnnar-1-chernaia-babochka/
-  if (
-    /^кран (?:разъем \d{1,3} \(американка\)|(?:кредит|шаровой|шаровый|водопроводный) \d{1,3}[мп]\/\d{1,3}[мп](?: оригинал| эконом)?)$/u.test(
-      text,
-    ) &&
-    /^кран$/iu.test(type.trim()) &&
-    /^(?:шаров[оы]й кран|кран шаров[оы]й)$/iu.test(hint.trim())
-  )
-    return catalogCategory("Комплектующие для смесителей", 3949);
   const explicit = explicitCategory(text, type);
   // A bare "клей" is also a stationery leaf. A specific construction
   // adhesive in the title and product type takes precedence over that word.

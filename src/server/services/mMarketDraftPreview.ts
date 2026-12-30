@@ -228,11 +228,12 @@ export function previewDraftCatalog(
           if (status.stale) reasons.add("stale");
           if (status.photoCheck) reasons.add("photoCheck");
           // A conflict remains an error for any new branch, changed draft or uncertain identity.
-          // A repeat can keep the original detector mapping only after operator confirmation.
+          // Only a confirmed repeat may preserve a historical detector or plumbing mapping.
+          // Never force a different category or drop a previously sent pair from a full import.
           retainedCategory =
             selectedScope &&
             !!status.categoryConflict &&
-            draft.categoryId === 3928 &&
+            (draft.categoryId === 3928 || draft.categoryId === 3949) &&
             storeIds.length > 0 &&
             storeIds.every((id) => {
               const sentAt = previous.get(productId)?.get(id);

@@ -63,6 +63,10 @@ Open Moderation for the latest completed import or choose the original import in
 
 Choose BAAM on rejected rows. It uses local rules and the existing category catalog, with up to 50 listings per page. Review each variant before applying a replacement cover or category to the selected drafts. Matching file keys are hints, not evidence that a replacement fits every variant. Check ambiguous comments in the individual editor. For deactivations the operator can copy a question containing the affected SKUs. Nothing is sent automatically.
 
+For a category rejection paste four tab-separated columns in the order seller SKU, status, rejection reason, seller category. Use a header for reordered columns. BAAM compares the reported label to the current draft path and the category name stored with that SKU in the selected import. Older receipts without this field display an unknown value. A group warning such as `NO_CATEGORY_V2` does not identify the individual SKU. Verify the assignment with the import number and the exact seller SKU before changing a valid draft.
+
+The [import contract](https://panoramic-hygienic-bdf.notion.site/API-6f949480532b42c586321903529a4532) uses the string `category`. Keep local tree IDs out of the payload. A shared noun or a similar listing does not justify treating a welded valve as a mixer accessory or a pipe tee as an electrical splitter. Preserve previously exported, unchanged mixer-accessory assignments only with explicit review of the exact existing branch set.
+
 Saving requires a matching import, organization, product ID, current SKU and draft revision. Conflicting or stale selections roll back together. Recheck the edited drafts, including photo review. Saving a draft neither removes previous photos in the seller portal nor changes the moderation decision.
 
 ### Offline release checks

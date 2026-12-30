@@ -115,6 +115,12 @@ describeDb("MMarket private drafts", () => {
       data: { photoUrl: "https://example.org/old.jpg" },
     });
     await api.create(ids);
+    const body = {
+      success: true,
+      import_log_id: 7,
+      import_status_url: "/api/crm/products/import-logs/7/",
+    };
+    const exported = { productId: product.id, sku: product.sku, status: "exported" };
     const job = await prisma.mMarketExportJob.create({
       data: {
         orgId: org.id,
@@ -124,20 +130,31 @@ describeDb("MMarket private drafts", () => {
         requestedById: adminUser.id,
         payloadStatsJson: { catalogStoreIds: [store.id], productCount: 1 },
         responseJson: {
-          body: {
-            success: true,
-            import_log_id: 7,
-            import_status_url: "/api/crm/products/import-logs/7/",
-          },
-          productResults: [{ productId: product.id, sku: product.sku, status: "exported" }],
+          body,
+          productResults: [exported],
+        },
+      },
+    });
+    const legacy = await snapshot();
+    const input = { jobId: job.id, skus: [product.sku] };
+    await expect(api.reviewModeration({ ...input, skus: ["not-in-receipt"] })).rejects.toThrow();
+    await expect(api.reviewModeration({ ...input, jobId: "foreign" })).rejects.toThrow();
+    expect((await api.reviewModeration(input))[0].sentCategory).toBeNull();
+    expect(await snapshot()).toEqual(legacy);
+    await prisma.mMarketExportJob.update({
+      where: { id: job.id },
+      data: {
+        responseJson: {
+          body,
+          productResults: [{ ...exported, sentCategory: "Насадки для электроинструмента" }],
         },
       },
     });
     const before = await snapshot();
-    const input = { jobId: job.id, skus: [product.sku] };
-    await expect(api.reviewModeration({ ...input, skus: ["not-in-receipt"] })).rejects.toThrow();
-    await expect(api.reviewModeration({ ...input, jobId: "foreign" })).rejects.toThrow();
-    const [{ sku, revision, fingerprint }] = await api.reviewModeration(input);
+    const [{ sku, revision, fingerprint, sentCategory, categoryName }] =
+      await api.reviewModeration(input);
+    expect(sentCategory).toBe("Насадки для электроинструмента");
+    expect(categoryName).not.toBe(sentCategory);
     const request = {
       jobId: job.id,
       targets: [{ sku, revision, fingerprint }],
@@ -376,7 +393,7 @@ describeDb("MMarket private drafts", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it("classifies by the stored type on the first replay even when the photo type is more specific", async () => {
+  it("does not infer a mixer accessory from a ball valve photo on replay", async () => {
     const { api, ids, product } = await setup();
     const productId = product.id;
     await prisma.product.update({
@@ -424,7 +441,7 @@ describeDb("MMarket private drafts", () => {
       updated: 1,
     });
     const item = await api.get({ productId });
-    expect(item.categoryOption?.id).toBe(3949);
+    expect(item.categoryOption?.id).toBeUndefined();
     expect(item.content.type).toBe("Кран");
     expect(await api.prepare({ targets: [{ productId, revision: item.revision }] })).toMatchObject({
       updated: 0,

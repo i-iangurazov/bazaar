@@ -169,6 +169,11 @@ export function compareModerationPaste(text: string, skus: string[]) {
     const statuses = cells.filter((c) => statusOf(c) !== "unknown");
     if (statuses.length !== 1 || ids.length !== 1 || ids[0] === statuses[0])
       throw new MMarketCsvError("invalid_moderation", "row", i + 1);
+    // Only the documented four-column order is positional. Never guess from a wider row.
+    if (cells.length === 4 && cells[0] === ids[0] && cells[1] === statuses[0]) {
+      const category = /\p{L}/u.test(cells[3]) ? cells[3] : "";
+      return [ids[0], statuses[0], cells[2], category].map(quote).join("\t");
+    }
     const rest = cells.filter((c) => c !== ids[0] && c !== statuses[0] && c);
     const reason =
       rest.length === 1
@@ -176,9 +181,9 @@ export function compareModerationPaste(text: string, skus: string[]) {
         : (rest.find((c) =>
             /водян\p{L}* знак|наложенный логотип|текст карточки относится|watermark/iu.test(c),
           ) ?? "");
-    return [ids[0], statuses[0], reason].map(quote).join("\t");
+    return [ids[0], statuses[0], reason, ""].map(quote).join("\t");
   });
-  return compareMMarketModerationCsv(["sku\tstatus\treason", ...rows].join("\n"), skus);
+  return compareMMarketModerationCsv(["sku\tstatus\treason\tcategory", ...rows].join("\n"), skus);
 }
 
 // Explicit manual fallback for a seller who can only copy SKUs from a filtered view.

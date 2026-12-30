@@ -11,6 +11,30 @@ export function moderationTopic(reason: string | null) {
   return photo === category ? "other" : photo ? "photo" : "category";
 }
 
+const categoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+
+export function categoryMismatch(
+  item: { categoryName: string; sentCategory: string | null },
+  reported?: string,
+) {
+  const reference = item.sentCategory || item.categoryName;
+  return !!(reported && reference && categoryKey(reported) !== categoryKey(reference));
+}
+
+// Compare category labels only. The seller report cannot prove a tree ID or replace a draft.
+export function categoryAdvice(
+  item: { categoryName: string; categoryConflict: boolean; sentCategory: string | null },
+  reported?: string,
+) {
+  if (item.categoryConflict) return "reviewDraft";
+  if (item.sentCategory && categoryKey(item.sentCategory) !== categoryKey(item.categoryName))
+    return "draftChanged";
+  if (!reported) return "missingReport";
+  if (categoryMismatch(item, reported))
+    return item.sentCategory ? "reviewMapping" : "unknownMapping";
+  return "categoryHint";
+}
+
 export const moderationBatchSize = 50;
 const sku = z.string().min(1).max(200);
 const jobId = z.string().min(1).max(128);

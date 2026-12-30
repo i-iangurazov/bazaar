@@ -19,7 +19,12 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { InventoryProductThumbnail } from "@/components/inventory/inventory-line-presentation";
-import { moderationTopic, moderationBatchSize } from "@/lib/baamModeration";
+import {
+  moderationTopic,
+  moderationBatchSize,
+  categoryAdvice,
+  categoryMismatch,
+} from "@/lib/baamModeration";
 import { productPhotoAccept } from "@/lib/productImageUpload";
 import { trpc } from "@/lib/trpc";
 import type { reviewModerationDrafts } from "@/server/services/mMarketDrafts";
@@ -30,7 +35,12 @@ type Item = Awaited<ReturnType<typeof reviewModerationDrafts>>[number];
 type Decision = { sku: string; reason: string | null; category?: string };
 type Topic = ReturnType<typeof moderationTopic>;
 type Group = { topic: Topic; items: Item[] };
-type Props = { jobId: string; rows: Decision[]; onSaved: (skus: string[]) => void };
+type Props = {
+  importLogId?: number;
+  jobId: string;
+  rows: Decision[];
+  onSaved: (skus: string[]) => void;
+};
 
 function thumb(url: string | null) {
   return (
@@ -40,7 +50,7 @@ function thumb(url: string | null) {
     />
   );
 }
-export function ModerationAssistant({ jobId, rows, onSaved }: Props) {
+export function ModerationAssistant({ jobId, importLogId, rows, onSaved }: Props) {
   const t = useTranslations("mMarketSettings.repair");
   const [page, setPage] = useState(0);
   const [group, setGroup] = useState<Group>();
@@ -55,7 +65,15 @@ export function ModerationAssistant({ jobId, rows, onSaved }: Props) {
       topic === "photo"
         ? "photo:" + (item.coverKey ?? item.sku)
         : topic === "category"
-          ? JSON.stringify([topic, item.kind, item.category, item.suggestion?.id, row.category])
+          ? JSON.stringify([
+              topic,
+              item.kind,
+              item.category,
+              item.categoryConflict,
+              item.sentCategory,
+              item.suggestion?.id,
+              row.category,
+            ])
           : topic;
     if (!groups.has(key)) groups.set(key, { topic, items: [] });
     groups.get(key)!.items.push(item);
@@ -141,6 +159,7 @@ export function ModerationAssistant({ jobId, rows, onSaved }: Props) {
       {group ? (
         <RepairGroup
           group={group}
+          importLogId={importLogId}
           jobId={jobId}
           decisions={decisions}
           close={(retry) => {
@@ -161,12 +180,14 @@ export function ModerationAssistant({ jobId, rows, onSaved }: Props) {
 }
 function RepairGroup({
   group,
+  importLogId,
   jobId,
   decisions,
   close,
   saved,
 }: {
   group: Group;
+  importLogId?: number;
   jobId: string;
   decisions: Map<string, Decision>;
   close: (retry?: boolean) => void;
@@ -191,7 +212,25 @@ function RepairGroup({
   const repair = trpc.mMarket.drafts.repairModeration.useMutation({ retry: false });
   const busy = uploading || repair.isLoading;
   const first = items[0];
+  const remote = decisions.get(first.sku)?.category;
+  const sent = first.sentCategory || t("unrecorded");
   const targets = items.filter((item) => selected.includes(item.sku));
+  const differences = new Map<string, { origin: string; reported: string; skus: string[] }>();
+  let differenceCount = 0;
+  if (topic !== "category") {
+    for (const item of preview ? targets : items) {
+      const reported = decisions.get(item.sku)?.category;
+      if (!reported || !categoryMismatch(item, reported)) continue;
+      const origin = t(item.sentCategory ? "sent" : "current", {
+        value: item.sentCategory || item.categoryName,
+      });
+      const key = JSON.stringify([origin, reported]);
+      const group = differences.get(key) ?? { origin, reported, skus: [] };
+      group.skus.push(item.sku);
+      differences.set(key, group);
+      differenceCount++;
+    }
+  }
   const canChoose = (item: Item) =>
     !item.locked &&
     (topic === "photo" ? !!item.cover : topic === "category" && item.categoryId !== category?.id);
@@ -252,7 +291,7 @@ function RepairGroup({
                 : topic === "photo"
                   ? "photoHint"
                   : topic === "category"
-                    ? "categoryHint"
+                    ? categoryAdvice(first, remote)
                     : "otherHint",
             )}
           </DialogDescription>
@@ -330,9 +369,8 @@ function RepairGroup({
           {topic === "category" ? (
             <div className="space-y-2">
               <p>{t("current", { value: first.category || "…" })}</p>
-              {decisions.get(first.sku)?.category ? (
-                <p>{t("remote", { value: decisions.get(first.sku)!.category! })}</p>
-              ) : null}
+              <p className="text-muted-foreground">{t("sent", { value: sent })}</p>
+              {remote ? <p>{t("remote", { value: remote })}</p> : null}
               {category ? (
                 <p className="font-medium text-primary">
                   {t("proposed", { value: category.path })}
@@ -363,7 +401,9 @@ function RepairGroup({
                       value={t("categoryRequest", {
                         items: items.map((i) => i.sku + " (" + i.name + ")").join(", "),
                         path: first.category || "…",
-                        remote: decisions.get(first.sku)?.category || "—",
+                        remote: remote || "—",
+                        sent,
+                        receipt: String(importLogId ?? "—"),
                       })}
                     />
                   </details>
@@ -390,6 +430,22 @@ function RepairGroup({
               />
               {t("select", { count: eligible.length })}
             </label>
+          ) : null}
+          {differenceCount ? (
+            <details>
+              <summary className="cursor-pointer text-primary">
+                {t("alsoCheck", { count: differenceCount })}
+              </summary>
+              <ul className="divide-y divide-border">
+                {[...differences.entries()].map(([key, difference]) => (
+                  <li key={key} className="py-2">
+                    <p>{difference.origin}</p>
+                    <p>{t("remote", { value: difference.reported })}</p>
+                    <p className="text-xs text-muted-foreground">{difference.skus.join(", ")}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
           ) : null}
           <ul className="divide-y divide-border">
             {(preview ? targets : items).map((item) => (

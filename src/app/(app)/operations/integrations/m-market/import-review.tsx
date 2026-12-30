@@ -195,11 +195,13 @@ const states: MMarketModerationStatus[] = [
 ];
 export function Moderation({
   skus,
+  importLogId,
   jobId,
   onFind,
 }: {
   skus: string[] | null;
   jobId?: string;
+  importLogId?: number;
   onFind: (sku: string) => void;
 }) {
   const t = useTranslations("mMarketSettings.review");
@@ -406,6 +408,7 @@ export function Moderation({
               {jobId && filter === "rejected" && remaining.length ? (
                 <ModerationAssistant
                   rows={remaining}
+                  importLogId={importLogId}
                   jobId={jobId}
                   onSaved={(ids) => setEdited((prev) => [...new Set([...prev, ...ids])])}
                 />
@@ -538,6 +541,7 @@ export function ImportReview({
                   jobId={canLookup ? jobId : undefined}
                   key={jobId}
                   onFind={onFind}
+                  importLogId={data?.importLogId}
                   skus={data?.exportedSkus ?? null}
                 />
               </div>

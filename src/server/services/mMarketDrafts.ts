@@ -2004,6 +2004,7 @@ export async function reviewModerationDrafts(
   pairs: Map<string, string> | null,
   skus: string[],
   repair?: z.infer<typeof moderationRepair>,
+  sentCategories?: ReadonlyMap<string, string>,
 ) {
   const ids = skus.map((sku) => {
     const id = pairs?.get(sku);
@@ -2057,6 +2058,9 @@ export async function reviewModerationDrafts(
           fingerprint,
           locked,
           category: current?.path ?? draft.category,
+          categoryName: current?.name ?? draft.category,
+          categoryConflict: !!current && categoryConflictsWithProduct(current, name, draft.type),
+          sentCategory: sentCategories?.get(source.sku) ?? null,
           categoryId: current?.id ?? null,
           suggestion,
           cover,

@@ -1,5 +1,5 @@
 import { MMARKET_MODERATION_MAX_ROWS, validMMarketReceiptSku } from "@/lib/mMarketModeration";
-import { projectMMarketReceipt, receiptCount } from "@/lib/mMarketReceipt";
+import { mMarketProviderLabel, projectMMarketReceipt, receiptCount } from "@/lib/mMarketReceipt";
 import type { MMarketSellerSnapshot } from "@/lib/mMarketSeller";
 import {
   compareSellerCoverage,
@@ -2136,6 +2136,7 @@ export async function readMMarketImportIdentity(
   organizationId: string,
   jobId: string,
   accessibleStoreIds?: string[] | null,
+  reviewSkus: readonly string[] = [],
 ) {
   if (accessibleStoreIds && !accessibleStoreIds.length) return null;
   const scope = historyScope(accessibleStoreIds);
@@ -2153,7 +2154,8 @@ export async function readMMarketImportIdentity(
       "payloadStatsJson"->'catalogStoreIds' AS "storeIds",
       "payloadStatsJson"->'productCount' AS "productCount",
       CASE WHEN jsonb_typeof("responseJson"->'productResults') = 'array' THEN (
-        SELECT jsonb_agg(jsonb_build_array(items.item->'productId', items.item->'sku'))
+        SELECT jsonb_agg(jsonb_build_array(items.item->'productId', items.item->'sku',
+          CASE WHEN items.item->>'sku' = ANY(${reviewSkus}::text[]) THEN items.item->'sentCategory' END))
         FROM (
           SELECT item FROM jsonb_array_elements("responseJson"->'productResults') AS entries(item)
           WHERE item->>'status' = 'exported' LIMIT ${MMARKET_MODERATION_MAX_ROWS + 1}
@@ -2171,7 +2173,15 @@ export async function readMMarketImportIdentity(
     return null;
   const receipt = projectMMarketReceipt(row.body, row.environment);
   if (!receipt) return null;
-  return { receipt, pairs: await getExportedPairs(organizationId, row) };
+  const pairs = await getExportedPairs(organizationId, row);
+  const sentCategories = new Map<string, string>();
+  if (pairs && reviewSkus.length && Array.isArray(row.exported)) {
+    for (const [id, sku, raw] of row.exported) {
+      const label = typeof raw === "string" ? mMarketProviderLabel(raw) : null;
+      if (label && pairs.get(sku) === id) sentCategories.set(sku, label);
+    }
+  }
+  return { receipt, pairs, sentCategories };
 }
 
 export async function getMMarketImportReceipt(
@@ -2644,6 +2654,8 @@ export const runMMarketExportJob = async (
     });
 
     const exportedAt = new Date();
+    // Snapshot the actual wire value. A later draft or seller assignment may differ.
+    const categories = new Map(plan.payload.products.map(({ sku, category }) => [sku, category]));
     const sentSkus = new Map(plan.identities.map(({ productId, sku }) => [productId, sku]));
     const productResults = [
       ...plan.preflight.failedProducts.map((product) => ({
@@ -2656,6 +2668,7 @@ export const runMMarketExportJob = async (
       ...plan.exportedProductIds.map((productId) => ({
         productId,
         sku: sentSkus.get(productId) ?? null,
+        sentCategory: categories.get(sentSkus.get(productId) ?? "") ?? null,
         name: null,
         status: "exported",
         reason: null,

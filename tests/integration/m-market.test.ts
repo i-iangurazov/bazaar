@@ -22,6 +22,7 @@ import {
   listMMarketExportJobs,
   getMMarketExportJob,
   getMMarketImportReceipt,
+  readMMarketImportIdentity,
   listMMarketProducts,
   requestMMarketExport as queueCatalog,
   runMMarketExportJob,
@@ -1352,7 +1353,21 @@ describeDb("m-market integration", () => {
       where: { orgId: org.id, productId: product.id },
     });
     expect(ledger.lastExportedAt).toEqual(completed.finishedAt);
+    const wire = JSON.parse(String(provider.mock.calls[0][1].body)).products[0];
+    expect(wire.category).toEqual(content.category);
+    expect(wire).not.toHaveProperty("category_id");
+    expect(wire).not.toHaveProperty("sentCategory");
+    const identity = await readMMarketImportIdentity(
+      org.id,
+      first.job.id,
+      [store.id],
+      [product.sku],
+    );
+    const other = await readMMarketImportIdentity(org.id, first.job.id, [store.id], ["unrelated"]);
+    expect(other?.sentCategories.size).toBe(0);
+    expect(identity?.sentCategories.get(product.sku)).toBe(wire.category);
     const receipt = await getMMarketImportReceipt(org.id, first.job.id, [store.id]);
+    expect(receipt).not.toHaveProperty("sentCategories");
     expect(receipt).toMatchObject({
       importLogId: 181,
       warningCount: 1,
