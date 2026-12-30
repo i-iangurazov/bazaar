@@ -1,0 +1,16 @@
+{
+  "currentRelease": "1.0.2",
+  "releases": [
+    {
+      "version": "1.0.2",
+      "updateTo": {
+        "version": "1.0.2",
+        "size": 119623142,
+        "sha256": "aefde9e818ab593ba285328a1457d8e566aec92f73ee9693b7a93d760b79d4d5",
+        "url": "https://github.com/i-iangurazov/bazaar/releases/download/bazaar-apps-1.0.2/Bazaar-1.0.2-arm64.zip",
+        "name": "Bazaar 1.0.2",
+        "pub_date": "2026-12-30T09:55:53.830Z"
+      }
+    }
+  ]
+}

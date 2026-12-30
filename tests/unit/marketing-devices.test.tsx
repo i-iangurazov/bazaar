@@ -57,29 +57,29 @@ describe("direct downloads", () => {
     [
       "macOS",
       "NEXT_PUBLIC_BAZAAR_MACOS_BUILD",
-      "1.0.1-arm64",
-      "118479555",
+      "1.0.2-arm64",
+      "118479279",
       "application/x-apple-diskimage",
       t.dmg,
-      "/downloads/Bazaar-1.0.1-arm64.dmg",
+      "/downloads/Bazaar-1.0.2-arm64.dmg",
     ],
     [
       "Windows",
       "NEXT_PUBLIC_BAZAAR_WINDOWS_BUILD",
-      "1.0.1-x64-unsigned",
-      "116091674",
+      "1.0.2-x64-unsigned",
+      "116051366",
       "application/x-msdownload",
       t.exe,
-      "/downloads/Bazaar-1.0.1-x64.exe",
+      "/downloads/Bazaar-1.0.2-x64.exe",
     ],
     [
       "Android",
       "NEXT_PUBLIC_BAZAAR_ANDROID_BUILD",
-      "1.0.1-6",
-      "25988817",
+      "1.0.2-7",
+      "25994381",
       "application/vnd.android.package-archive",
       t.apk,
-      "/downloads/Bazaar-1.0.1-6.apk",
+      "/downloads/Bazaar-1.0.2-7.apk",
     ],
   ])(
     "only offers the selected, staged %s package",
@@ -109,10 +109,10 @@ describe("direct downloads", () => {
 
   it.each([
     response("0"),
-    response("116091674", "text/html"),
-    response("116091674", "application/octet-stream", 404),
+    response("116051366", "text/html"),
+    response("116051366", "application/octet-stream", 404),
   ])("keeps browser installation available for a missing or invalid file", async (reply) => {
-    vi.stubEnv("NEXT_PUBLIC_BAZAAR_WINDOWS_BUILD", "1.0.1-x64-unsigned");
+    vi.stubEnv("NEXT_PUBLIC_BAZAAR_WINDOWS_BUILD", "1.0.2-x64-unsigned");
     const request = vi.fn().mockResolvedValue(reply);
     vi.stubGlobal("fetch", request);
     render(<InstallBazaar locale="ru" />);

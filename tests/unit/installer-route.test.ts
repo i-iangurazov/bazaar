@@ -14,7 +14,7 @@ it.each(Object.values(installers))(
   async (file) => {
     const filename = file.path.slice("/downloads/".length);
     const url =
-      "https://github.com/i-iangurazov/bazaar/releases/download/bazaar-apps-1.0.1/" + filename;
+      "https://github.com/i-iangurazov/bazaar/releases/download/bazaar-apps-1.0.2/" + filename;
     const read = vi.fn().mockResolvedValue(
       new Response(null, {
         headers: { "content-length": file.size, "content-type": "application/octet-stream" },
@@ -42,7 +42,7 @@ it("refuses unlisted filenames before any network access", async () => {
 });
 
 it("fails closed for incomplete assets, HTML and network failures", async () => {
-  const file = context("Bazaar-1.0.1-x64.exe");
+  const file = context("Bazaar-1.0.2-x64.exe");
   vi.stubGlobal(
     "fetch",
     vi
@@ -60,4 +60,23 @@ it("fails closed for incomplete assets, HTML and network failures", async () => 
       .mockRejectedValueOnce(new Error("offline")),
   );
   for (let i = 0; i < 3; i++) expect((await HEAD(request, file)).status).toBe(503);
+});
+
+it("keeps the public update feeds and installer links on the same release", async () => {
+  const { default: android } = await import("../../public/updates/android.json");
+  const { default: windows } = await import("../../public/updates/windows.json");
+  const { default: mac } = await import("../../public/updates/macos.json");
+  const version = mac.currentRelease;
+  const release = mac.releases.find((item) => item.version === version);
+  expect(release?.updateTo.url).toBe(
+    "https://github.com/i-iangurazov/bazaar/releases/download/" +
+      `bazaar-apps-${version}/Bazaar-${version}-arm64.zip`,
+  );
+  expect(installers.macOS.path).toBe(`/downloads/Bazaar-${version}-arm64.dmg`);
+  expect(windows.version).toBe(version);
+  expect(installers.Windows.path).toBe(`/downloads/Bazaar-${version}-x64.exe`);
+  expect(installers.Windows.size).toBe(String(windows.size));
+  expect(android.version).toBe(version);
+  expect(installers.Android.path).toBe(`/downloads/Bazaar-${version}-${android.build}.apk`);
+  expect(installers.Android.size).toBe(String(android.size));
 });

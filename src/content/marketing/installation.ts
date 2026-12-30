@@ -9,7 +9,7 @@ const installation = {
     open: "Открыть Bazaar",
     store: "Открыть в App Store",
     files: {
-      Android: "Android · 1.0.1 · 25 МБ",
+      Android: "Android · 1.0.2 · 25 МБ",
       macOS: "Apple silicon · macOS 13+ · 113 МБ",
       Windows: "Windows x64 · 111 МБ",
     },
@@ -29,7 +29,7 @@ const installation = {
     open: "Bazaar’ды ачуу",
     store: "App Store’дон ачуу",
     files: {
-      Android: "Android · 1.0.1 · 25 МБ",
+      Android: "Android · 1.0.2 · 25 МБ",
       macOS: "Apple silicon · macOS 13+ · 113 МБ",
       Windows: "Windows x64 · 111 МБ",
     },
@@ -51,7 +51,7 @@ const installation = {
     open: "Open Bazaar",
     store: "View on the App Store",
     files: {
-      Android: "Android · 1.0.1 · 25 MB",
+      Android: "Android · 1.0.2 · 25 MB",
       macOS: "Apple silicon · macOS 13+ · 113 MB",
       Windows: "Windows x64 · 111 MB",
     },

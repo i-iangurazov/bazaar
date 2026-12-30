@@ -4,8 +4,8 @@ The localized installation section is available at `/#download`, `/kg#download` 
 
 - Browser installation is available on the current device when its browser provides a prompt. Otherwise, show browser-specific instructions. For iPhone, use the public [Bazaar listing](https://apps.apple.com/kg/app/bazaar-pos/id6833508529).
 - The installation section uses verified GitHub release assets via /downloads/. Only known filenames are accepted. A failed availability check falls back to browser installation. Set a platform build variable to "off" before building to disable its link. Keep binaries outside Git.
-- Android uses NEXT_PUBLIC_BAZAAR_ANDROID_BUILD=1.0.1-6 (Bazaar-1.0.1-6.apk).
-- Before public activation, verify the signature and checksum of the actual download. For build 6 the SHA-256 is `922a4eb56dfa2d392d7536ce5bf8c0defc8f020b829b94d40673c23b2dbef8d3`. A future build needs its own filename, size, display text and release verification. Never publish a test package. Hosting and distribution require separate authorization.
+- Android uses NEXT_PUBLIC_BAZAAR_ANDROID_BUILD=1.0.2-7 (Bazaar-1.0.2-7.apk).
+- Before public activation, verify the signature and checksum of the actual download. For build 7 the SHA-256 is `ade76d864ffd59bf75cf65aabe3f8e49e6479bee73a9009910c4982983523807`. A future build needs its own filename, size, display text and release verification. Never publish a test package. Hosting and distribution require separate authorization.
 - The website and each hosted shell need a connection. Browser installation and desktop packaging do not accelerate database calls. Measure launch, login, cold catalogue, sale, printing and return with matched accounts, devices and network before making speed claims.
 
 ## Desktop
@@ -22,14 +22,14 @@ Run `bash desktop/verify-macos.sh /path/to/Bazaar.dmg "$EXPECTED_APPLE_TEAM_ID"`
 
 ### Staging the desktop downloads
 
-The listed builds are enabled by default. Publish the assets on the public bazaar-apps-1.0.1 release before enabling links. Confirm the size, content type and SHA-256 of the file actually served. Each platform checks only its active link. Failed requests leave the browser option available.
+The listed builds are enabled by default. Publish the assets on the public bazaar-apps-1.0.2 release before enabling links. Confirm the size, content type and SHA-256 of the file actually served. Each platform checks only its active link. Failed requests leave the browser option available.
 
 | Build variable and value | Release filename | SHA-256 |
 | --- | --- | --- |
-| `NEXT_PUBLIC_BAZAAR_MACOS_BUILD=1.0.1-arm64` | `Bazaar-1.0.1-arm64.dmg` | `943bc7756678b024d897aaec1016c197bb3b93f19e91895cd72e69721288fe3f` |
-| `NEXT_PUBLIC_BAZAAR_WINDOWS_BUILD=1.0.1-x64-unsigned` | `Bazaar-1.0.1-x64.exe` | `32b44b662bdd45e6ae827184abe65dfb0263a35610c914bde61bb85306d2e272` |
+| `NEXT_PUBLIC_BAZAAR_MACOS_BUILD=1.0.2-arm64` | `Bazaar-1.0.2-arm64.dmg` | `4ed0460dfb645a1a5515352347083a7bf550c8fbe4af8dcd6ff9617e75aee3c1` |
+| `NEXT_PUBLIC_BAZAAR_WINDOWS_BUILD=1.0.2-x64-unsigned` | `Bazaar-1.0.2-x64.exe` | `4ad2764595f345c9e084b83b9b87235835e86e3fd7142c82ce77fe44114f95ab` |
 
-Use only the stapled DMG. Windows 1.0.1 is distributed unsigned. Real Windows installation and upgrade checks are pending with the owner. Keep all binaries outside Git.
+Use only the stapled DMG. Windows 1.0.2 is distributed unsigned. Real Windows installation and upgrade checks are pending with the owner. Keep all binaries outside Git.
 
 ## Android direct APK
 

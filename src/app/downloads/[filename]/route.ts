@@ -1,6 +1,6 @@
 import { installers } from "@/lib/installers";
 
-const origin = "https://github.com/i-iangurazov/bazaar/releases/download/bazaar-apps-1.0.1/";
+const origin = "https://github.com/i-iangurazov/bazaar/releases/download/bazaar-apps-1.0.2/";
 type Context = { params: Promise<{ filename: string }> };
 
 async function asset({ params }: Context) {
