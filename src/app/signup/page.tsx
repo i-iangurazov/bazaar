@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { AuthFrame } from "@/components/auth-frame";
+import { useMemo, useState } from "react";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useLocaleChange } from "@/hooks/use-locale-change";
 import { useRouter } from "next/navigation";
@@ -8,9 +9,7 @@ import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import { z } from "zod";
 
-import { AuthBrand } from "@/components/auth-brand";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import {
@@ -21,7 +20,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { FormStack } from "@/components/form-layout";
 import { QueryErrorState } from "@/components/query-error-state";
 import { useToast } from "@/components/ui/toast";
@@ -30,7 +28,11 @@ import { trpc } from "@/lib/trpc";
 import { translateError } from "@/lib/translateError";
 import { TRIAL_DAYS } from "@/lib/billing/trial";
 import { moveToNextAuthField } from "@/lib/native/mobileKeyboard";
-import { replaceAfterMarketingSuccess, trackMarketingEvent, trackSignupBeforeNavigation } from "@/lib/marketingAnalytics";
+import {
+  replaceAfterMarketingSuccess,
+  trackMarketingEvent,
+  trackSignupBeforeNavigation,
+} from "@/lib/marketingAnalytics";
 import { trackMetaSignupBeforeNavigation } from "@/lib/metaMarketing";
 
 type RequestValues = {
@@ -43,29 +45,6 @@ type SignupValues = {
   password: string;
   name: string;
   preferredLocale: Locale;
-};
-
-const SignupFrame = ({ children }: { children: ReactNode }) => {
-  const t = useTranslations("signup");
-
-  return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center">
-        <AuthBrand />
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <Link
-          href="/login"
-          className="inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:text-primary/80"
-        >
-          {t("backToLogin")}
-        </Link>
-        <LanguageSwitcher />
-      </div>
-      {/* Reserve the open-signup form's space while its mode is loading. */}
-      <div className="min-h-[30rem] sm:min-h-[31rem]">{children}</div>
-    </div>
-  );
 };
 
 const SignupPage = () => {
@@ -159,7 +138,8 @@ const SignupPage = () => {
       // Resuming an existing registration must not create another conversion.
       // Run alongside locale persistence, then wait only at the document boundary.
       const measurement = result.accountCreated
-        ? Promise.all([trackSignupBeforeNavigation(), trackMetaSignupBeforeNavigation()]) : undefined;
+        ? Promise.all([trackSignupBeforeNavigation(), trackMetaSignupBeforeNavigation()])
+        : undefined;
       setFormError(null);
       if (result.nextPath) {
         setRedirectingToBusiness(true);
@@ -171,7 +151,7 @@ const SignupPage = () => {
           });
         } finally {
           await measurement;
-          replaceAfterMarketingSuccess(result.nextPath, path => router.replace(path));
+          replaceAfterMarketingSuccess(result.nextPath, (path) => router.replace(path));
         }
         return;
       }
@@ -196,7 +176,7 @@ const SignupPage = () => {
         return;
       }
       await measurement;
-      replaceAfterMarketingSuccess("/login", path => router.replace(path));
+      replaceAfterMarketingSuccess("/login", (path) => router.replace(path));
     },
     onError: (error) => {
       setRedirectingToBusiness(false);
@@ -233,46 +213,37 @@ const SignupPage = () => {
 
   if (modeQuery.isLoading || redirectingToBusiness) {
     return (
-      <SignupFrame>
-        <Card className="min-h-[30rem] sm:min-h-[31rem]" aria-busy="true">
-          <CardHeader>
-            <CardTitle>{t("title")}</CardTitle>
-          </CardHeader>
-          <CardContent
-            role="status"
-            className="flex items-center gap-2 text-sm text-muted-foreground"
-          >
+      <AuthFrame backLabel={t("backToLogin")}>
+        <div className="min-h-[30rem] sm:min-h-[31rem]" aria-busy="true">
+          <h1>{t("title")}</h1>
+          <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner className="h-4 w-4" />
             {tCommon("loading")}
-          </CardContent>
-        </Card>
-      </SignupFrame>
+          </div>
+        </div>
+      </AuthFrame>
     );
   }
 
   if (modeQuery.error && !mode) {
     return (
-      <SignupFrame>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("title")}</CardTitle>
-          </CardHeader>
-          <CardContent>
+      <AuthFrame backLabel={t("backToLogin")}>
+        <div>
+          <h1>{t("title")}</h1>
+          <div>
             <QueryErrorState onRetry={() => void modeQuery.refetch()} />
-          </CardContent>
-        </Card>
-      </SignupFrame>
+          </div>
+        </div>
+      </AuthFrame>
     );
   }
 
   if (submitted) {
     return (
-      <SignupFrame>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("submittedTitle")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2 text-sm text-muted-foreground">
+      <AuthFrame backLabel={t("backToLogin")}>
+        <div>
+          <h1>{t("submittedTitle")}</h1>
+          <div className="space-y-2 text-sm text-muted-foreground">
             <p>
               {mode === "open"
                 ? emailDeliveryFailed
@@ -280,25 +251,30 @@ const SignupPage = () => {
                   : t("submittedVerify")
                 : t("submittedRequest")}
             </p>
-          </CardContent>
-        </Card>
-      </SignupFrame>
+          </div>
+        </div>
+      </AuthFrame>
     );
   }
 
   return (
-    <SignupFrame>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("title")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
+    <AuthFrame backLabel={t("backToLogin")}>
+      <div>
+        <h1>{t("title")}</h1>
+        <div className="space-y-3">
           {mode === "open" ? (
-            <p className="rounded-md bg-secondary p-3 text-sm text-muted-foreground" data-trial-offer>
-              {t(modeQuery.data?.trialPreviewEnabled ? "trialOffer" : "trialStandardOffer", { days: TRIAL_DAYS })}
+            <p
+              className="rounded-md bg-secondary p-3 text-sm text-muted-foreground"
+              data-trial-offer
+            >
+              {t(modeQuery.data?.trialPreviewEnabled ? "trialOffer" : "trialStandardOffer", {
+                days: TRIAL_DAYS,
+              })}
             </p>
           ) : null}
-          {formError ? <p className="text-sm font-medium text-danger">{translateError(tErrors, formError)}</p> : null}
+          {formError ? (
+            <p className="text-sm font-medium text-danger">{translateError(tErrors, formError)}</p>
+          ) : null}
           {mode === "invite_only" ? (
             <form onSubmit={handleRequestSubmit} onKeyDown={moveToNextAuthField}>
               <FormStack>
@@ -348,7 +324,12 @@ const SignupPage = () => {
                     <p className="text-xs font-medium text-danger">{requestFieldErrors.orgName}</p>
                   ) : null}
                 </div>
-                <Button type="submit" data-mobile-keyboard-submit className="w-full" disabled={requestMutation.isLoading}>
+                <Button
+                  type="submit"
+                  data-mobile-keyboard-submit
+                  className="w-full"
+                  disabled={requestMutation.isLoading}
+                >
                   {requestMutation.isLoading ? tCommon("loading") : t("requestAccess")}
                 </Button>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -468,16 +449,21 @@ const SignupPage = () => {
                     </p>
                   ) : null}
                 </div>
-                <Button type="submit" data-mobile-keyboard-submit className="w-full" disabled={!hydrated || signupMutation.isLoading}>
+                <Button
+                  type="submit"
+                  data-mobile-keyboard-submit
+                  className="w-full"
+                  disabled={!hydrated || signupMutation.isLoading}
+                >
                   {signupMutation.isLoading ? <Spinner className="h-4 w-4" /> : null}
                   {signupMutation.isLoading ? tCommon("loading") : t("createAccount")}
                 </Button>
               </FormStack>
             </form>
           )}
-        </CardContent>
-      </Card>
-    </SignupFrame>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

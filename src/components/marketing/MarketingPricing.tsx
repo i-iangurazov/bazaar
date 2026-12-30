@@ -1,15 +1,26 @@
-import Link from "next/link";
+import { PlanChoices } from "./PlanChoices";
+import { Check, Minus, Plus } from "lucide-react";
+import { PlanMark } from "./PlanMark";
 import { TRIAL_DAYS } from "@/lib/billing/trial";
 
 import { PLAN_FEATURE_CODES } from "@/lib/billing/plans";
-import { ADDITIONAL_STORE_CAPS, subscriptionPrice } from "@/lib/billing/subscriptionPricing";
+import {
+  ADDITIONAL_STORE_CAPS,
+  EXTRA_MONTHLY_PRICES_MINOR,
+  SUBSCRIPTION_MONTHS,
+  discountBasisPoints,
+  subscriptionPrice,
+} from "@/lib/billing/subscriptionPricing";
 import { formatNumber } from "@/lib/i18nFormat";
 import type { BillingTranslator } from "@/lib/i18n/billingTranslator";
 import type { PlanDefinition } from "@/server/billing/planCatalog";
 import { SubscriptionAddons } from "@/components/billing/subscription-addons";
-import styles from "./marketing.module.css";
 
-const planMessageKeys = { STARTER: "starter", BUSINESS: "business", ENTERPRISE: "enterprise" } as const;
+const planMessageKeys = {
+  STARTER: "starter",
+  BUSINESS: "business",
+  ENTERPRISE: "enterprise",
+} as const;
 
 export function MarketingPricing({
   plans,
@@ -27,81 +38,106 @@ export function MarketingPricing({
     ["products", "maxProducts"],
     ["users", "maxActiveUsers"],
   ] as const;
-  const publicFeatures = PLAN_FEATURE_CODES.filter(feature =>
-    !["supportToolkit", "compliance", "kkm"].includes(feature));
+  const publicFeatures = PLAN_FEATURE_CODES.filter(
+    (feature) => !["supportToolkit", "compliance", "kkm"].includes(feature),
+  );
 
+  const local = (ru: string, kg: string, en: string) =>
+    locale === "kg" ? kg : locale === "en" ? en : ru;
+  const labels = [
+    local("Месяц", "1 ай", "Monthly"),
+    local("6 месяцев", "6 ай", "6 months"),
+    local("Год", "Жыл", "Yearly"),
+  ];
   return (
-    <section id="pricing" className={styles.pricingSection}>
-      <div className={styles.sectionHeading} data-reveal>
-        <p className={styles.eyebrow}>
-          <span>08</span>
-          {t("title")}
-        </p>
-        <h2>{t("publicPricing.title")}</h2>
-        <p>{t("publicPricing.description")}</p>
-        <p>{t("trial.offer", { days: TRIAL_DAYS })}</p>
-      </div>
-      <div className={styles.planGrid}>
-        {plans.map((plan, index) => {
-          const previous = plans[index - 1];
-          const highlights = publicFeatures.filter(
-            (feature) => plan.features[feature] && !previous?.features[feature],
-          ).slice(0, 3);
-          const recommended = plan.code === "BUSINESS";
-          return (
-            <article
-              key={plan.code}
-              data-plan={plan.code}
-              className={`${styles.planCard} ${recommended ? styles.planFeatured : ""}`}
-              data-reveal
-            >
-              {recommended ? (
-                <span className={styles.recommended}>{t("publicPricing.recommended")}</span>
-              ) : null}
-              <h3>{name(plan)}</h3>
-              <p>{t(`planDescriptions.${planMessageKeys[plan.code]}`)}</p>
-              <div className={styles.planPrice}>
-                <b>{number(plan.monthlyPriceKgs)}</b>
-                <span>{t("publicPricing.monthlySuffix")}</span>
-              </div>
-              <div className={styles.planCapacity}>
-                <span>{t("publicPricing.includedStores", { count: number(plan.limits.maxStores) })}</span>
-                <span className={styles.planExpansion} data-store-expansion>
-                  {ADDITIONAL_STORE_CAPS[plan.code] > 0
-                    ? t("publicPricing.expandStores", { count: number(plan.limits.maxStores + ADDITIONAL_STORE_CAPS[plan.code]) })
-                    : t("publicPricing.singleStore")}
-                </span>
-                <span>{t("capacityProducts", { limit: number(plan.limits.maxProducts) })}</span>
-                <span>{t("capacityUsers", { limit: number(plan.limits.maxActiveUsers) })}</span>
-              </div>
-              <ul>
-                {previous ? (
-                  <li>{t("publicPricing.includesPrevious", { plan: name(previous) })}</li>
-                ) : null}
-                {highlights.map((feature) => (
-                  <li key={feature}>
-                    <span aria-hidden="true">✓</span>
-                    {t(`features.${feature}`)}
-                  </li>
-                ))}
-              </ul>
-              <Link href="/signup">
-                {t("publicPricing.tryFree")} <span aria-hidden="true">→</span>
-              </Link>
-            </article>
-          );
+    <section id="pricing">
+      <PlanChoices
+        title={t("publicPricing.title")}
+        trial={
+          TRIAL_DAYS +
+          local(" дней бесплатно.", " күн акысыз.", " days free.") +
+          " " +
+          local(
+            "В каждом тарифе один магазин.",
+            "Ар бир тарифке бир дүкөн кирет.",
+            "One store included in every plan.",
+          )
+        }
+        suffix={t("publicPricing.monthlySuffix")}
+        start={t("publicPricing.tryFree")}
+        terms={SUBSCRIPTION_MONTHS.map((months, i) => ({
+          label: labels[i],
+          discount: discountBasisPoints(months) / 100,
+        }))}
+        plans={plans.map((plan, index) => {
+          const cap = ADDITIONAL_STORE_CAPS[plan.code],
+            maxStores = plan.limits.maxStores + cap;
+          return {
+            code: plan.code,
+            name: name(plan),
+            art: <PlanMark index={index} />,
+            description: t(`planDescriptions.${planMessageKeys[plan.code]}`),
+            expansion: cap
+              ? t("publicPricing.expandStores", { count: number(maxStores) })
+              : t("publicPricing.singleStore"),
+            prices: SUBSCRIPTION_MONTHS.map((months) => {
+              const amount =
+                subscriptionPrice(Math.round(plan.monthlyPriceKgs * 100), months).amountMinor / 100;
+              return {
+                monthly: number(amount / months),
+                total:
+                  months === 1
+                    ? ""
+                    : local(
+                        "За " + months + " мес.",
+                        "Толук " + months + " айга",
+                        months + " months",
+                      ) +
+                      " · " +
+                      t("publicPricing.periodPrice", { amount: number(amount) }),
+              };
+            }),
+            limits: [
+              {
+                label: local("Товары", "Товарлар", "Products"),
+                value: number(plan.limits.maxProducts),
+                fill:
+                  (100 * plan.limits.maxProducts) /
+                    Math.max(...plans.map((p) => p.limits.maxProducts)) +
+                  "%",
+              },
+              {
+                label: local("Магазины", "Дүкөндөр", "Stores"),
+                value: (cap ? local("до ", "чеги ", "up to ") : "") + number(maxStores),
+              },
+              {
+                label: local("Пользователи", "Колдонуучулар", "Users"),
+                value: number(plan.limits.maxActiveUsers),
+              },
+            ],
+          };
         })}
-      </div>
-      <details className={styles.planComparison}>
+      />
+      <p className="extraNote">
+        {local(
+          "Дополнительный магазин для тарифов «Бизнесмен» и «Монополист»",
+          "«Бизнесмен» жана «Монополист» тарифтерине кошумча дүкөн",
+          "Extra store on Бизнесмен and Монополист",
+        )}{" "}
+        · {t("planPricePrimary", { amount: number(EXTRA_MONTHLY_PRICES_MINOR.stores / 100) })}
+      </p>
+      <details>
         <summary>
-          {t("comparisonTitle")} <span aria-hidden="true">→</span>
+          {t("comparisonTitle")}
+          <span>
+            <Plus />
+          </span>
         </summary>
-        <div
-          className={styles.planComparisonScroll}
-          role="region"
-          aria-label={t("comparisonTitle")}
-          tabIndex={0}
-        >
+        <label className="dif">
+          <input type="checkbox" />
+          {local("Только отличия", "Айырмачылыктар гана", "Differences only")}
+        </label>
+        <div className="planTable" role="region" tabIndex={0} aria-label={t("comparisonTitle")}>
           <table>
             <caption className="sr-only">{t("comparisonTitle")}</caption>
             <thead>
@@ -113,12 +149,22 @@ export function MarketingPricing({
                   </th>
                 ))}
               </tr>
-              {([6, 12] as const).map(months => <tr key={months}>
-                <th scope="row">{t(months === 6 ? "publicPricing.halfYearTotal" : "publicPricing.yearTotal")}</th>
-                {plans.map(plan => <td key={plan.code}>
-                  {t("publicPricing.periodPrice", { amount: number(subscriptionPrice(plan.monthlyPriceKgs * 100, months).amountMinor / 100) })}
-                </td>)}
-              </tr>)}
+              {([6, 12] as const).map((months) => (
+                <tr key={months}>
+                  <th scope="row">
+                    {t(months === 6 ? "publicPricing.halfYearTotal" : "publicPricing.yearTotal")}
+                  </th>
+                  {plans.map((plan) => (
+                    <td key={plan.code}>
+                      {t("publicPricing.periodPrice", {
+                        amount: number(
+                          subscriptionPrice(plan.monthlyPriceKgs * 100, months).amountMinor / 100,
+                        ),
+                      })}
+                    </td>
+                  ))}
+                </tr>
+              ))}
             </thead>
             <tbody>
               <tr>
@@ -130,26 +176,50 @@ export function MarketingPricing({
                 ))}
               </tr>
               {capacityRows.map(([label, key]) => (
-                <tr key={key}>
+                <tr
+                  key={key}
+                  data-equal={plans.every((p) => p.limits[key] === plans[0].limits[key])}
+                >
                   <th scope="row">{t(`comparison.rows.${label}`)}</th>
                   {plans.map((plan) => (
                     <td key={plan.code}>{number(plan.limits[key])}</td>
                   ))}
                 </tr>
               ))}
-              <tr><th scope="row">{t("publicPricing.maxStores")}</th>
-                {plans.map(plan => <td key={plan.code}>{number(1 + ADDITIONAL_STORE_CAPS[plan.code])}</td>)}
+              <tr>
+                <th scope="row">{t("publicPricing.maxStores")}</th>
+                {plans.map((plan) => (
+                  <td key={plan.code}>{number(1 + ADDITIONAL_STORE_CAPS[plan.code])}</td>
+                ))}
               </tr>
-              {(["ai", "images", "marketingEmails", "externalApi"] as const).map(resource =>
-                <tr key={resource}><th scope="row">{t(`publicPricing.${resource}`)}</th>
-                  {plans.map(plan => <td key={plan.code}>{number(plan.usageLimits[resource] ?? 0)}</td>)}
-                </tr>)}
+              {(["ai", "images", "marketingEmails", "externalApi"] as const).map((resource) => (
+                <tr
+                  key={resource}
+                  data-equal={plans.every(
+                    (p) => p.usageLimits[resource] === plans[0].usageLimits[resource],
+                  )}
+                >
+                  <th scope="row">{t(`publicPricing.${resource}`)}</th>
+                  {plans.map((plan) => (
+                    <td key={plan.code}>{number(plan.usageLimits[resource] ?? 0)}</td>
+                  ))}
+                </tr>
+              ))}
               {publicFeatures.map((feature) => (
-                <tr key={feature} data-feature={feature}>
+                <tr
+                  key={feature}
+                  data-feature={feature}
+                  data-equal={plans.every(
+                    (p) => p.features[feature] === plans[0].features[feature],
+                  )}
+                >
                   <th scope="row">{t(`features.${feature}`)}</th>
                   {plans.map((plan) => (
                     <td key={plan.code} data-included={String(plan.features[feature])}>
-                      {t(plan.features[feature] ? "comparison.included" : "comparison.locked")}
+                      <span className="sr-only">
+                        {t(plan.features[feature] ? "comparison.included" : "comparison.locked")}
+                      </span>
+                      {plan.features[feature] ? <Check size={16} /> : <Minus size={16} />}
                     </td>
                   ))}
                 </tr>
@@ -158,8 +228,15 @@ export function MarketingPricing({
           </table>
         </div>
       </details>
-      <SubscriptionAddons t={t} locale={locale} className={styles.pricingAddons}
-        manageHref="/billing#subscription-addons" />
+      <details>
+        <summary>
+          {t("publicPricing.extras")}
+          <span>
+            <Plus />
+          </span>
+        </summary>
+        <SubscriptionAddons t={t} locale={locale} manageHref="/billing#subscription-addons" />
+      </details>
     </section>
   );
 }

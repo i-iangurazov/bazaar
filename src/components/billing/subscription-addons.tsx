@@ -68,7 +68,7 @@ export function SubscriptionAddons({
       <p className="text-xs leading-relaxed text-muted-foreground">{t("publicPricing.quotaNote")}</p>
       {manageHref ? <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-muted-foreground">{t("publicPricing.extrasManageHint")}</p>
-        <Button asChild variant="secondary"><Link href={manageHref}>{t("publicPricing.extrasManage")}</Link></Button>
+        <Button asChild variant="secondary"><Link href={manageHref} prefetch={false}>{t("publicPricing.extrasManage")}</Link></Button>
       </div> : null}
     </section>
   );

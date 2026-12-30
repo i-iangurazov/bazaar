@@ -22,11 +22,11 @@ const messages = { ru, kg, en };
 vi.mock("next-intl/server", () => ({
   getLocale: async () => state.locale,
   getMessages: async () => messages[state.locale as keyof typeof messages],
-  getTranslations: async () =>
+  getTranslations: async (namespace: "integrations" | "billing" = "billing") =>
     createTranslator({
       locale: state.locale,
       messages: messages[state.locale as keyof typeof messages],
-      namespace: "billing",
+      namespace,
     }),
 }));
 vi.mock("next/headers", () => ({
@@ -43,12 +43,14 @@ vi.mock("@/server/auth/token", () => ({ getServerAuthToken: async () => state.to
 vi.mock("next/image", () => ({
   default: ({
     priority: _priority,
+    unoptimized: _unoptimized,
     ...props
   }: {
     priority?: boolean;
+    unoptimized?: boolean;
     src: string;
     alt: string;
-  }) => <img {...props} />,
+  }) => React.createElement("img",props),
 }));
 import { MarketingLanding } from "@/components/marketing/MarketingLanding";
 import { FeatureShowcase } from "@/components/marketing/FeatureShowcase";

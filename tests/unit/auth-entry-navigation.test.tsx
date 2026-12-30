@@ -29,8 +29,8 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ token: "synthetic-invitation-token" }),
 }));
 vi.mock("@/components/auth-brand", () => ({ AuthBrand: () => <span>BAZAAR</span> }));
-vi.mock("@/components/language-switcher", () => ({
-  LanguageSwitcher: () => <span>Language</span>,
+vi.mock("@/components/marketing/PublicControls", () => ({
+  PublicControls: () => <span>Language</span>,
 }));
 vi.mock("@/components/ui/toast", () => ({
   useToast: () => ({ toast: vi.fn() }),

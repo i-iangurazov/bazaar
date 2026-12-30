@@ -5,10 +5,22 @@ import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { defaultLocale, locales, normalizeLocale, type Locale } from "@/lib/locales";
 import { marketingLanguageDestination, marketingSiteUrl } from "@/lib/marketingSeo";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import styles from "./marketing.module.css";
 
-export function MarketingLocaleSwitcher({ pathname }: { pathname?: string }) {
+export function MarketingLocaleSwitcher({
+  pathname,
+  compact = false,
+}: {
+  pathname?: string;
+  compact?: boolean;
+}) {
   const locale = normalizeLocale(useLocale()) ?? defaultLocale;
   const t = useTranslations("common");
   const tErrors = useTranslations("errors");
@@ -46,14 +58,17 @@ export function MarketingLocaleSwitcher({ pathname }: { pathname?: string }) {
     }
   };
   const followLink = (event: MouseEvent<HTMLAnchorElement>, next: Locale) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
     event.preventDefault();
     void change(next);
   };
   return (
     <div className={styles.localeControl}>
-      <div className={styles.localeLabel}>
-        <span id={`${errorId}-label`}>{t("language")}</span>
+      <div className={compact ? "relative" : styles.localeLabel}>
+        <span className={compact ? "sr-only" : undefined} id={`${errorId}-label`}>
+          {t("language")}
+        </span>
         {pathname ? (
           <div
             className={styles.localeLinks}
@@ -63,9 +78,13 @@ export function MarketingLocaleSwitcher({ pathname }: { pathname?: string }) {
             aria-describedby={failed ? errorId : undefined}
           >
             {locales.map((item) => {
-              const destination = marketingLanguageDestination(item, `${marketingSiteUrl}${pathname}`);
+              const destination = marketingLanguageDestination(
+                item,
+                `${marketingSiteUrl}${pathname}`,
+              );
               // The explicit Russian route also works when the existing cookie selects another language.
-              const href = destination === "/" && locale !== "ru" ? "/ru" : destination ?? pathname;
+              const href =
+                destination === "/" && locale !== "ru" ? "/ru" : (destination ?? pathname);
               return (
                 <a
                   key={item}
@@ -83,16 +102,24 @@ export function MarketingLocaleSwitcher({ pathname }: { pathname?: string }) {
         ) : (
           <Select value={locale} disabled={busy} onValueChange={(value) => void change(value)}>
             <SelectTrigger
-              className="w-24"
+              className={
+                compact
+                  ? "h-10 w-auto gap-2 border-none bg-transparent px-2 text-sm font-medium shadow-none"
+                  : "w-24"
+              }
               aria-labelledby={`${errorId}-label`}
               aria-busy={busy}
               aria-describedby={failed ? errorId : undefined}
             >
-              <SelectValue />
+              <SelectValue>{locale.toUpperCase()}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {locales.map((item) => (
-                <SelectItem key={item} value={item}>{item.toUpperCase()}</SelectItem>
+                <SelectItem key={item} value={item}>
+                  {compact
+                    ? { ru: "Русский", kg: "Кыргызча", en: "English" }[item]
+                    : item.toUpperCase()}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>

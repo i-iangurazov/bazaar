@@ -17,7 +17,7 @@ import { getInstallCopy } from "@/content/marketing/installation";
 import { installers } from "@/lib/installers";
 import s from "./install.module.css";
 
-const systems = ["Android", "macOS", "Windows", "iPhone"] as const;
+const systems = ["iPhone", "Android", "macOS", "Windows"] as const;
 const icons = { Android: TabletSmartphone, macOS: Laptop, Windows: Monitor, iPhone: Smartphone };
 function releaseFor(system: System) {
   if (system === "iPhone") return null;

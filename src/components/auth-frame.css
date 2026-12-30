@@ -1,0 +1,84 @@
+.bzAuth {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  padding: env(safe-area-inset-top) 20px max(env(safe-area-inset-bottom), 24px);
+  color: #15181e;
+  font-size: 15px;
+}
+.dark .bzAuth {
+  background: #0f1116;
+  color: #f6f7fa;
+}
+.bzAuth > header {
+  max-width: 1250px;
+  width: 100%;
+  margin: 0 auto;
+  min-height: 76px;
+}
+.bzAuth > section {
+  width: 100%;
+  max-width: 390px;
+  margin: auto;
+  padding: 26px 0 52px;
+  overflow-wrap: anywhere;
+}
+.bzAuth h1 {
+  font-size: clamp(28px, 5vw, 36px);
+  font-weight: 630;
+  letter-spacing: -0.04em;
+  text-align: center;
+  line-height: 1.1;
+  margin-bottom: 27px;
+  text-wrap: balance;
+}
+.bzAuth section input:not([type="checkbox"]):not([type="radio"]),
+.bzAuth section button[role="combobox"] {
+  height: 50px;
+  border-radius: 12px;
+  font-size: 16px;
+  border: 1px solid hsl(var(--border));
+  background: transparent;
+  padding-left: 14px;
+}
+.bzAuth section input[aria-invalid="true"] {
+  border-color: currentColor;
+}
+.bzAuth button[type="submit"] {
+  min-height: 49px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 570;
+  background: #1351dc;
+  color: white;
+}
+.bzAuth button[type="submit"]:hover {
+  background: #103fb7;
+}
+.bzAuth section [role="group"] button[aria-pressed="true"] {
+  background: white;
+  color: #15181e;
+}
+.dark .bzAuth section [role="group"] button[aria-pressed="true"] {
+  background: #39404c;
+  color: #fff;
+}
+.bzAuth section label {
+  font-size: 14px;
+  font-weight: 525;
+}
+@media (max-width: 600px) {
+  .bzAuth > header {
+    min-height: 60px;
+  }
+  .bzAuth > section {
+    padding: 22px 0 28px;
+  }
+  .bzAuth > section > img {
+    width: 46px;
+  }
+  .bzAuth h1 {
+    margin-bottom: 22px;
+  }
+}

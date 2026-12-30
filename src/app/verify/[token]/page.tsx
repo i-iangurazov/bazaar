@@ -1,14 +1,12 @@
 "use client";
 
+import { AuthFrame } from "@/components/auth-frame";
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
-import { AuthBrand } from "@/components/auth-brand";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { trpc } from "@/lib/trpc";
 import { QueryErrorState } from "@/components/query-error-state";
 import { Alert } from "@/components/ui/alert";
@@ -31,7 +29,9 @@ const VerifyPage = () => {
     },
     onError: (error) => {
       const code = error.data?.code;
-      setStatus(code === "NOT_FOUND" || code === "BAD_REQUEST" || code === "CONFLICT" ? "invalid" : "error");
+      setStatus(
+        code === "NOT_FOUND" || code === "BAD_REQUEST" || code === "CONFLICT" ? "invalid" : "error",
+      );
     },
   });
 
@@ -46,30 +46,26 @@ const VerifyPage = () => {
   }, [token, verifyMutation]);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center">
-        <AuthBrand />
-      </div>
-      <div className="flex justify-end">
-        <LanguageSwitcher />
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("title")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2 text-sm text-muted-foreground">
+    <AuthFrame>
+      <div>
+        <h1>{t("title")}</h1>
+        <div className="space-y-2 text-sm text-muted-foreground">
           {status === "loading" ? (
             <div className="flex items-center gap-2">
               <Spinner className="h-4 w-4" />
               {tCommon("loading")}
             </div>
           ) : status === "error" ? (
-            <QueryErrorState onRetry={() => {
-              setStatus("loading");
-              verifyMutation.mutate({ token });
-            }} />
+            <QueryErrorState
+              onRetry={() => {
+                setStatus("loading");
+                verifyMutation.mutate({ token });
+              }}
+            />
           ) : status === "invalid" ? (
-            <Alert variant="destructive" role="alert">{tErrors("tokenInvalid")}</Alert>
+            <Alert variant="destructive" role="alert">
+              {tErrors("tokenInvalid")}
+            </Alert>
           ) : (
             <p>{t("success")}</p>
           )}
@@ -80,12 +76,14 @@ const VerifyPage = () => {
               className="w-full sm:w-auto"
               onClick={() => router.push(nextPath)}
             >
-              {nextPath.startsWith("/register-business") ? t("goToRegisterBusiness") : t("goToLogin")}
+              {nextPath.startsWith("/register-business")
+                ? t("goToRegisterBusiness")
+                : t("goToLogin")}
             </Button>
           ) : null}
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

@@ -35,8 +35,8 @@ vi.mock("next-intl", () => ({
     Object.assign((key: string) => `${namespace}.${key}${mocks.localizeErrors && (namespace === "errors" || ["emailInvalid", "nameRequired", "passwordMin"].includes(key)) ? `:${mocks.locale}` : ""}`, { has: () => true }),
 }));
 vi.mock("@/components/auth-brand", () => ({ AuthBrand: () => <span>BAZAAR</span> }));
-vi.mock("@/components/language-switcher", () => ({
-  LanguageSwitcher: () => <span>Interface language</span>,
+vi.mock("@/components/marketing/PublicControls", () => ({
+  PublicControls: () => <span>Interface language</span>,
 }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/marketingAnalytics", () => ({

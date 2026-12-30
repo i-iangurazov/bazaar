@@ -10,15 +10,15 @@ describe("Bazaar Retail OS marketing landing", () => {
   it("uses isolated marketing components and clearly labelled product illustrations", async () => {
     const page = await readSource("src/app/page.tsx");
     const landing = await readSource("src/components/marketing/MarketingLanding.tsx");
-    const preview = await readSource("src/components/marketing/MarketingPreview.tsx");
+    const preview = await readSource("src/components/marketing/LandingDemo.tsx");
 
     expect(page).toContain("@/components/marketing/MarketingLanding");
     expect(page).not.toContain("@/components/ui/");
     expect(landing).toContain('from "next/image"');
-    expect(landing).toContain("<MarketingPreview");
-    expect(preview).toContain("copy.demo");
+    expect(landing).toContain("<LandingDemo");
+    expect(preview).toContain("demo()");
     expect(preview).toContain('role="img"');
-    expect(preview).toContain("copy.label");
+    expect(preview).toContain("aria-label=");
     expect(preview).not.toContain("fetch(");
     expect(preview).not.toContain("/api/");
     expect(preview).not.toContain("marketingCaptures");
@@ -71,7 +71,9 @@ describe("Bazaar Retail OS marketing landing", () => {
     expect(landing).toContain('id="faq"');
     expect(landing).toContain("<summary>");
     expect(landing).not.toContain("copy.proof");
-    expect(landing).toContain("integrationConsole");
+    expect(landing).toContain('getTranslations("integrations")');
+    expect(landing).not.toContain("loadPublicSellerLegalName");
+    expect(landing).toContain("<InstallBazaar");
     expect(styles).toContain("container-type: inline-size");
     expect(styles).not.toContain(".flowLines");
     expect(styles).not.toContain(".integrationNode");

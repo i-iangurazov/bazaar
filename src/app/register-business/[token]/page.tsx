@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthFrame } from "@/components/auth-frame";
 import { useState } from "react";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useLocaleChange } from "@/hooks/use-locale-change";
@@ -8,13 +9,16 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { z } from "zod";
 
-import { AuthBrand } from "@/components/auth-brand";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { FormStack } from "@/components/form-layout";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { trpc } from "@/lib/trpc";
 import { useToast } from "@/components/ui/toast";
@@ -52,7 +56,19 @@ const RegisterBusinessPage = () => {
     phone: "",
   });
   const [fieldErrors, setFieldErrors] = useState<
-    Partial<Record<"orgName" | "storeName" | "storeCode" | "legalEntityType" | "legalName" | "inn" | "address" | "phone", string>>
+    Partial<
+      Record<
+        | "orgName"
+        | "storeName"
+        | "storeCode"
+        | "legalEntityType"
+        | "legalName"
+        | "inn"
+        | "address"
+        | "phone",
+        string
+      >
+    >
   >({});
 
   const schema = z.object({
@@ -68,7 +84,13 @@ const RegisterBusinessPage = () => {
   useLocaleChange(() => {
     if (Object.values(fieldErrors).some(Boolean)) {
       const result = schema.safeParse(values);
-      setFieldErrors(result.success ? {} : Object.fromEntries(result.error.issues.map((issue) => [String(issue.path[0]), issue.message])));
+      setFieldErrors(
+        result.success
+          ? {}
+          : Object.fromEntries(
+              result.error.issues.map((issue) => [String(issue.path[0]), issue.message]),
+            ),
+      );
     }
   });
 
@@ -100,7 +122,17 @@ const RegisterBusinessPage = () => {
     const parsed = schema.safeParse(values);
     if (!parsed.success) {
       const nextErrors: Partial<
-        Record<"orgName" | "storeName" | "storeCode" | "legalEntityType" | "legalName" | "inn" | "address" | "phone", string>
+        Record<
+          | "orgName"
+          | "storeName"
+          | "storeCode"
+          | "legalEntityType"
+          | "legalName"
+          | "inn"
+          | "address"
+          | "phone",
+          string
+        >
       > = {};
       for (const issue of parsed.error.issues) {
         const key = issue.path[0];
@@ -128,18 +160,10 @@ const RegisterBusinessPage = () => {
   };
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center">
-        <AuthBrand />
-      </div>
-      <div className="flex justify-end">
-        <LanguageSwitcher />
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("title")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
+    <AuthFrame>
+      <div>
+        <h1>{t("title")}</h1>
+        <div className="space-y-3">
           {submitted ? (
             <div className="space-y-2 text-sm text-muted-foreground">
               <p>
@@ -149,16 +173,26 @@ const RegisterBusinessPage = () => {
                     : t("submittedVerify")
                   : t("submitted")}
               </p>
-              <Link href="/login" className="text-sm font-semibold text-primary hover:text-primary/80">
+              <Link
+                href="/login"
+                className="text-sm font-semibold text-primary hover:text-primary/80"
+              >
                 {t("goToLogin")}
               </Link>
             </div>
           ) : (
             <form method="post" onSubmit={handleSubmit}>
               <FormStack>
-                {formError ? <p className="text-sm font-medium text-danger">{translateError(tErrors, formError)}</p> : null}
+                {formError ? (
+                  <p className="text-sm font-medium text-danger">
+                    {translateError(tErrors, formError)}
+                  </p>
+                ) : null}
                 <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-org-name">
+                  <label
+                    className="text-sm font-medium text-foreground"
+                    htmlFor="register-org-name"
+                  >
                     {t("orgName")}
                   </label>
                   <Input
@@ -173,10 +207,15 @@ const RegisterBusinessPage = () => {
                       }
                     }}
                   />
-                  {fieldErrors.orgName ? <p className="text-xs font-medium text-danger">{fieldErrors.orgName}</p> : null}
+                  {fieldErrors.orgName ? (
+                    <p className="text-xs font-medium text-danger">{fieldErrors.orgName}</p>
+                  ) : null}
                 </div>
                 <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-store-name">
+                  <label
+                    className="text-sm font-medium text-foreground"
+                    htmlFor="register-store-name"
+                  >
                     {t("storeName")}
                   </label>
                   <Input
@@ -196,7 +235,10 @@ const RegisterBusinessPage = () => {
                   ) : null}
                 </div>
                 <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-store-code">
+                  <label
+                    className="text-sm font-medium text-foreground"
+                    htmlFor="register-store-code"
+                  >
                     {t("storeCode")}
                   </label>
                   <Input
@@ -215,105 +257,140 @@ const RegisterBusinessPage = () => {
                     <p className="text-xs font-medium text-danger">{fieldErrors.storeCode}</p>
                   ) : null}
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor="register-legal-type" className="text-sm font-medium text-foreground">{t("legalEntityType")}</label>
-                  <Select
-                    value={values.legalEntityType}
-                    onValueChange={(value) => {
-                      setValues((prev) => ({ ...prev, legalEntityType: value as "IP" | "OSOO" | "AO" | "OTHER" }));
-                      if (fieldErrors.legalEntityType) {
-                        setFieldErrors((prev) => ({ ...prev, legalEntityType: undefined }));
-                      }
-                    }}
-                  >
-                    <SelectTrigger id="register-legal-type">
-                      <SelectValue placeholder={t("selectLegalEntityType")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="IP">{t("legalEntityTypes.IP")}</SelectItem>
-                      <SelectItem value="OSOO">{t("legalEntityTypes.OSOO")}</SelectItem>
-                      <SelectItem value="AO">{t("legalEntityTypes.AO")}</SelectItem>
-                      <SelectItem value="OTHER">{t("legalEntityTypes.OTHER")}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {fieldErrors.legalEntityType ? (
-                    <p className="text-xs font-medium text-danger">{fieldErrors.legalEntityType}</p>
-                  ) : null}
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-legal-name">
-                    {t("legalName")}
-                  </label>
-                  <Input
-                    id="register-legal-name"
-                    placeholder={t("legalNamePlaceholder")}
-                    value={values.legalName ?? ""}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setValues((prev) => ({ ...prev, legalName: next }));
-                      if (fieldErrors.legalName) {
-                        setFieldErrors((prev) => ({ ...prev, legalName: undefined }));
-                      }
-                    }}
-                  />
-                  {fieldErrors.legalName ? (
-                    <p className="text-xs font-medium text-danger">{fieldErrors.legalName}</p>
-                  ) : null}
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-inn">
-                    {t("inn")}
-                  </label>
-                  <Input
-                    id="register-inn"
-                    placeholder={t("innPlaceholder")}
-                    value={values.inn ?? ""}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setValues((prev) => ({ ...prev, inn: next }));
-                      if (fieldErrors.inn) {
-                        setFieldErrors((prev) => ({ ...prev, inn: undefined }));
-                      }
-                    }}
-                  />
-                  {fieldErrors.inn ? <p className="text-xs font-medium text-danger">{fieldErrors.inn}</p> : null}
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-phone">
-                    {t("phone")}
-                  </label>
-                  <Input
-                    id="register-phone"
-                    placeholder={t("phonePlaceholder")}
-                    value={values.phone ?? ""}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setValues((prev) => ({ ...prev, phone: next }));
-                      if (fieldErrors.phone) {
-                        setFieldErrors((prev) => ({ ...prev, phone: undefined }));
-                      }
-                    }}
-                  />
-                  {fieldErrors.phone ? <p className="text-xs font-medium text-danger">{fieldErrors.phone}</p> : null}
-                </div>
-                <div className="space-y-1">
-                  <label className="text-sm font-medium text-foreground" htmlFor="register-address">
-                    {t("address")}
-                  </label>
-                  <Input
-                    id="register-address"
-                    placeholder={t("addressPlaceholder")}
-                    value={values.address ?? ""}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setValues((prev) => ({ ...prev, address: next }));
-                      if (fieldErrors.address) {
-                        setFieldErrors((prev) => ({ ...prev, address: undefined }));
-                      }
-                    }}
-                  />
-                  {fieldErrors.address ? <p className="text-xs font-medium text-danger">{fieldErrors.address}</p> : null}
-                </div>
+                <details
+                  className="space-y-3"
+                  open={
+                    Object.entries(fieldErrors).some(
+                      ([field, value]) =>
+                        value && !["orgName", "storeName", "storeCode"].includes(field),
+                    ) || undefined
+                  }
+                >
+                  <summary className="cursor-pointer text-sm font-medium text-primary">
+                    {t("legalEntityType")} · {t("inn")} · {t("address")}
+                  </summary>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="register-legal-type"
+                      className="text-sm font-medium text-foreground"
+                    >
+                      {t("legalEntityType")}
+                    </label>
+                    <Select
+                      value={values.legalEntityType}
+                      onValueChange={(value) => {
+                        setValues((prev) => ({
+                          ...prev,
+                          legalEntityType: value as "IP" | "OSOO" | "AO" | "OTHER",
+                        }));
+                        if (fieldErrors.legalEntityType) {
+                          setFieldErrors((prev) => ({ ...prev, legalEntityType: undefined }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="register-legal-type">
+                        <SelectValue placeholder={t("selectLegalEntityType")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="IP">{t("legalEntityTypes.IP")}</SelectItem>
+                        <SelectItem value="OSOO">{t("legalEntityTypes.OSOO")}</SelectItem>
+                        <SelectItem value="AO">{t("legalEntityTypes.AO")}</SelectItem>
+                        <SelectItem value="OTHER">{t("legalEntityTypes.OTHER")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {fieldErrors.legalEntityType ? (
+                      <p className="text-xs font-medium text-danger">
+                        {fieldErrors.legalEntityType}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      className="text-sm font-medium text-foreground"
+                      htmlFor="register-legal-name"
+                    >
+                      {t("legalName")}
+                    </label>
+                    <Input
+                      id="register-legal-name"
+                      placeholder={t("legalNamePlaceholder")}
+                      value={values.legalName ?? ""}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setValues((prev) => ({ ...prev, legalName: next }));
+                        if (fieldErrors.legalName) {
+                          setFieldErrors((prev) => ({ ...prev, legalName: undefined }));
+                        }
+                      }}
+                    />
+                    {fieldErrors.legalName ? (
+                      <p className="text-xs font-medium text-danger">{fieldErrors.legalName}</p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-foreground" htmlFor="register-inn">
+                      {t("inn")}
+                    </label>
+                    <Input
+                      id="register-inn"
+                      placeholder={t("innPlaceholder")}
+                      value={values.inn ?? ""}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setValues((prev) => ({ ...prev, inn: next }));
+                        if (fieldErrors.inn) {
+                          setFieldErrors((prev) => ({ ...prev, inn: undefined }));
+                        }
+                      }}
+                    />
+                    {fieldErrors.inn ? (
+                      <p className="text-xs font-medium text-danger">{fieldErrors.inn}</p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-foreground" htmlFor="register-phone">
+                      {t("phone")}
+                    </label>
+                    <Input
+                      id="register-phone"
+                      placeholder={t("phonePlaceholder")}
+                      value={values.phone ?? ""}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setValues((prev) => ({ ...prev, phone: next }));
+                        if (fieldErrors.phone) {
+                          setFieldErrors((prev) => ({ ...prev, phone: undefined }));
+                        }
+                      }}
+                    />
+                    {fieldErrors.phone ? (
+                      <p className="text-xs font-medium text-danger">{fieldErrors.phone}</p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      className="text-sm font-medium text-foreground"
+                      htmlFor="register-address"
+                    >
+                      {t("address")}
+                    </label>
+                    <Input
+                      id="register-address"
+                      placeholder={t("addressPlaceholder")}
+                      value={values.address ?? ""}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setValues((prev) => ({ ...prev, address: next }));
+                        if (fieldErrors.address) {
+                          setFieldErrors((prev) => ({ ...prev, address: undefined }));
+                        }
+                      }}
+                    />
+                    {fieldErrors.address ? (
+                      <p className="text-xs font-medium text-danger">{fieldErrors.address}</p>
+                    ) : null}
+                  </div>
+                </details>
                 <Button type="submit" className="w-full" disabled={!hydrated || mutation.isLoading}>
                   {mutation.isLoading ? <Spinner className="h-4 w-4" /> : null}
                   {mutation.isLoading ? tCommon("loading") : t("submit")}
@@ -321,9 +398,9 @@ const RegisterBusinessPage = () => {
               </FormStack>
             </form>
           )}
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

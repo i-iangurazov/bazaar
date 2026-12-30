@@ -1,21 +1,19 @@
 "use client";
 
+import { AuthFrame } from "@/components/auth-frame";
 import { useMemo, useState } from "react";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useLocaleChange } from "@/hooks/use-locale-change";
 import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { AuthBrand } from "@/components/auth-brand";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Spinner } from "@/components/ui/spinner";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import {
   Form,
   FormControl,
@@ -66,20 +64,17 @@ const ResetTokenPage = () => {
   });
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center"><AuthBrand /></div>
-      <div className="flex justify-end">
-        <LanguageSwitcher />
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("resetTitle")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
+    <AuthFrame>
+      <div>
+        <h1>{t("resetTitle")}</h1>
+        <div className="space-y-3">
           {done ? (
             <>
               <p className="text-sm text-muted-foreground">{t("resetSuccess")}</p>
-              <Link href="/login" className="text-sm font-semibold text-primary hover:text-primary/80">
+              <Link
+                href="/login"
+                className="text-sm font-semibold text-primary hover:text-primary/80"
+              >
                 {t("backToLogin")}
               </Link>
             </>
@@ -109,7 +104,11 @@ const ResetTokenPage = () => {
                       </FormItem>
                     )}
                   />
-                  <Button type="submit" className="w-full" disabled={!hydrated || resetMutation.isLoading}>
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={!hydrated || resetMutation.isLoading}
+                  >
                     {resetMutation.isLoading ? <Spinner className="h-4 w-4" /> : null}
                     {resetMutation.isLoading ? tCommon("loading") : t("save")}
                   </Button>
@@ -117,9 +116,9 @@ const ResetTokenPage = () => {
               </form>
             </Form>
           )}
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

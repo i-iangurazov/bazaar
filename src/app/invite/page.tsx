@@ -1,14 +1,11 @@
 "use client";
 
+import { AuthFrame } from "@/components/auth-frame";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import Link from "next/link";
-import { AuthBrand } from "@/components/auth-brand";
 
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FormStack } from "@/components/form-layout";
@@ -33,22 +30,10 @@ const InviteEntryPage = () => {
   const [error, setError] = useState(false);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center"><AuthBrand /></div>
-      <div className="flex items-center justify-between gap-3">
-        <Link
-          href="/login"
-          className="inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:text-primary/80"
-        >
-          {t("goToLogin")}
-        </Link>
-        <LanguageSwitcher />
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("entryTitle")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
+    <AuthFrame backLabel={t("goToLogin")}>
+      <div>
+        <h1>{t("entryTitle")}</h1>
+        <div className="space-y-3">
           <p className="text-sm text-muted-foreground">{t("entrySubtitle")}</p>
           <form
             onSubmit={(event) => {
@@ -72,16 +57,18 @@ const InviteEntryPage = () => {
                   placeholder={t("entryPlaceholder")}
                 />
               </div>
-              {error ? <p className="text-xs font-medium text-danger">{t("entryInvalid")}</p> : null}
+              {error ? (
+                <p className="text-xs font-medium text-danger">{t("entryInvalid")}</p>
+              ) : null}
               <Button type="submit" className="w-full">
                 {t("entrySubmit")}
               </Button>
               <p className="text-xs text-muted-foreground">{t("entryHint")}</p>
             </FormStack>
           </form>
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

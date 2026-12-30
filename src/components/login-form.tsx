@@ -14,7 +14,7 @@ import { loginPhoneExample, normalizeLoginPhone } from "@/lib/loginPhone";
 import { resolveSafeReturnTo } from "@/lib/safeReturnTo";
 import { getRoleHomePath } from "@/lib/roleAccess";
 import { moveToNextAuthField } from "@/lib/native/mobileKeyboard";
-import { MailIcon, PhoneIcon } from "@/components/icons";
+
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,10 +37,11 @@ import { useLocaleChange } from "@/hooks/use-locale-change";
 
 type LoginMethod = "email" | "phone";
 const loginMethods = [
-  { method: "email", message: "loginByEmail", Icon: MailIcon },
-  { method: "phone", message: "loginByPhone", Icon: PhoneIcon },
+  { method: "email", message: "loginByEmail" },
+  { method: "phone", message: "loginByPhone" },
 ] as const;
-const credentialInputClass = "h-12 rounded-lg border-input/70 bg-muted/40 px-3.5 text-base sm:text-base";
+const credentialInputClass =
+  "h-12 rounded-lg border-input/70 bg-muted/40 px-3.5 text-base sm:text-base";
 
 export const LoginForm = () => {
   const hydrated = useHydrated();
@@ -50,7 +51,8 @@ export const LoginForm = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verificationSent, setVerificationSent] = useState(false);
-  const [verificationError, setVerificationError] = useState<Parameters<typeof translateError>[1]>(null);
+  const [verificationError, setVerificationError] =
+    useState<Parameters<typeof translateError>[1]>(null);
   const t = useTranslations("auth");
   const tCommon = useTranslations("common");
   const tNav = useTranslations("nav");
@@ -77,12 +79,18 @@ export const LoginForm = () => {
   };
 
   const schema = z.object({
-    email: method === "email"
-      ? z.string().trim().min(1, t("emailRequired")).email(t("emailInvalid"))
-      : z.string(),
-    phone: method === "phone"
-      ? z.string().trim().min(1, t("phoneRequired")).refine((value) => !value || normalizeLoginPhone(value) !== null, t("phoneInvalid"))
-      : z.string(),
+    email:
+      method === "email"
+        ? z.string().trim().min(1, t("emailRequired")).email(t("emailInvalid"))
+        : z.string(),
+    phone:
+      method === "phone"
+        ? z
+            .string()
+            .trim()
+            .min(1, t("phoneRequired"))
+            .refine((value) => !value || normalizeLoginPhone(value) !== null, t("phoneInvalid"))
+        : z.string(),
     password: z.string().min(1, t("passwordRequired")),
   });
 
@@ -161,7 +169,9 @@ export const LoginForm = () => {
         setError("loginUnavailable");
         return;
       }
-      const destination = session.user.isPlatformOwner ? "/platform" : getRoleHomePath(session.user);
+      const destination = session.user.isPlatformOwner
+        ? "/platform"
+        : getRoleHomePath(session.user);
       router.replace(destination);
     } catch {
       setError("loginUnavailable");
@@ -172,20 +182,29 @@ export const LoginForm = () => {
 
   return (
     <Form {...form}>
-      <form method="post" noValidate aria-busy={isLoading} onSubmit={form.handleSubmit(handleSubmit)} onKeyDown={moveToNextAuthField}>
+      <form
+        method="post"
+        noValidate
+        aria-busy={isLoading}
+        onSubmit={form.handleSubmit(handleSubmit)}
+        onKeyDown={moveToNextAuthField}
+      >
         <FormStack className="gap-3.5 sm:gap-4">
-          <div role="group" aria-label={t("loginMethod")} className="grid grid-cols-2 gap-1 rounded-xl border border-primary/10 bg-primary/5 p-1">
-            {loginMethods.map(({ method: option, message, Icon }) => (
+          <div
+            role="group"
+            aria-label={t("loginMethod")}
+            className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1"
+          >
+            {loginMethods.map(({ method: option, message }) => (
               <Button
                 key={option}
                 type="button"
                 variant="ghost"
-                className="h-auto min-h-11 min-w-0 whitespace-normal rounded-lg px-2 py-1.5 text-sm leading-tight text-foreground/75 aria-pressed:border-primary/15 aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-primary aria-pressed:shadow-sm"
+                className="h-auto min-h-11 min-w-0 whitespace-normal rounded-lg px-2 py-1.5 text-sm leading-tight text-foreground/75 aria-pressed:border-transparent aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-primary aria-pressed:shadow-sm"
                 aria-pressed={method === option}
                 disabled={!hydrated || isLoading || resendVerification.isLoading}
                 onClick={() => changeMethod(option)}
               >
-                <Icon className="size-4" aria-hidden />
                 {t(message)}
               </Button>
             ))}
@@ -215,7 +234,11 @@ export const LoginForm = () => {
                     placeholder={method === "email" ? t("emailPlaceholder") : loginPhoneExample}
                   />
                 </FormControl>
-                {method === "phone" ? <FormDescription className="text-foreground/65">{t("phoneSetupHint")}</FormDescription> : null}
+                {method === "phone" ? (
+                  <FormDescription className="text-foreground/65">
+                    {t("phoneSetupHint")}
+                  </FormDescription>
+                ) : null}
                 <FormMessage />
               </FormItem>
             )}
@@ -239,7 +262,10 @@ export const LoginForm = () => {
                     hideLabel={tCommon("hidePassword")}
                   />
                 </FormControl>
-                <Link href="/reset" className="col-start-2 row-start-1 inline-flex min-h-8 max-w-[11rem] items-center rounded-sm py-1 text-right text-xs font-semibold leading-tight text-primary hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                <Link
+                  href="/reset"
+                  className="col-start-2 row-start-1 inline-flex min-h-8 max-w-[11rem] items-center rounded-sm py-1 text-right text-xs font-semibold leading-tight text-primary hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   {t("forgotPassword")}
                 </Link>
                 <FormMessage className="col-span-2" />
@@ -248,7 +274,11 @@ export const LoginForm = () => {
           />
           {error ? (
             <Alert variant="destructive" role="alert">
-              {t(error === "emailNotVerified" && method === "phone" ? "confirmEmailAfterPhoneLogin" : error)}
+              {t(
+                error === "emailNotVerified" && method === "phone"
+                  ? "confirmEmailAfterPhoneLogin"
+                  : error,
+              )}
             </Alert>
           ) : null}
           {error === "emailNotVerified" && method === "email" ? (
@@ -270,10 +300,17 @@ export const LoginForm = () => {
                     ? tNav("emailVerificationSent")
                     : tNav("emailVerificationResend")}
               </Button>
-              {verificationError ? <p className="text-sm text-danger">{translateError(tErrors, verificationError)}</p> : null}
+              {verificationError ? (
+                <p className="text-sm text-danger">{translateError(tErrors, verificationError)}</p>
+              ) : null}
             </div>
           ) : null}
-          <Button data-mobile-keyboard-submit className="min-h-12 w-full rounded-lg text-base font-semibold" type="submit" disabled={!hydrated || isLoading}>
+          <Button
+            data-mobile-keyboard-submit
+            className="min-h-12 w-full rounded-lg text-base font-semibold"
+            type="submit"
+            disabled={!hydrated || isLoading}
+          >
             {isLoading ? <Spinner className="size-4" /> : null}
             {isLoading ? t("signingIn") : t("signIn")}
           </Button>

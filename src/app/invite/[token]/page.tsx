@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthFrame } from "@/components/auth-frame";
 import { useState } from "react";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useLocaleChange } from "@/hooks/use-locale-change";
@@ -7,17 +8,20 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
-import { AuthBrand } from "@/components/auth-brand";
 import { QueryErrorState } from "@/components/query-error-state";
 import { Alert } from "@/components/ui/alert";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { LanguageSwitcher } from "@/components/language-switcher";
 import { FormStack } from "@/components/form-layout";
 import { useToast } from "@/components/ui/toast";
 import { locales, type Locale } from "@/lib/locales";
@@ -35,14 +39,21 @@ const InvitePage = () => {
   const [accepted, setAccepted] = useState(false);
   const [emailDeliveryFailed, setEmailDeliveryFailed] = useState(false);
   const [formError, setFormError] = useState<Parameters<typeof translateError>[1]>(null);
-  const [values, setValues] = useState<{ name: string; password: string; preferredLocale: Locale }>({
-    name: "",
-    password: "",
-    preferredLocale: "ru",
-  });
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<"name" | "password" | "preferredLocale", string>>>({});
+  const [values, setValues] = useState<{ name: string; password: string; preferredLocale: Locale }>(
+    {
+      name: "",
+      password: "",
+      preferredLocale: "ru",
+    },
+  );
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<"name" | "password" | "preferredLocale", string>>
+  >({});
 
-  const inviteQuery = trpc.publicAuth.inviteDetails.useQuery({ token }, { enabled: Boolean(token) });
+  const inviteQuery = trpc.publicAuth.inviteDetails.useQuery(
+    { token },
+    { enabled: Boolean(token) },
+  );
 
   const schema = z.object({
     name: z.string().min(2, t("nameRequired")),
@@ -52,7 +63,13 @@ const InvitePage = () => {
   useLocaleChange(() => {
     if (Object.values(fieldErrors).some(Boolean)) {
       const result = schema.safeParse(values);
-      setFieldErrors(result.success ? {} : Object.fromEntries(result.error.issues.map((issue) => [String(issue.path[0]), issue.message])));
+      setFieldErrors(
+        result.success
+          ? {}
+          : Object.fromEntries(
+              result.error.issues.map((issue) => [String(issue.path[0]), issue.message]),
+            ),
+      );
     }
   });
 
@@ -86,7 +103,10 @@ const InvitePage = () => {
       const nextErrors: Partial<Record<"name" | "password" | "preferredLocale", string>> = {};
       for (const issue of parsed.error.issues) {
         const key = issue.path[0];
-        if (typeof key === "string" && (key === "name" || key === "password" || key === "preferredLocale")) {
+        if (
+          typeof key === "string" &&
+          (key === "name" || key === "password" || key === "preferredLocale")
+        ) {
           nextErrors[key] = issue.message;
         }
       }
@@ -101,60 +121,57 @@ const InvitePage = () => {
 
   if (accepted) {
     return (
-      <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-        <div className="flex justify-center"><AuthBrand /></div>
-        <div className="flex justify-end">
-          <LanguageSwitcher />
-        </div>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("acceptedTitle")}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2 text-sm text-muted-foreground">
+      <AuthFrame>
+        <div>
+          <h1>{t("acceptedTitle")}</h1>
+          <div className="space-y-2 text-sm text-muted-foreground">
             <p>{emailDeliveryFailed ? t("acceptedEmailFailedHint") : t("acceptedHint")}</p>
-            <Link href="/login" className="text-sm font-semibold text-primary hover:text-primary/80">
+            <Link
+              href="/login"
+              className="text-sm font-semibold text-primary hover:text-primary/80"
+            >
               {t("goToLogin")}
             </Link>
-          </CardContent>
-        </Card>
-      </div>
+          </div>
+        </div>
+      </AuthFrame>
     );
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4 py-8 sm:py-12">
-      <div className="flex justify-center"><AuthBrand /></div>
-      <div className="flex items-center justify-between gap-3">
-        <Link
-          href="/login"
-          className="inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:text-primary/80"
-        >
-          {t("goToLogin")}
-        </Link>
-        <LanguageSwitcher />
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("title")}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
+    <AuthFrame backLabel={t("goToLogin")}>
+      <div>
+        <h1>{t("title")}</h1>
+        <div className="space-y-3">
           {inviteQuery.isLoading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Spinner className="h-4 w-4" />
               {tCommon("loading")}
             </div>
           ) : inviteQuery.error ? (
-            inviteQuery.error.data?.code === "NOT_FOUND" || inviteQuery.error.data?.code === "BAD_REQUEST" ? (
+            inviteQuery.error.data?.code === "NOT_FOUND" ||
+            inviteQuery.error.data?.code === "BAD_REQUEST" ? (
               <div className="space-y-3">
-                <Alert variant="destructive" role="alert">{t("invalidInvite")}</Alert>
-                <Link href="/invite" className="text-sm font-semibold text-primary hover:text-primary/80">
+                <Alert variant="destructive" role="alert">
+                  {t("invalidInvite")}
+                </Alert>
+                <Link
+                  href="/invite"
+                  className="text-sm font-semibold text-primary hover:text-primary/80"
+                >
                   {t("tryAnotherInvite")}
                 </Link>
               </div>
-            ) : <QueryErrorState onRetry={() => inviteQuery.refetch()} />
+            ) : (
+              <QueryErrorState onRetry={() => inviteQuery.refetch()} />
+            )
           ) : inviteQuery.data ? (
             <>
-              {formError ? <p className="text-sm font-medium text-danger">{translateError(tErrors, formError)}</p> : null}
+              {formError ? (
+                <p className="text-sm font-medium text-danger">
+                  {translateError(tErrors, formError)}
+                </p>
+              ) : null}
               <div className="rounded-md border border-border/70 bg-muted/30 p-3 text-sm text-muted-foreground">
                 <p>{t("inviteFor", { org: inviteQuery.data.organizationName })}</p>
                 <p>{t("inviteEmail", { email: inviteQuery.data.email })}</p>
@@ -178,10 +195,15 @@ const InvitePage = () => {
                         }
                       }}
                     />
-                    {fieldErrors.name ? <p className="text-xs font-medium text-danger">{fieldErrors.name}</p> : null}
+                    {fieldErrors.name ? (
+                      <p className="text-xs font-medium text-danger">{fieldErrors.name}</p>
+                    ) : null}
                   </div>
                   <div className="space-y-1">
-                    <label className="text-sm font-medium text-foreground" htmlFor="invite-password">
+                    <label
+                      className="text-sm font-medium text-foreground"
+                      htmlFor="invite-password"
+                    >
                       {t("password")}
                     </label>
                     <PasswordInput
@@ -203,7 +225,9 @@ const InvitePage = () => {
                     ) : null}
                   </div>
                   <div className="space-y-1">
-                    <label htmlFor="invite-locale" className="text-sm font-medium text-foreground">{t("preferredLocale")}</label>
+                    <label htmlFor="invite-locale" className="text-sm font-medium text-foreground">
+                      {t("preferredLocale")}
+                    </label>
                     <Select
                       value={values.preferredLocale}
                       onValueChange={(value) => {
@@ -225,10 +249,16 @@ const InvitePage = () => {
                       </SelectContent>
                     </Select>
                     {fieldErrors.preferredLocale ? (
-                      <p className="text-xs font-medium text-danger">{fieldErrors.preferredLocale}</p>
+                      <p className="text-xs font-medium text-danger">
+                        {fieldErrors.preferredLocale}
+                      </p>
                     ) : null}
                   </div>
-                  <Button type="submit" className="w-full" disabled={!hydrated || acceptMutation.isLoading}>
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={!hydrated || acceptMutation.isLoading}
+                  >
                     {acceptMutation.isLoading ? tCommon("loading") : t("accept")}
                   </Button>
                 </FormStack>
@@ -237,9 +267,9 @@ const InvitePage = () => {
           ) : (
             <p className="text-sm text-muted-foreground">{t("invalidInvite")}</p>
           )}
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </div>
+    </AuthFrame>
   );
 };
 

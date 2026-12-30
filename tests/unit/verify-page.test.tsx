@@ -10,9 +10,9 @@ const state = vi.hoisted(() => ({
   error: null as null | ((error: { message: string; data: { code: string } }) => void),
 }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ token: state.token }), useRouter: () => ({ push: state.push }) }));
-vi.mock("next-intl", () => ({ useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}` }));
+vi.mock("next-intl", () => ({ useLocale:()=>"ru",useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}` }));
 vi.mock("@/components/auth-brand", () => ({ AuthBrand: () => <span>BAZAAR</span> }));
-vi.mock("@/components/language-switcher", () => ({ LanguageSwitcher: () => null }));
+vi.mock("@/components/marketing/PublicControls", () => ({ PublicControls: () => null }));
 vi.mock("@/lib/trpc", () => ({ trpc: { publicAuth: { verifyEmail: { useMutation: (callbacks: { onSuccess: typeof state.success; onError: typeof state.error }) => {
   state.success = callbacks.onSuccess; state.error = callbacks.onError;
   return { mutate: state.mutate };

@@ -12,7 +12,7 @@ vi.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}${state.localizeErrors && key.endsWith("Required") ? `:${state.locale}` : ""}`,
 }));
 vi.mock("@/components/auth-brand", () => ({ AuthBrand: () => <span>BAZAAR</span> }));
-vi.mock("@/components/language-switcher", () => ({ LanguageSwitcher: () => null }));
+vi.mock("@/components/marketing/PublicControls", () => ({ PublicControls: () => null }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/lib/marketingAnalytics", () => ({ trackMarketingEvent: state.track }));
 vi.mock("@/lib/trpc", () => ({ trpc: { publicAuth: {

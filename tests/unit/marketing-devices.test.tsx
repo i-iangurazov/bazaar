@@ -20,18 +20,18 @@ describe.each(["ru", "kg", "en"])("installation %s", (locale) => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     const { container } = render(<InstallBazaar locale={locale} />);
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Android", "macOS", "Windows", "iPhone"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["iPhone", "Android", "macOS", "Windows"]);
     for (const system of ["Android", "macOS", "Windows"] as const) {
       fireEvent.click(screen.getByRole("tab", { name: system }));
       await waitFor(() => expect(screen.getByRole("tabpanel").textContent).toContain(t[system]));
     }
     fireEvent.keyDown(tabs[2], { key: "End" });
     expect(document.activeElement).toBe(tabs[3]);
+    fireEvent.keyDown(tabs[3], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[0]);
     expect(screen.getByRole("link", { name: t.store }).getAttribute("href")).toBe(
       "https://apps.apple.com/kg/app/bazaar-pos/id6833508529",
     );
-    fireEvent.keyDown(tabs[3], { key: "ArrowRight" });
-    expect(document.activeElement).toBe(tabs[0]);
     expect(container.querySelector("a[download]")).toBeNull();
   });
   it("selects iPhone on iOS and does not override a manual selection", async () => {

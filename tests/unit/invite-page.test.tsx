@@ -18,7 +18,7 @@ vi.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}${state.localizeErrors && ["nameRequired", "passwordMin", "entryInvalid"].includes(key) ? `:${state.locale}` : ""}`,
 }));
 vi.mock("@/components/auth-brand", () => ({ AuthBrand: () => <span>BAZAAR</span> }));
-vi.mock("@/components/language-switcher", () => ({ LanguageSwitcher: () => null }));
+vi.mock("@/components/marketing/PublicControls", () => ({ PublicControls: () => null }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/lib/trpc", () => ({ trpc: { publicAuth: {
   inviteDetails: { useQuery: () => ({ error: state.error, data: state.data, isLoading: false, refetch: state.refetch }) },
