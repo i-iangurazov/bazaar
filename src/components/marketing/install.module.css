@@ -1,0 +1,97 @@
+.install {
+  margin: 0 var(--page-padding) clamp(56px, 7vw, 108px);
+  padding: clamp(36px, 4.5vw, 68px) 16px;
+  text-align: center;
+  background: var(--tint);
+  border-radius: 24px;
+  color: var(--ink);
+}
+.install h2 {
+  margin: 0 auto clamp(26px, 3vw, 40px);
+  font-size: clamp(27px, 3.4vw, 48px);
+  font-weight: 620;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.install .systems {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  width: min(100%, 510px);
+  padding: 0;
+  margin: 0 auto;
+  gap: 0;
+}
+.install .systems svg {
+  width: 30px;
+  height: 30px;
+}
+.install .systems button {
+  border-bottom: 2px solid transparent;
+  flex-direction: column;
+  padding: 8px 0 16px;
+  gap: 10px;
+  min-width: 0;
+  height: auto;
+  font-size: clamp(12px, 3.55vw, 16px);
+  color: color-mix(in srgb, var(--ink-soft), var(--ink) 30%);
+}
+.install .systems button[aria-selected="true"] {
+  color: var(--blue);
+  border-bottom-color: currentColor;
+}
+.install .systems button:hover {
+  color: var(--blue);
+}
+.install .systems button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -3px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.panel:not([hidden]) {
+  min-height: 134px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 16px;
+}
+.panel p {
+  max-width: 455px;
+  text-wrap: balance;
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.panel :is(a, button) {
+  min-height: 46px;
+  height: auto;
+  line-height: 1.2;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-size: 16px;
+  gap: 9px;
+}
+@media (max-width: 560px) {
+  .install {
+    padding-inline: 10px;
+    border-radius: 18px;
+  }
+  .install .systems button {
+    gap: 8px;
+  }
+  .install .systems svg {
+    width: 24px;
+    height: 24px;
+  }
+  .panel p {
+    font-size: 14px;
+  }
+  .panel:not([hidden]) {
+    min-height: 148px;
+  }
+  .panel :is(a, button) {
+    font-size: 15px;
+  }
+}

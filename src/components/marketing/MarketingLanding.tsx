@@ -20,6 +20,7 @@ import { MarketingPurchaseFaqAnswer } from "./MarketingPurchaseFaqAnswer";
 
 import { FeatureShowcase } from "./FeatureShowcase";
 import { MarketingMotion } from "./MarketingMotion";
+import { InstallBazaar } from "./InstallBazaar";
 import { MarketingNav } from "./MarketingNav";
 import { getSolutionsCopy } from "@/content/solutions";
 import { marketingSolutionPath, solutionPages } from "@/lib/marketingSolutions";
@@ -375,6 +376,8 @@ export const MarketingLanding = async () => {
           </div>
         </div>
       </section>
+
+      <InstallBazaar locale={locale} />
 
       <section id="getting-started" className={styles.startSection} aria-labelledby="start-title">
         <div className={styles.sectionHeading} data-reveal>

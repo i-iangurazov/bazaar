@@ -4,7 +4,39 @@ def bazaarVersionCode = (System.getenv('BAZAAR_ANDROID_VERSION_CODE') ?: '1') as
 def bazaarVersionName = System.getenv('BAZAAR_ANDROID_VERSION_NAME') ?: '1.0.0'
 def bazaarKeystorePath = System.getenv('BAZAAR_ANDROID_KEYSTORE_PATH')
 
+// Capacitor serves the error page from its local origin even in hosted mode.
+// A reload there never reaches the server, and sibling assets may go to the
+// network. Keep this Android-only copy self-contained and retry the configured
+// entry point without replaying a previously interrupted operation.
+def mobileAssets = file('src/main/assets')
+def preparedAssets = layout.buildDirectory.dir('generated/bazaarAssets')
+def prepareAndroidAssets = tasks.register('prepareAndroidAssets', Sync) {
+    from mobileAssets
+    into preparedAssets
+    filteringCharset = 'UTF-8'
+    filesMatching('public/native-offline.html') {
+        def config = new groovy.json.JsonSlurper().parse(new File(mobileAssets, 'capacitor.config.json'))
+        def url = config.server.url
+        if (!(url ==~ /https?:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?(\/[a-zA-Z0-9._~-]*)*/)) {
+            throw new GradleException('Expected an absolute Bazaar entry URL with a plain path')
+        }
+        def icon = new File(mobileAssets, 'public/icon.png').bytes.encodeBase64().toString()
+        filter { line ->
+            line.replace('src="icon.png"', 'src="data:image/png;base64,' + icon + '"')
+                .replace('location.reload()', "location.replace('${url}')".toString())
+        }
+    }
+    doLast {
+        def offline = new File(destinationDir, 'public/native-offline.html').getText('UTF-8')
+        if (!offline.contains('src="data:image/png;base64,') || !offline.contains('location.replace(')) {
+            throw new GradleException('Check the offline logo and retry action before packaging Bazaar')
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn prepareAndroidAssets }
 android {
+    sourceSets.main.assets.setSrcDirs([preparedAssets.get().asFile])
     namespace = "kg.bazaar.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {

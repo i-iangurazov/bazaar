@@ -8,22 +8,9 @@
 - Minimum SDK: 26 (Android 8; required by native barcode scanning)
 - Compile/target SDK: 36
 
-## Build
+## Direct distribution
 
-Install Node 22, JDK 21 and Android SDK 36, then:
-
-```bash
-BAZAAR_MOBILE_ENV=production pnpm mobile:sync
-cd android
-./gradlew assembleDebug bundleRelease
-```
-
-Outputs:
-
-```text
-android/app/build/outputs/apk/debug/app-debug.apk
-android/app/build/outputs/bundle/release/app-release.aab
-```
+Use the [direct distribution procedure](DIRECT_DISTRIBUTION.md#android-direct-apk) for bazaar.kg. Install Node 22, JDK 21, Android SDK 36 and build tools 35.0.0. Run `pnpm exec cap sync android` with the production environment before building the signed release APK. The generic sync command also touches iOS. A debug APK or Play bundle cannot substitute for the signed direct installer.
 
 ## Release signing
 
@@ -38,8 +25,10 @@ BAZAAR_ANDROID_KEY_PASSWORD
 
 Add the release certificate SHA-256 fingerprint to `ANDROID_APP_LINK_SHA256_FINGERPRINTS` on the server. Multiple fingerprints are comma-separated. Add Firebase's `google-services.json` only in the protected build workspace; it is ignored by Git.
 
-Before Play upload, verify the AAB signature, Play App Signing identity, `https://www.bazaar.kg/.well-known/assetlinks.json`, camera-on-demand, notification rationale, links, offline mutation denial, and the POS regression matrix.
+Keep the previous signed APK for upgrade checks. Compare the signed candidate with that known-good file before promotion. The verifier prints the version, build and file SHA-256, and does not publish anything.
 
-`pnpm mobile:release android unsigned` explicitly rehearses without an upload identity. `pnpm mobile:release android signed` requires all four protected signing settings and verifies the AAB signature. Both run release lint. Set `MOBILE_APP_VERSION` and `MOBILE_BUILD_NUMBER` for consistent iOS/Android versions; legacy Android overrides must match. The debug APK is a development build. The release AAB remains unsigned unless a protected upload identity is supplied.
+```bash
+node scripts/mobile/verify-direct-apk.mjs android/app/build/outputs/apk/release/app-release.apk "$PREVIOUS_SIGNED_APK"
+```
 
-See [store handoff](store/REVIEW_HANDOFF.md) for account, privacy, billing, device and upload gates.
+Confirm a clean installation, an in-place upgrade, navigation after reconnect, and the device checks in the release record. Automatic link routing and notifications require their separate hosted configuration.

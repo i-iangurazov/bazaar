@@ -26,6 +26,11 @@
 - Verify the complete catalog by SKU and mapped branch before submission. Compare draft content across all mapped branches independently of UI filters. Use the same unmodified retail price in preparation, preview and export. Never add a percentage, flat surcharge or fabricated price. Preserve exact quantities in the preview. Distinguish local checks, verified remote coverage and actual moderation. Retain previously sent products, surface price conflicts and missing facts, and verify moderation in the seller portal. Treat prices, stock and availability as read-only in both Bazaar and MMarket. Preparing cards or approving a site release never authorizes syncing these values. Do not run an export that could change them or zero omitted SKUs without explicit permission covering those effects.
 - The public MMarket contract requires one complete import at intervals of at least 15 minutes. Distinguish Bazaar's internal limits from published provider limits. Do not invent provider capacity, split a full import, assume atomicity or retry an uncertain transmission without verified reconciliation. Confirm a changed endpoint before sending credentials to it.
 
+## App distribution on the existing landing page
+
+- Preserve the original Bazaar landing page. Only add the installation section. Leave its hero, text, navigation, visuals, pricing, logos and SEO as they are. Keep all four platforms easy to find and distinguish verified downloads from browser installation. Preserve RU/KG/EN and keyboard access.
+- Distribute Android directly as a signed APK without Google Play. Use the verified App Store link for iPhone. Verify published file hashes, signatures where applicable, upgrades and critical workflows. Keep unavailable files off the page. Keep platform captions concise with architecture, OS requirements and size. For Windows 1.0.1, distribute the unsigned x64 installer with the same compact caption style as macOS. Record the outstanding real Windows check separately.
+
 ## Shared improvement branch
 
 - Collect product improvements on `codex/playground`. It was created from the freshly fetched `origin/main` at `6aadb6c8947b82df7632fdd0ef4d82eddbd72e47` on 2026-10-21.

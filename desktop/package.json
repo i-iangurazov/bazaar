@@ -1,0 +1,20 @@
+{
+  "name": "bazaar-desktop",
+  "productName": "Bazaar",
+  "version": "1.0.1",
+  "description": "Bazaar for retail and wholesale",
+  "author": "Bazaar",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "package": "electron-forge package",
+    "make:windows": "electron-forge package --platform=win32 --arch=x64 && node windows.cjs",
+    "make:mac": "electron-forge make --platform=darwin --arch=arm64"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.1.2",
+    "@electron-forge/maker-dmg": "8.1.2",
+    "electron": "45.8.2"
+  }
+}
