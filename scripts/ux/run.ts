@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { get } from "node:https";
 import { uxEnvironment, assertUxDatabase } from "./environment";
 
+const suite = process.argv[2] ?? "all";
+if (!["all", "flows", "screens"].includes(suite)) throw new Error("Unknown UX suite");
+
 const tlsDirectory = await mkdtemp(join(tmpdir(), "bazaar-ux-tls-"));
 const env = {
   ...uxEnvironment(),
@@ -81,11 +84,15 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   if (!ready) throw new Error("Isolated browser server did not become ready");
-  await run(process.execPath, ["--import", "tsx", "scripts/ux/browser.ts"]);
-  await run(process.execPath, ["--import", "tsx", "scripts/ux/ui-controls.ts"]);
-  await run(process.execPath, ["--import", "tsx", "scripts/ux/shift-close.ts"]);
-  await run(process.execPath, ["--import", "tsx", "scripts/ux/details.ts"]);
-  await run(process.execPath, ["--import", "tsx", "scripts/ux/capture.ts"]);
+  if (suite === "all" || suite === "flows") {
+    await run(process.execPath, ["--import", "tsx", "scripts/ux/browser.ts"]);
+    await run(process.execPath, ["--import", "tsx", "scripts/ux/ui-controls.ts"]);
+    await run(process.execPath, ["--import", "tsx", "scripts/ux/shift-close.ts"]);
+  }
+  if (suite === "all" || suite === "screens") {
+    await run(process.execPath, ["--import", "tsx", "scripts/ux/details.ts"]);
+    await run(process.execPath, ["--import", "tsx", "scripts/ux/capture.ts"]);
+  }
 } finally {
   server.kill("SIGTERM");
   await log.close();

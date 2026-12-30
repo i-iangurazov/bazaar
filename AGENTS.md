@@ -38,6 +38,10 @@
 - Preserve the original Bazaar landing page. Only add the installation section. Leave its hero, text, navigation, visuals, pricing, logos and SEO as they are. Keep all four platforms easy to find and distinguish verified downloads from browser installation. Preserve RU/KG/EN and keyboard access.
 - Distribute Android directly as a signed APK without Google Play. Use the verified App Store link for iPhone. Verify published file hashes, signatures where applicable, upgrades and critical workflows. Keep unavailable files off the page. Keep platform captions concise with architecture, OS requirements and size. For Windows 1.0.1, distribute the unsigned x64 installer with the same compact caption style as macOS. Record the outstanding real Windows check separately.
 
+## CI performance
+
+Measure elapsed time on comparable green runs before and after CI changes. Preserve every check, the full test inventory and the blocking release gate. Parallel database suites must have separate disposable databases and Redis instances.
+
 ## Shared improvement branch
 
 - Collect product improvements on `codex/playground`. It was created from the freshly fetched `origin/main` at `6aadb6c8947b82df7632fdd0ef4d82eddbd72e47` on 2026-10-21.
