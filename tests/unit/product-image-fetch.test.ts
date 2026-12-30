@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockProductImageHttpResponse } from "../helpers/product-image-http";
 
@@ -136,6 +136,7 @@ describe("local product image compatibility and confinement", () => {
   beforeAll(async () => {
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, "photo.jpg"), "image");
+    await mkdir(dirname(outsideFile), { recursive: true });
     await writeFile(outsideFile, "private control");
     await symlink(outsideFile, join(directory, "escape.jpg"));
   });
