@@ -1,5 +1,9 @@
 # Working agreement for Bazaar improvements
 
+## Web release identity
+
+- For an authorized Vercel CLI release use `scripts/deployment/stage-web.sh` from a clean linked checkout at the fetched main commit. Check the staged `/api/version` against that SHA before promotion and verify the public smoke with the same SHA after promotion. Do not publish on a missing or mismatched identity.
+
 ## MMarket catalog
 
 - Check suspicious retail prices on the server before MMarket submission, including selected branches and queued jobs. Show affected SKUs before confirmation. Never silently omit an existing offer, change source values or retry an import to resolve a price warning.

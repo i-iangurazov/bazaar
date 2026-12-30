@@ -6,7 +6,14 @@ import { assertOnlyHiddenNativeSelects, verifyNativeSelectGuard } from "./native
 verifyNativeSelectGuard();
 
 const base = process.env.QA_BASE_URL ?? "http://localhost:3120";
-assert(["http://localhost:3120", "http://localhost:3124", "http://localhost:3137", "https://www.bazaar.kg"].includes(base));
+assert(
+  [
+    "http://localhost:3120",
+    "http://localhost:3124",
+    "http://localhost:3137",
+    "https://www.bazaar.kg",
+  ].includes(base),
+);
 const production = base.startsWith("https:");
 const sha = process.env.QA_EXPECTED_SHA;
 if (production) assert(sha && /^[a-f0-9]{40}$/.test(sha), "Production requires QA_EXPECTED_SHA");
@@ -65,39 +72,52 @@ async function noOverflow(page, label) {
   );
 }
 function footerLanguageLinks(page) {
-  return page.locator("footer").getByRole("group").filter({
-    has: page.getByRole("link", { name: "RU", exact: true }),
-  });
+  return page
+    .locator("footer")
+    .getByRole("group")
+    .filter({
+      has: page.getByRole("link", { name: "RU", exact: true }),
+    });
 }
 async function verifyPricingPresentation(page, label, locale) {
-  assert.equal(await page.locator('#pricing [data-store-expansion]').count(), 3);
-  assert((await page.locator('#pricing [data-plan="BUSINESS"] [data-store-expansion]').innerText()).includes('5'));
-  assert((await page.locator('#pricing [data-plan="ENTERPRISE"] [data-store-expansion]').innerText()).includes('15'));
-  assert.equal(await page.locator('#pricing [data-subscription-addons] [data-addon]').count(), 2);
+  assert.equal(await page.locator("#pricing [data-store-expansion]").count(), 3);
+  assert(
+    (
+      await page.locator('#pricing [data-plan="BUSINESS"] [data-store-expansion]').innerText()
+    ).includes("5"),
+  );
+  assert(
+    (
+      await page.locator('#pricing [data-plan="ENTERPRISE"] [data-store-expansion]').innerText()
+    ).includes("15"),
+  );
+  assert.equal(await page.locator("#pricing [data-subscription-addons] [data-addon]").count(), 2);
   assert.equal(await page.locator('#pricing a[href="/billing#subscription-addons"]').count(), 1);
   // Query and measure in one document snapshot. Hydration can detach the SSR
   // Radix mirror between locator resolution and evaluation, yielding empty CSS.
-  const nativeSelects = await page.evaluate(() => [...document.querySelectorAll('footer select')].map(el => {
-    const style = getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    return {
-      tagName: el.tagName,
-      ariaHidden: el.getAttribute('aria-hidden'),
-      tabIndex: el.tabIndex,
-      active: el === document.activeElement,
-      position: style.position,
-      width: style.width,
-      height: style.height,
-      rectWidth: rect.width,
-      rectHeight: rect.height,
-      borderWidth: style.borderWidth,
-      padding: style.padding,
-      margin: style.margin,
-      overflow: style.overflow,
-      clip: style.clip,
-      whiteSpace: style.whiteSpace,
-    };
-  }));
+  const nativeSelects = await page.evaluate(() =>
+    [...document.querySelectorAll("header select, footer select")].map((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        tagName: el.tagName,
+        ariaHidden: el.getAttribute("aria-hidden"),
+        tabIndex: el.tabIndex,
+        active: el === document.activeElement,
+        position: style.position,
+        width: style.width,
+        height: style.height,
+        rectWidth: rect.width,
+        rectHeight: rect.height,
+        borderWidth: style.borderWidth,
+        padding: style.padding,
+        margin: style.margin,
+        overflow: style.overflow,
+        clip: style.clip,
+        whiteSpace: style.whiteSpace,
+      };
+    }),
+  );
   assertOnlyHiddenNativeSelects(nativeSelects, label);
   const languages = footerLanguageLinks(page);
   assert.equal(await languages.count(), 1, "Exactly one accessible language group");
@@ -105,18 +125,29 @@ async function verifyPricingPresentation(page, label, locale) {
   for (const [language, home] of Object.entries(homePaths)) {
     const link = languages.getByRole("link", { name: language.toUpperCase(), exact: true });
     assert(await link.isVisible());
-    assert.equal(await link.evaluate((el) => el.tabIndex), 0, "Language link is keyboard focusable");
-    assert.equal(await link.getAttribute("href"), language === "ru" && locale !== "ru" ? "/ru" : home);
+    assert.equal(
+      await link.evaluate((el) => el.tabIndex),
+      0,
+      "Language link is keyboard focusable",
+    );
+    assert.equal(
+      await link.getAttribute("href"),
+      language === "ru" && locale !== "ru" ? "/ru" : home,
+    );
     assert.equal(await link.getAttribute("aria-current"), language === locale ? "page" : null);
   }
-  const contrast = await page.locator('#analytics h2').evaluate(heading => {
-    const luminance = color => {
-      const rgb = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => v / 255);
-      const linear = rgb.map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const contrast = await page.locator("#analytics h2").evaluate((heading) => {
+    const luminance = (color) => {
+      const rgb = color
+        .match(/[\d.]+/g)
+        .slice(0, 3)
+        .map(Number)
+        .map((v) => v / 255);
+      const linear = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
       return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
     };
     const text = luminance(getComputedStyle(heading).color);
-    const background = luminance(getComputedStyle(heading.closest('section')).backgroundColor);
+    const background = luminance(getComputedStyle(heading.closest("section")).backgroundColor);
     return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
   });
   assert(contrast >= 4.5, `${label}: unreadable analytics heading, contrast ${contrast}`);
@@ -124,7 +155,7 @@ async function verifyPricingPresentation(page, label, locale) {
 async function contextFor(locale, width, theme = "dark") {
   const context = await browser.newContext({
     viewport: { width, height: 900 },
-    hasTouch: width < 1000,
+    hasTouch: width < 800,
     locale: locale === "kg" ? "ky-KG" : locale,
     reducedMotion: "reduce",
   });
@@ -147,78 +178,109 @@ async function contextFor(locale, width, theme = "dark") {
   });
   return context;
 }
+const anchors = ["pos", "commerce", "platform", "pricing", "baam"];
+const languageNames = { ru: "Русский", kg: "Кыргызча", en: "English" };
+
 async function verifyMenu(page, label, scroll, nav = copies.ru.nav) {
   await page.evaluate((y) => window.scrollTo({ top: y, behavior: "instant" }), scroll);
   const previous = await page.evaluate(() => scrollY);
-  await page.getByRole("button", { name: nav.open, exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: nav.mobile, exact: true });
-  await dialog.waitFor();
-  const panel = page.locator("#marketing-mobile-navigation");
-  // Regression: before restoration fix, the filtered header shrinks this panel to 56 px.
-  const surface = await panel.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    const header = document.querySelector("header").getBoundingClientRect();
-    return {
-      top: rect.top,
-      bottom: rect.bottom,
-      height: rect.height,
-      viewport: innerHeight,
-      headerBottom: header.bottom,
-      background: getComputedStyle(el).backgroundColor,
-      nestedInHeader: !!el.closest("header"),
-    };
+  const trigger = page.getByRole("button", { name: nav.open, exact: true });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  // The compact header now uses the shared Radix dropdown portalled outside
+  // the filtered header. It must stay on screen and lock background scrolling.
+  const menu = page.getByRole("menu");
+  await menu.waitFor();
+  await page.waitForFunction(() => document.body.hasAttribute("data-scroll-locked"));
+  const items = menu.getByRole("menuitem");
+  assert.deepEqual(
+    await items.evaluateAll((links) => links.map((el) => el.hash)),
+    anchors.map((a) => "#" + a),
+  );
+  assert.equal(await menu.evaluate((el) => !!el.closest("header")), false);
+  await page.waitForFunction(() => {
+    const rect = document.querySelector('[role="menu"]').getBoundingClientRect();
+    const bar = document.querySelector("header").getBoundingClientRect();
+    const trigger = document.querySelector('header [aria-haspopup="menu"]').getBoundingClientRect();
+    return (
+      Math.abs(bar.top) <= 1 &&
+      rect.top >= trigger.bottom &&
+      rect.bottom <= innerHeight + 1 &&
+      rect.left >= 0 &&
+      rect.right <= innerWidth + 1
+    );
   });
-  assert(/^rgb\([^)]+\)$/.test(surface.background), "The menu panel must be fully opaque");
-  assert.equal(surface.nestedInHeader, false, "A filtered header must not contain the fixed panel");
-  assert(Math.abs(surface.top - surface.headerBottom) <= 1);
-  assert(
-    Math.abs(surface.bottom - surface.viewport) <= 1 && surface.height > 500,
-    JSON.stringify(surface),
-  );
-  assert.equal(
-    await page.locator("header").evaluate((el) => getComputedStyle(el).backgroundColor),
-    surface.background,
-  );
-  assert.equal(await page.evaluate(() => document.body.style.position), "fixed");
   await page.screenshot({ path: `${output}/${label}-menu-${scroll ? "scrolled" : "top"}.png` });
-  for (let i = 0; i < 20; i++) {
-    await page.keyboard.press(i < 12 ? "Tab" : "Shift+Tab");
-    assert(
-      await dialog.evaluate((el) => el.contains(document.activeElement)),
-      "Focus stays in navigation",
+  for (const [key, index] of [
+    ["Home", 0],
+    ["ArrowDown", 1],
+    ["ArrowUp", 0],
+    ["End", anchors.length - 1],
+  ]) {
+    await page.keyboard.press(key);
+    await page.waitForFunction(
+      (i) => document.querySelectorAll('[role="menuitem"]')[i] === document.activeElement,
+      index,
     );
   }
+  await page.mouse.move(5, 500);
   await page.mouse.wheel(0, 700);
-  // Playwright sends wheel input without waiting for the browser to process it.
   await page.waitForTimeout(350);
-  assert.equal(
-    await page.evaluate(() => Number.parseFloat(document.body.style.top)),
-    -previous || 0,
-  );
-  assert(
-    await page.locator("#platform").evaluate((el) => el.inert),
-    "Background is not interactive",
-  );
+  assert.equal(await page.evaluate(() => scrollY), previous);
   await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
-  assert(
-    Math.abs((await page.evaluate(() => scrollY)) - previous) < 2,
-    `${label} scroll ${scroll}: expected ${previous}, received ${await page.evaluate(() => scrollY)}`,
+  await menu.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => !document.body.hasAttribute("data-scroll-locked"));
+  assert.equal(await page.evaluate(() => scrollY), previous);
+  await page.waitForFunction(
+    () => document.activeElement === document.querySelector('header [aria-haspopup="menu"]'),
   );
-  assert.equal(await page.evaluate(() => document.body.style.position), "");
-  assert.equal(await page.locator("#platform").evaluate((el) => el.inert), false);
-  assert(
-    await page
-      .getByRole("button", { name: nav.open, exact: true })
-      .evaluate((el) => el === document.activeElement),
-  );
-  await page.getByRole("button", { name: nav.open, exact: true }).click();
-  await page.getByRole("button", { name: nav.close, exact: true }).click();
-  await panel.waitFor({ state: "hidden" });
-  assert(
-    Math.abs((await page.evaluate(() => scrollY)) - previous) < 2,
-    `${label} scroll ${scroll}: expected ${previous}, received ${await page.evaluate(() => scrollY)}`,
-  );
+  await trigger.click();
+  await menu.waitFor();
+  await page.mouse.click(5, 500);
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => scrollY), previous);
+}
+
+async function verifyDemo(page, locale) {
+  const amount = async (selector) =>
+    Number((await page.locator(selector).first().textContent()).replace(/\D/g, ""));
+  assert.match(await page.locator("#dash h3").innerText(), /демо|demo/i);
+  assert(await page.locator('#dash [role="img"]').getAttribute("aria-label"));
+  const tabs = page.locator("#platform").getByRole("tab");
+  const panel = page.locator("#platform").getByRole("tabpanel");
+  const features = Object.values(copies[locale].features);
+  assert.equal(await tabs.count(), 6);
+  await tabs.first().focus();
+  for (let i = 1; i <= features.length; i++) {
+    await page.keyboard.press("ArrowRight");
+    const index = i % features.length;
+    assert.equal(await tabs.nth(index).getAttribute("aria-selected"), "true");
+    assert.equal(
+      await panel.getAttribute("aria-labelledby"),
+      await tabs.nth(index).getAttribute("id"),
+    );
+    assert.equal(await panel.locator("h3").innerText(), features[index].title);
+  }
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await tabs.last().getAttribute("aria-selected"), "true");
+  const devices = page.locator("#download").getByRole("tab");
+  assert.deepEqual(await devices.allTextContents(), ["iPhone", "Android", "macOS", "Windows"]);
+  for (const device of await devices.all()) {
+    await device.click();
+    assert.equal(
+      await page.locator("#download").getByRole("tabpanel").getAttribute("aria-labelledby"),
+      await device.getAttribute("id"),
+    );
+  }
+  // This sale is a local illustration. No request may submit business data.
+  await page.locator("#pos .photo").first().click();
+  assert.equal(await amount("#pay strong"), 690);
+  await page.locator("#pay .primary").click();
+  assert.equal(await amount("#stock .stock:not(.caption) b"), 23);
+  assert.equal(await amount("#dash .num"), 43540);
+  assert.equal(await amount("#baam .answerNum"), 43540);
+  await page.locator("#stock .foot button").click();
+  assert.equal(await amount("#dash .num"), 42850);
 }
 try {
   for (const locale of ["ru", "kg", "en"])
@@ -273,11 +335,12 @@ try {
       await page.waitForFunction(
         () =>
           scrollY === 0 &&
-          getComputedStyle(document.querySelector("header")).backdropFilter === "none",
+          Math.abs(document.querySelector("header").getBoundingClientRect().top) <= 1,
       );
       await settle(page);
       assert.equal(
         await page
+          .locator("#platform")
           .getByRole("tablist")
           .locator("..")
           .evaluate((el) => el.scrollLeft),
@@ -300,7 +363,10 @@ try {
         await page.locator('script[type="application/ld+json"]').textContent(),
       );
       assert.equal(structuredDocument["@context"], "https://schema.org");
-      assert(Array.isArray(structuredDocument["@graph"]), "Linked public identity graph is present");
+      assert(
+        Array.isArray(structuredDocument["@graph"]),
+        "Linked public identity graph is present",
+      );
       const structured = structuredDocument["@graph"].find(
         (node) => node["@type"] === "SoftwareApplication",
       );
@@ -308,7 +374,10 @@ try {
       const organization = structuredDocument["@graph"].find(
         (node) => node["@type"] === "Organization",
       );
-      assert(structured && website && organization, "Application, website and publisher are present");
+      assert(
+        structured && website && organization,
+        "Application, website and publisher are present",
+      );
       assert.equal(structured.name, "BAZAAR");
       assert.equal(website.name, "BAZAAR");
       assert.equal(organization.name, "BAZAAR");
@@ -334,49 +403,35 @@ try {
         .evaluateAll((links) => links.map((link) => link.getAttribute("href")))) {
         assert.equal(await page.locator(href).count(), 1, `Existing anchor ${href}`);
       }
-      if (width < 1000) {
+      if (width < 800) {
         await verifyMenu(page, label, 0, copy.nav);
         await verifyMenu(page, label, 700, copy.nav);
-        for (const anchor of ["platform", "pos", "commerce", "pricing"]) {
+        for (const anchor of anchors) {
           await page.getByRole("button", { name: copy.nav.open, exact: true }).click();
-          await page.locator(`#marketing-mobile-navigation a[href="#${anchor}"]`).click();
-          await page.getByRole("dialog").waitFor({ state: "hidden" });
-          assert.equal(new URL(page.url()).hash, `#${anchor}`);
-          assert.equal(await page.evaluate(() => document.body.style.position), "");
-          const top = await page
-            .locator(`#${anchor}`)
-            .evaluate((el) => el.getBoundingClientRect().top);
-          assert(top >= 68 && top <= 90, `Anchor is below the fixed header: ${top}`);
-          assert(await page.locator(`#${anchor}`).evaluate((el) => el === document.activeElement));
+          await page.locator(`[role="menu"] a[href="#${anchor}"]`).click();
+          await page.getByRole("menu").waitFor({ state: "hidden" });
+          await page.waitForURL(`**/#${anchor}`);
+          await page.waitForFunction((id) => {
+            const top = document.getElementById(id).getBoundingClientRect().top;
+            return (
+              !document.body.hasAttribute("data-scroll-locked") &&
+              top >= document.querySelector("header").getBoundingClientRect().bottom - 1 &&
+              top <= 90
+            );
+          }, anchor);
         }
       } else {
         await page.locator('header a[href="#pricing"]').click();
         assert.equal(new URL(page.url()).hash, "#pricing");
         assert(await page.locator("#pricing h2").isVisible());
       }
-      assert.equal(await page.getByRole("tab").count(), 6);
-      await page.getByRole("tab").first().focus();
-      for (let i = 1; i <= 6; i++) {
-        await page.keyboard.press("ArrowRight");
-        assert.equal(
-          await page
-            .getByRole("tab")
-            .nth(i % 6)
-            .getAttribute("aria-selected"),
-          "true",
-        );
-        assert.equal(await page.getByRole("tabpanel").count(), 1);
-      }
-      await page.keyboard.press("ArrowLeft");
-      assert.equal(await page.getByRole("tab").last().getAttribute("aria-selected"), "true");
-      const demo = page.locator('[data-marketing-preview="overview"]').first();
-      assert.equal(await demo.getAttribute("role"), "img");
-      assert((await demo.getAttribute("aria-label")).includes(copy.preview.label));
-      assert((await demo.innerText()).includes(copy.preview.demo));
+      await verifyDemo(page, locale);
       assert.equal(await page.locator('a[href*="app.bazaar.kg"]').count(), 0);
-      assert.equal(await page.locator("#getting-started ol > li").count(), 3);
+      assert.equal(await page.locator("#getting-started .steps > div").count(), 3);
       const questions = page.locator("#faq details");
       assert.equal(await questions.count(), copy.faq.items.length);
+      assert.equal(await questions.first().getAttribute("open"), "");
+      await questions.first().locator("summary").click();
       for (let index = 0; index < copy.faq.items.length; index++) {
         const question = questions.nth(index);
         await question.locator("summary").focus();
@@ -389,12 +444,15 @@ try {
         await page.keyboard.press("Enter");
         assert.equal(await question.getAttribute("open"), null);
       }
-      const comparison = page.locator("#pricing details");
-      await comparison.locator("summary").focus();
-      await page.keyboard.press("Enter");
-      assert.equal(await comparison.getAttribute("open"), "");
-      await page.keyboard.press("Enter");
-      assert.equal(await comparison.getAttribute("open"), null);
+      const pricingDetails = page.locator("#pricing details");
+      assert.equal(await pricingDetails.count(), 2);
+      for (const detail of await pricingDetails.all()) {
+        await detail.locator("summary").focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await detail.getAttribute("open"), "");
+        await page.keyboard.press("Enter");
+        assert.equal(await detail.getAttribute("open"), null);
+      }
       if (width === 1440 || width === 390) {
         const nextLocale = locale === "en" ? "kg" : "en";
         for (const language of [nextLocale, locale]) {
@@ -402,15 +460,21 @@ try {
           destination.pathname = homePaths[language];
           await Promise.all([
             page.waitForURL((url) => url.href === destination.href, { waitUntil: "networkidle" }),
-            footerLanguageLinks(page).getByRole("link", { name: language.toUpperCase(), exact: true }).click(),
+            footerLanguageLinks(page)
+              .getByRole("link", { name: language.toUpperCase(), exact: true })
+              .click(),
           ]);
           await settle(page);
-          await page.waitForFunction(expected => document.documentElement.lang === expected, htmlLocales[language]);
+          await page.waitForFunction(
+            (expected) => document.documentElement.lang === expected,
+            htmlLocales[language],
+          );
+          // A stale prefetch of the previous locale's solution links must not
+          // undo the preference before the next visit to signup or login.
+          const preference = (await context.cookies(base)).find((c) => c.name === "NEXT_LOCALE");
+          assert.equal(preference?.value, language, `${label}: selected locale persists`);
         }
-        if (width === 390) {
-          await page.getByRole("button", { name: copy.nav.open, exact: true }).click();
-          await page.locator('#marketing-mobile-navigation a[href="/signup"]').click();
-        } else await page.locator('main a[href="/signup"]').first().click();
+        await page.locator('#home a[href="/signup"]').click();
         await page.waitForURL("**/signup");
         await settle(page);
         assert.equal(await page.locator("html").getAttribute("lang"), htmlLocales[locale]);
@@ -421,20 +485,15 @@ try {
           assert.equal((await preferred.innerText()).trim(), locale.toUpperCase());
         assert.equal(await page.evaluate(() => document.body.style.position), "");
         await page.goto(base, { waitUntil: "networkidle" });
-        if (width === 390) {
-          await page.getByRole("button", { name: copy.nav.open, exact: true }).click();
-          await page.locator('#marketing-mobile-navigation a[href="/login"]').click();
-        } else await page.locator('header a[href="/login"]').click();
+        await page.locator('header a[href="/login"]').click();
         await page.waitForURL("**/login");
         await settle(page);
         assert.equal(await page.locator("html").getAttribute("lang"), htmlLocales[locale]);
         await page.locator('input[type="password"]').waitFor();
         assert((await page.locator('input[type="password"]').count()) > 0);
         for (const next of ["en", "kg", "ru"]) {
-          await page
-            .getByRole("button")
-            .filter({ hasText: new RegExp(`^${next.toUpperCase()}$`) })
-            .click();
+          await page.locator("header").getByRole("combobox").click();
+          await page.getByRole("option", { name: languageNames[next], exact: true }).click();
           await page.waitForFunction(
             (expected) => document.documentElement.lang === expected,
             htmlLocales[next],
@@ -445,7 +504,7 @@ try {
         );
       }
       record(
-        `${label}: localized demo illustrations, three onboarding steps, six FAQ answers, prices/SEO, menu, anchors, six tabs and comparison`,
+        `${label}: demo sale, three onboarding steps, FAQ, prices/SEO, menu, anchors, six modules, four platforms and both pricing disclosures`,
       );
       await context.close();
     }
@@ -457,10 +516,16 @@ try {
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       await verifyPricingPresentation(page, `${theme}-${width}`, "ru");
-      await page.locator('#analytics').screenshot({ path: `${output}/analytics-${theme}-${width}.png` });
-      await page.locator('#pricing').screenshot({ path: `${output}/pricing-${theme}-${width}.png`,
-        style: 'header { visibility: hidden !important; }' });
-      await page.locator('footer').screenshot({ path: `${output}/footer-${theme}-${width}.png` });
+      await page
+        .locator("#analytics")
+        .screenshot({ path: `${output}/analytics-${theme}-${width}.png` });
+      await page
+        .locator("#pricing")
+        .screenshot({
+          path: `${output}/pricing-${theme}-${width}.png`,
+          style: "header { visibility: hidden !important; }",
+        });
+      await page.locator("footer").screenshot({ path: `${output}/footer-${theme}-${width}.png` });
     }
     await page.setViewportSize({ width: 390, height: 900 });
     assert.equal(
@@ -468,34 +533,28 @@ try {
       theme === "dark",
     );
     await verifyMenu(page, `theme-${theme}`, 700);
-    for (const width of [899, 900, 999, 1000, 1199, 1200]) {
+    for (const width of [799, 800, 899, 900, 940, 941, 999, 1000, 1199, 1200]) {
       await page.setViewportSize({ width, height: 900 });
       await noOverflow(page, `boundary-${width}`);
-      if (width < 1000) {
-        await page.getByRole("button", { name: "Открыть меню", exact: true }).click();
-        await page.getByRole("dialog").waitFor();
-        // Regression for JS's former 900 px breakpoint vs CSS's 1000 px breakpoint.
-        await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
-        assert.equal(await page.getByRole("dialog").count(), 1);
-        await page.keyboard.press("Escape");
-      } else
-        assert.equal(
-          await page.getByRole("button", { name: "Открыть меню", exact: true }).isVisible(),
-          false,
-        );
+      assert.equal(
+        await page.getByRole("button", { name: copies.ru.nav.open, exact: true }).isVisible(),
+        width < 800,
+      );
+      assert.equal(await page.locator("header nav").isVisible(), width >= 800);
     }
     await page.setViewportSize({ width: 390, height: 360 });
-    await page.getByRole("button", { name: "Открыть меню", exact: true }).click();
-    const signup = page.locator('#marketing-mobile-navigation a[href="/signup"]');
-    await signup.scrollIntoViewIfNeeded();
-    const box = await signup.boundingBox();
-    assert(box.y >= 68 && box.y + box.height <= 360);
+    await page.getByRole("button", { name: copies.ru.nav.open, exact: true }).click();
+    const last = page.getByRole("menuitem").last();
+    await last.scrollIntoViewIfNeeded();
+    const box = await last.boundingBox();
+    assert(box.y >= 64 && box.y + box.height <= 360);
     await page.screenshot({ path: `${output}/short-menu-${theme}.png` });
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu").waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 1000, height: 900 });
-    await page.getByRole("dialog").waitFor({ state: "hidden" });
-    assert.equal(await page.evaluate(() => document.body.style.position), "");
+    assert.equal(await page.locator("body").getAttribute("data-scroll-locked"), null);
     record(
-      `${theme}: original theme isolation, 899/900/999/1000/1199/1200 px, short menu scroll and resize cleanup`,
+      `${theme}: theme isolation, 799/800 px navigation boundary, short menu and desktop resize`,
     );
     await context.close();
   }
@@ -525,20 +584,30 @@ try {
   report.error = error.stack ?? String(error);
   process.exitCode = 1;
   console.error(report.error);
-  const failedPage = browser.contexts().flatMap((context) => context.pages())
-    .filter((page) => !page.isClosed()).at(-1);
+  const failedPage = browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .filter((page) => !page.isClosed())
+    .at(-1);
   if (failedPage) {
     report.failure = { url: failedPage.url() };
     try {
-      report.failure.navigation = await failedPage.locator('header button[aria-expanded]')
-        .evaluateAll((buttons) => buttons.map((button) => ({
-          label: button.getAttribute("aria-label"),
-          expanded: button.getAttribute("aria-expanded"),
-          controls: button.getAttribute("aria-controls"),
-        })));
+      report.failure.navigation = await failedPage
+        .locator("header button[aria-expanded]")
+        .evaluateAll((buttons) =>
+          buttons.map((button) => ({
+            label: button.getAttribute("aria-label"),
+            expanded: button.getAttribute("aria-expanded"),
+            controls: button.getAttribute("aria-controls"),
+          })),
+        );
       report.failure.htmlLang = await failedPage.locator("html").getAttribute("lang");
       report.failure.screenshot = `${output}/failure.png`;
-      await failedPage.screenshot({ path: report.failure.screenshot, fullPage: true, timeout: 10_000 });
+      await failedPage.screenshot({
+        path: report.failure.screenshot,
+        fullPage: true,
+        timeout: 10_000,
+      });
     } catch (artifactError) {
       report.failure.artifactError = artifactError.message ?? String(artifactError);
     }

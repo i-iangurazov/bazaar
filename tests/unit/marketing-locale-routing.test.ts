@@ -11,6 +11,24 @@ import {
 } from "@/lib/marketingSeo";
 
 describe("indexable marketing language routes", () => {
+  it.each([
+    ["next-router-prefetch", "1"],
+    ["next-router-segment-prefetch", "/_tree"],
+    ["purpose", "prefetch"],
+    ["sec-purpose", "prefetch;prerender"],
+    ["rsc", "1"],
+  ])("does not overwrite a later language choice on %s requests", async (header, value) => {
+    for (const path of ["/ru/solutions/inventory-management", "/ru", "/ky", "/ru/signup", "/products"]) {
+      const response = await middleware(new NextRequest(`https://www.bazaar.kg${path}`, {
+        headers: { cookie: "NEXT_LOCALE=en", [header]: value },
+      }));
+      expect(response.cookies.has("NEXT_LOCALE")).toBe(false);
+      if (path.startsWith("/ru/solutions/")) {
+        expect(response.headers.get(`x-middleware-request-${marketingLocaleHeader}`)).toBe("ru");
+      }
+    }
+  });
+
   it.each(["ru", "kg", "en"])("renders /%s without redirecting or following a conflicting cookie/header", async (locale) => {
     const response = await middleware(new NextRequest(`https://www.bazaar.kg/${locale}`, {
       headers: {

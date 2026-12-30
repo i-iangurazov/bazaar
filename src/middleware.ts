@@ -75,6 +75,15 @@ const resolveLocale = (request: NextRequest): Locale => {
 const routeRequest = async (request: NextRequest) => {
   const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
   const { pathname } = request.nextUrl;
+  // A speculative request can finish after the language switcher's POST.
+  // Keep the localized response, but never let it undo the user's choice.
+  const prefetch =
+    request.headers.has("next-router-prefetch") ||
+    request.headers.has("next-router-segment-prefetch") ||
+    ["purpose", "sec-purpose"].some((header) =>
+      /\bprefetch\b/i.test(request.headers.get(header) ?? ""),
+    );
+  const rememberLocale = !prefetch && request.headers.get("rsc") !== "1";
   // A page-level notFound can be streamed with HTTP 200 by the App Router.
   // Reject unpublished legal drafts before rendering, including locale aliases.
   const legalPath = pathname.replace(/^\/(?:ru|kg|ky|en)(?=\/legal(?:\/|$))/, "");
@@ -118,7 +127,7 @@ const routeRequest = async (request: NextRequest) => {
     nextUrl.pathname = marketingSolutionPath(marketingSolution.locale, marketingSolution.id);
     const redirectResponse = NextResponse.redirect(nextUrl, 308);
     redirectResponse.headers.set("x-request-id", requestId);
-    redirectResponse.cookies.set("NEXT_LOCALE", marketingSolution.locale, localeCookieOptions);
+    if (rememberLocale) redirectResponse.cookies.set("NEXT_LOCALE", marketingSolution.locale, localeCookieOptions);
     return redirectResponse;
   }
   const marketingLocale = marketingLocaleFromPath(pathname);
@@ -127,7 +136,7 @@ const routeRequest = async (request: NextRequest) => {
     nextUrl.pathname = marketingHomePath(marketingLocale);
     const redirectResponse = NextResponse.redirect(nextUrl);
     redirectResponse.headers.set("x-request-id", requestId);
-    redirectResponse.cookies.set("NEXT_LOCALE", marketingLocale, localeCookieOptions);
+    if (rememberLocale) redirectResponse.cookies.set("NEXT_LOCALE", marketingLocale, localeCookieOptions);
     return redirectResponse;
   }
   if (pathLocale && !marketingLocale) {
@@ -136,7 +145,7 @@ const routeRequest = async (request: NextRequest) => {
     nextUrl.pathname = rest ? `/${rest}` : "/";
     const redirectResponse = NextResponse.redirect(nextUrl);
     redirectResponse.headers.set("x-request-id", requestId);
-    redirectResponse.cookies.set("NEXT_LOCALE", pathLocale, localeCookieOptions);
+    if (rememberLocale) redirectResponse.cookies.set("NEXT_LOCALE", pathLocale, localeCookieOptions);
     return redirectResponse;
   }
 
@@ -155,7 +164,7 @@ const routeRequest = async (request: NextRequest) => {
       loginUrl.searchParams.set("next", nextParam);
       const redirectResponse = NextResponse.redirect(loginUrl);
       redirectResponse.headers.set("x-request-id", requestId);
-      redirectResponse.cookies.set("NEXT_LOCALE", locale, localeCookieOptions);
+      if (rememberLocale) redirectResponse.cookies.set("NEXT_LOCALE", locale, localeCookieOptions);
       return redirectResponse;
     }
     const access = {
@@ -185,8 +194,7 @@ const routeRequest = async (request: NextRequest) => {
   // prefetches or privacy opt-outs; capture happens before any signup navigation.
   if (
     (isMarketingLandingPath(pathname) || pathname === "/signup") &&
-    !request.headers.has("next-router-prefetch") &&
-    request.headers.get("purpose") !== "prefetch"
+    !prefetch
   ) {
     if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") {
       response.cookies.delete(acquisitionCookieName);
@@ -204,7 +212,7 @@ const routeRequest = async (request: NextRequest) => {
   }
   const resolvedLocale = marketingLocale ?? resolveLocale(request);
   const existingLocale = request.cookies.get("NEXT_LOCALE")?.value;
-  if (existingLocale !== resolvedLocale) {
+  if (rememberLocale && existingLocale !== resolvedLocale) {
     response.cookies.set("NEXT_LOCALE", resolvedLocale, localeCookieOptions);
   }
   response.headers.set("x-request-id", requestId);

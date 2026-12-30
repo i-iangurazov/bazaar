@@ -13,6 +13,7 @@ import {
 import { compareMMarketModerationCsv } from "@/lib/mMarketModeration";
 import { prisma } from "@/server/db/prisma";
 import { runJob } from "@/server/jobs";
+import { getRedisPublisher } from "@/server/redis";
 import {
   __buildMMarketExportPlanForTests,
   __resetMMarketCooldownForTests,
@@ -1372,10 +1373,19 @@ describeDb("m-market integration", () => {
     });
     expect(provider).toHaveBeenCalledTimes(1);
     expect((await runMMarketPreflight(org.id, store.id)).canExport).toBe(false);
-    // Only advance the test clock. The real 15-minute gate remains active.
+    // Redis runs on its own clock. Check the real lock and expire only this
+    // freshly seeded organization's key when advancing the test clock.
+    const redis = getRedisPublisher();
+    const lock = `mmarket:export:${org.id}`;
+    if (redis) {
+      const ttl = await redis.pttl(lock);
+      expect(ttl).toBeGreaterThan(14 * 60 * 1000);
+      expect(ttl).toBeLessThanOrEqual(15 * 60 * 1000);
+    }
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(Date.now() + 16 * 60 * 1000);
+      if (redis) expect(await redis.pexpire(lock, 0)).toBe(1);
       const snapshot = {
         ...firstSnapshot(),
         rows: [{ sku: product.sku, branch_id: "branch-main", quantity: 5, price: 1200 }],

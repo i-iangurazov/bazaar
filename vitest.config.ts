@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   test: {
-    // Stabilization owns separate services; deployment transport checks use
+    // Stabilization owns separate services. Desktop and deployment checks use
     // node:test and run explicitly in CI. Generated audit artifacts are evidence.
     exclude: [
       ...configDefaults.exclude,
@@ -24,6 +24,7 @@ export default defineConfig({
       "**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*",
       "tests/stabilization/**",
       "scripts/deployment/*.test.mjs",
+      "desktop/test/*.test.cjs",
       "artifacts/**",
       "tmp/**",
       ".next/**",
