@@ -257,14 +257,17 @@ export function MarketingAnalytics() {
           </div>
         </aside>
       ) : (
-        <button
-          ref={settingsTriggerRef}
-          type="button"
-          className={styles.reopen}
-          onClick={openSettings}
-        >
-          {t("settings")}
-        </button>
+        createPortal(
+          <button
+            ref={settingsTriggerRef}
+            type="button"
+            className={styles.reopen}
+            onClick={openSettings}
+          >
+            {t("settings")}
+          </button>,
+          document.body,
+        )
       )}
       {showBanner &&
         createPortal(<div aria-hidden="true" style={{ height: bannerHeight }} />, document.body)}

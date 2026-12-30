@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
+import Link from "next/link";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,6 +74,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("compact optional measurement choices", () => {
+  it("places the preferences control after the page without changing consent", async () => {
+    render(<><MarketingAnalytics /><main className="bzSite" /></>);
+    await click(copy.rejectAll);
+    const trigger = button(copy.settings);
+    expect(trigger.parentElement).toBe(document.body);
+    expect(screen.getByRole("main").compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const writes = state.write.mock.calls.length;
+    const user = userEvent.setup();
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(state.write).toHaveBeenCalledTimes(writes);
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it.each(["ru", "kg", "en"] as const)("offers clear choices and settings in %s", async locale => {
     state.locale = locale; state.metaId = "1635457884748007";
     const text = { ru, kg, en }[locale].analyticsConsent;
@@ -198,7 +213,7 @@ describe("compact optional measurement choices", () => {
 
   it("traps keyboard focus only in requested settings and returns it to the opener", async () => {
     const user = userEvent.setup();
-    render(<><a href="/signup">Start free</a><MarketingAnalytics /></>);
+    render(<><Link href="/signup">Start free</Link><MarketingAnalytics /></>);
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(button(copy.customize));
     const dialog = screen.getByRole("dialog", { name: copy.settingsTitle });
